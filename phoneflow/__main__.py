@@ -24,6 +24,13 @@ def parse_args(argv):
     commands.add_parser("presets", help="List available shortcuts")
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
     resume.add_argument("run_id")
+    history = commands.add_parser("history", help="List recent tasks without accessing devices")
+    history.add_argument("--limit", type=int, default=10)
+    history.add_argument("--status")
+    history.add_argument("--gaps", action="store_true")
+    export = commands.add_parser("export", help="Rebuild reports from local checkpoints")
+    export.add_argument("run_id")
+    export.add_argument("--format", choices=("auto", "xlsx", "json", "html"), default="auto")
     status = commands.add_parser("status", help="Read a saved summary, by default the latest")
     target = status.add_mutually_exclusive_group()
     target.add_argument("run_id", nargs="?")
@@ -63,12 +70,17 @@ def parse_args(argv):
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
-    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel):
+    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel, history, export):
         command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
 
 
 def dispatch(args):
+    if args.command in {"history", "export"}:
+        from . import archive
+        if args.command == "history":
+            return archive.history(args.work_dir, limit=args.limit, status=args.status, gaps=args.gaps)
+        return archive.export(args.work_dir, args.run_id, fmt=args.format)
     if args.command == "reply":
         from . import replies
         if args.operation == "demo":

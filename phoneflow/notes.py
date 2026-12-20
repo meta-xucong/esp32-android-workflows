@@ -41,15 +41,15 @@ def render(notes):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>{topic} · 公开评论抽样</title><style>{STYLE}</style>
-<body><header><small>小红书 · 公开评论抽样</small>
+<body><header><small>公开评论抽样</small>
 <h1>{topic}</h1>
-<p>选取 {len(notes)} 篇笔记　采集 {count} 条文字评论　获取 {profiles} 个公开账号</p>
+<p>选取 {len(notes)} 篇作品　采集 {count} 条文字评论　获取 {profiles} 个公开账号</p>
 <aside>按搜索样本中可见的点赞数排序。点击标题可折叠。下文为抽样原文，未经事实核实，不能代表全部用户的观点。</aside>
 </header>"""]
     for rank, note in enumerate(notes, 1):
         rows = note["comments"]
         parts.append(f"""<section><details open><summary>{rank:02}　{text(note.get('title'))}</summary>
-<aside>博主　{text(note.get('author_name'))}　 · 　小红书号　{text(note.get('author_ref'))}<br>
+<aside>来源　{text(note.get('platform'))}　 · 　博主　{text(note.get('author_name'))}　 · 　公开账号　{text(note.get('author_ref'))}<br>
 点赞 {text(note.get('likes'))}　 · 　页面评论数 {text(note.get('comments_total'))}　 · 　采集文字 {len(rows)} 条</aside>""")
         if note.get("gaps"):
             parts.append("<em>" + "，".join(text(GAPS.get(g, g)) for g in note["gaps"]) + "</em>")

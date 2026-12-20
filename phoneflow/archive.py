@@ -1,0 +1,162 @@
+"""Read saved observations without running any workflow or device action."""
+
+import json
+import sqlite3
+from collections import defaultdict
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import uuid4
+
+from . import local, tasks
+from .storage import open_store
+
+
+class NoObservations(Exception):
+    pass
+
+
+def history(work_dir, *, limit=10, status=None, gaps=False):
+    if not 1 <= limit <= 200:
+        raise ValueError("Expected 1 to 200 history entries")
+    runs = []
+    with open_store(work_dir) as store:
+        rows = store.db.execute(
+            """SELECT r.run_id, r.workflow, r.created_at, r.status, c.summary,
+                      COALESCE(json_extract(r.snapshot,'$.mode'),'mock'),
+                      (SELECT count(*) FROM steps s WHERE s.run_id=r.run_id
+                       AND s.status='completed' AND s.action LIKE '%.review')
+               FROM runs r LEFT JOIN run_control c ON c.run_id=r.run_id
+               ORDER BY r.created_at DESC, r.rowid DESC""")
+        for rid, flow, created, state, summary, mode, saved in rows:
+            if state == "running":
+                state = next(tasks.records(store, work_dir, rid))[0]["status"]
+            if status and state != status:
+                continue
+            info = json.loads(summary or "{}")
+            if gaps and not (info.get("gaps") or info.get("unread") or info.get("skipped")
+                             or state in {"interrupted", "partial", "failed"}):
+                continue
+            runs.append({"run_id": rid, "workflow": flow, "mode": mode, "created_at": created,
+                         "status": state, "saved_posts": saved,
+                         **{k: info[k] for k in ("rows", "gaps", "comments", "posts", "path") if k in info}})
+            if len(runs) == limit:
+                break
+    return {"status": "completed", "runs": runs}
+
+
+def _observations(steps, keyword):
+    """Rebuild missing aggregates from completed reads, including a stopped loop."""
+    groups, rows, flat = {}, [], []
+    aggregated = None
+    for action, output in steps:
+        if action == "data.research":
+            aggregated = output
+            continue
+        if action == "data.merge":
+            rows = output["rows"]
+            continue
+        platform, _, verb = action.partition(".")
+        if verb not in {"search", "browse", "comments", "review"}:
+            continue
+        group = groups.setdefault(platform, {"platform": platform, "items": [], "notes": []})
+        if verb in {"search", "browse"}:
+            flat.extend(output["items"])
+            group["items"].extend({**item, "keyword": item.get("keyword", keyword)}
+                                  for item in output["items"] if item.get("ref"))
+        elif verb == "review":
+            group["notes"].extend(output["notes"])
+        else:
+            rows.extend(output["rows"])
+    if aggregated is not None:
+        return aggregated, flat
+    if not groups and not rows:
+        raise NoObservations
+    for group in groups.values():
+        known = {p["ref"] for p in group["items"]}
+        group["items"].extend(n for n in group["notes"] if n["ref"] not in known)
+    data = local.research(None, groups=list(groups.values()))
+    if rows:
+        data["rows"] = local.merge(None, sources=[rows])["rows"]
+        read = {(r["platform"], r["post_ref"]) for r in rows}
+        for item in data["items"]:
+            item["read"] = (item["platform"], item["ref"]) in read
+    return data, flat
+
+
+def snapshot(work_dir, run_id):
+    with open_store(work_dir) as store:
+        db = store.db
+        db.execute("BEGIN")
+        row = db.execute("SELECT snapshot FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if row is None:
+            raise LookupError("No saved run")
+        flow = json.loads(row[0])["flow"]
+        state = next(tasks.records(store, work_dir, run_id))[0]["status"]
+        steps = db.execute(
+            """SELECT action,output FROM steps WHERE run_id=? AND status='completed'
+               AND output IS NOT NULL ORDER BY rowid""", (run_id,))
+        keyword = flow.get("params", {}).get("keyword", "")
+        data, flat = _observations(((a, json.loads(s)) for a, s in steps), keyword)
+    actions = [s.get("action") for s in flow["steps"]]
+    for step in flow["steps"]:
+        if step.get("action") == "data.research":
+            for group in step["args"]["groups"]:
+                if isinstance(group, dict) and group.get("platform") not in data["platforms"]:
+                    data["platforms"].append(group["platform"])
+    style = ("xlsx" if "report.xlsx" in actions else "notes" if "report.notes" in actions
+             else "rows" if "data.merge" in actions else "items" if "report.json" in actions else "xlsx")
+    return {"source_status": state, "data": data, "keyword": keyword, "style": style, "flat": flat}
+
+
+def as_notes(data):
+    grouped = defaultdict(list)
+    for row in data["rows"]:
+        grouped[row["platform"], row["post_ref"]].append(row)
+    return [{**p, "comments": grouped[p["platform"], p["ref"]]} for p in data["items"]]
+
+
+def version_dir(work_dir, run_id):
+    if not run_id or not all(c.isalnum() or c in "_-" for c in run_id):
+        raise ValueError("Invalid run ID")
+    version = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:10]
+    return work_dir / "outputs" / run_id / "exports" / version
+
+
+def write(ctx, saved, fmt):
+    data, style = saved["data"], saved["style"]
+    if fmt == "auto":
+        fmt = "xlsx" if style == "xlsx" else "json"
+    if fmt == "xlsx":
+        return local.report_excel(ctx, **data, keyword=saved["keyword"])
+    if fmt == "html" or style == "notes":
+        notes = as_notes(data)
+        report = local.report_notes(ctx, items=notes, notes=[n for n in notes if n.get("read")])
+        if fmt == "html":
+            if not report.get("html"):
+                raise OSError("HTML export failed")
+            report["json"], report["path"] = report["path"], report["html"]
+        return report
+    rows = saved["flat"] if style == "items" else data["rows"] if style == "rows" else as_notes(data)
+    return local.report_json(ctx, rows=rows)
+
+
+def export(work_dir, run_id, *, fmt="auto"):
+    try:
+        saved = snapshot(work_dir, run_id)
+        for attempt in range(2):
+            try:
+                ctx = SimpleNamespace(output_dir=version_dir(work_dir, run_id))
+                report = write(ctx, saved, fmt)
+                break
+            except PermissionError:
+                if attempt:
+                    raise
+    except (OSError, LookupError, NoObservations, sqlite3.Error) as exc:
+        return {"status": "failed", "run_id": run_id, "error": type(exc).__name__}
+    data = saved["data"]
+    partial = saved["source_status"] != "completed" or report.get("gaps")
+    return {"status": "partial" if partial else "completed", "source_status": saved["source_status"],
+            "run_id": run_id, "posts": len(data["items"]), "comments": len(data["rows"]),
+            "empty_sources": [p for p in data["platforms"] if not any(i["platform"] == p for i in data["items"])],
+            "saved_posts": sum(bool(p.get("read")) for p in data["items"]),
+            "rows": report.pop("count"), **report}
