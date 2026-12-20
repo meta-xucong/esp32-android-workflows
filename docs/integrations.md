@@ -20,7 +20,7 @@ python -m phoneflow resume RUN_ID
 
 `recovered` 统计第二次成功的项，`errors` 只按类别汇总已跳过项。结果文件尚未生成时 `path` 为空。输入文件无法读取、找不到运行编号等全局错误用 `error` 返回异常类别。运行编号仅在任务创建后可用。进程被强制关闭而没有打印摘要时，可以用 SQLite 打开 `.local/runs.sqlite3`，按 `created_at` 倒序查找 `runs` 表里的编号。
 
-离线模式可运行 `douyin.browse`、`douyin.comments`、`xhs.search` 和 `xhs.comments`。真机动作见 [接入指南](device.md)。两种模式共用本地处理和导出。未注册的动作记为 `unsupported_action`。每个任务使用一个导出步骤。当前不支持多进程同时恢复同一任务。`--param 名称=值` 可重复使用，整数参数保留类型，恢复时使用原值。
+离线模式可模拟抖音浏览、两平台的搜索、评论和调研。两种模式共用 [工作流和导出](research.md)。真机动作见 [接入指南](device.md)。未注册的动作记为 `unsupported_action`。每个任务使用一个导出步骤。当前不支持多进程同时恢复同一任务。`--param 名称=值` 可重复使用，整数参数保留类型，恢复时使用原值。
 
 ## Skill 约定
 

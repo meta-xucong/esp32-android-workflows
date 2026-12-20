@@ -2,7 +2,17 @@
 
 把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。外部 AI 只负责提供成稿。
 
-**M3 首轮真机流程已跑通。** 可以打开主微信、搜索小红书、选择热门笔记并按篇导出评论和公开博主资料。默认离线运行，只有指定本地设备别名才调用 ADB。抖音目前使用合成数据。消息与评论发布、常驻按键触发和 Skill 尚未接入。详见 [开发进度](docs/roadmap.md)。
+**M4 支持抖音与小红书联合调研。** 可限量浏览抖音、搜索两平台的热门作品、读取可见文字评论和公开博主资料，生成同一份 Excel。默认离线运行，只有指定本地设备别名才调用 ADB。消息与评论发布、常驻按键触发和 Skill 尚未接入。详见 [开发进度](docs/roadmap.md)。
+
+## 一次命令导出两平台样本
+
+按下方开发起步安装或更新依赖。先用虚构数据运行 [联合样例](examples/joint-review.yaml)。
+
+```powershell
+.\.venv\Scripts\python.exe -m phoneflow run examples/joint-review.yaml --param posts=5
+```
+
+`path` 指向本地工作簿，包含采集概览、作品明细和评论原文。`by_platform` 给出各来源的实际采样数。真实操作请先阅读 [真机指南](docs/device.md) 和 [抖音、组合与 Excel 说明](docs/research.md)。
 
 ## 在测试手机上运行
 
@@ -11,6 +21,9 @@
 ```powershell
 .\.venv\Scripts\python.exe -m phoneflow run examples/device.yaml --device lab
 .\.venv\Scripts\python.exe -m phoneflow run examples/wechat.yaml --device lab
+.\.venv\Scripts\python.exe -m phoneflow run examples/douyin-browse.yaml --device lab --param count=3
+.\.venv\Scripts\python.exe -m phoneflow run examples/douyin-review.yaml --device lab --param keyword=城市骑行
+.\.venv\Scripts\python.exe -m phoneflow run examples/joint-review.yaml --device lab --param keyword=城市骑行
 .\.venv\Scripts\python.exe -m phoneflow run examples/xhs-search.yaml --device lab --param keyword=城市骑行
 .\.venv\Scripts\python.exe -m phoneflow run examples/xhs-review.yaml --device lab --param keyword=城市骑行 --param posts=5
 ```

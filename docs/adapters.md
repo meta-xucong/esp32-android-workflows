@@ -31,7 +31,7 @@ actions["sample.search"] = Action(sample_search, collect="items")
 | --- | --- | --- |
 | 微信 | `wechat.open`、`wechat.send` | 原型机存在系统双开选择页。主实例位置放入本机配置，不假定所有手机左侧都是主实例。已知路径可直接调用。中文优先使用 Android 纯文本分享。若页面控件不可读，按需本地识别相关区域。 |
 | 小红书 | `xhs.search`、`xhs.comments`、`xhs.author` | 中文关键词可通过搜索入口传入。图文与视频各自处理评论面板、作者入口和返回动作。首选能直接得到业务内容的控件，合并相邻屏，跳过广告，资料缺失可保留记录。 |
-| 抖音 | `douyin.browse`、`douyin.search`、`douyin.comments` | 纯浏览由条数或时长限定，不读每屏。需要筛选时才提取标题和作品引用。当前没有可复用真机样本，先用离线数据确定输出。 |
+| 抖音 | `douyin.browse`、`douyin.search`、`douyin.comments`、`douyin.author`、`douyin.review` | 纯浏览由条数或时长限定，不读每屏。需要取标题或评论入口时暂停视频，处理动态画面导致的界面读取超时。详见 [M4](research.md)。 |
 | 评论与回复 | 两个平台各有 `comment` 和 `reply` | 评论指向作品。回复还需要具体评论引用。目标缺失时结束本项。提交动作与只读流程相互独立。 |
 
 ### 新平台示例

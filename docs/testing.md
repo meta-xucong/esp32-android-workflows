@@ -10,6 +10,7 @@
 python -m unittest discover -s tests -v
 python -m phoneflow run examples/review.yaml
 python -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.json
+python -m phoneflow run examples/joint-review.yaml --param posts=5
 ```
 
 第三条命令故意触发部分完成，预期退出码为 2。[离线回归](../tests/test_offline.py) 和 [运行器测试](../tests/test_runtime.py) 覆盖 T1 至 T5。[设备命令](../tests/test_device.py)、[跨进程调度](../tests/test_queue.py) 和 [ADB 装配](../tests/test_android.py) 覆盖 T6、T7。[微信](../tests/test_wechat.py) 和 [小红书](../tests/test_xhs.py) 使用合成响应。T8 至 T10 是后续计划。不要将设备实验脚本作为单元测试运行。
@@ -26,6 +27,12 @@ python -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.j
 | T8 提交中断 | 模拟已提交、提交瞬间断线和中断后重启 | 分别保留 submitted 或 unknown。恢复不重发，不轮询回执，无授权的阅读任务不发布 | M5 |
 | T9 硬件入口 | 重播 [按键事件](../examples/serial-events.json)，重复一次启动后断开 | 只启动一次，停止关联正确的任务。命令行不依赖串口 | M6 |
 | T10 异步回调 | 重放 [成稿事件](../examples/reply-events.json)，模拟重复、迟到和取消 | 等待不占设备，目标源于本地请求，至多提交一次，取消后零提交 | M7 |
+
+## M4 回归
+
+第四条命令使用固定合成数据。预期工作簿含 7 篇作品和 7 条去重评论，其中抖音 3 条、小红书 4 条。空评论作品保留在明细中。通过 [调研测试](../tests/test_research.py) 回读三张表，确认表头、筛选范围、正文类型和跨平台引用。以 [子流程用例](../tests/test_workflows.py) 验证同名步骤分别保存和续跑。用 [抖音用例](../tests/test_douyin.py) 区分纯浏览与读取内容时的调用次数。
+
+真机回归先试限量翻页、标题筛选和单平台搜索。再按 [M4 使用说明](research.md) 运行联合采集，回读工作簿核对平台、作品、评论条数、去重及缺失项。真实搜索结果持续变化，不按合成数据的固定总数验收。
 
 ## 真机与发布
 
