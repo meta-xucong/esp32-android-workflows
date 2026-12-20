@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .device.commands import BudgetExpired, Control, DeviceOffline, StopRequested
+from .device.queue import Foreground
 from .storage import Outcome, Store
 
 
@@ -43,13 +44,14 @@ def resolve(value, scope, allow_missing=False):
 
 class Runner:
     def __init__(self, store: Store, run_id: str, work_dir: Path, actions: dict[str, Action],
-                 saved: dict[tuple[str, str], Outcome], control: Control):
+                 saved: dict[tuple[str, str], Outcome], control: Control, foreground: Foreground):
         self.store = store
         self.run_id = run_id
         self.output_dir = work_dir / "outputs" / run_id
         self.actions = actions
         self.results = saved
         self.control = control
+        self.foreground = foreground
         self.paused = None
 
     def record(self, step, key, result):
@@ -69,6 +71,8 @@ class Runner:
         except KeyError:
             return self.record(step, key, Outcome("skipped", 0, error_code="missing_input"))
 
+        if action.device:
+            self.foreground.acquire(self.control)
         # Persist a failed first attempt so resuming cannot reset the retry budget.
         consumed = previous.attempts if previous and previous.status == "running" else 0
         limit = 2 if action.retry_safe else 1
@@ -99,22 +103,30 @@ class Runner:
         return None
 
     def run(self, flow):
+        try:
+            self.run_steps(flow)
+        finally:
+            self.foreground.release()
+
+    def run_steps(self, flow):
         scope = {"params": flow.get("params", {})}
         for step in flow["steps"]:
             if self.control.stop.is_set():
                 raise StopRequested
-            name = step["id"]
             action = self.actions.get(step["action"])
             if action is None:
                 self.record(step, "-", Outcome("skipped", 0, error_code="unsupported_action"))
                 continue
             if self.paused and not action.finalize:
                 continue
+            if not action.device:
+                self.foreground.release()
             try:
                 if not action.finalize:
                     self.control.remaining()
                 self.run_step(step, action, scope)
             except (DeviceOffline, BudgetExpired) as exc:
+                self.foreground.release()
                 self.paused = type(exc).__name__
 
     def run_step(self, step, action, scope):

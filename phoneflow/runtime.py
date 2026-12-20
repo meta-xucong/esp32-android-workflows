@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from .device.commands import Control, StopRequested
+from .device.queue import Foreground
 from .runner import Runner
 from .storage import open_store
 
@@ -12,8 +13,9 @@ class DeviceMismatch(Exception):
 
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
-            mode="mock", alias="mock", control=None):
+            mode="mock", alias="mock", control=None, foreground=None):
     control = control or Control()
+    foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
     with open_store(work_dir) as store:
         if run_id is None:
             snapshot = {**snapshot, "mode": mode, "device": alias}
@@ -25,7 +27,7 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                 raise DeviceMismatch
             store.set_status(run_id, "running")
         try:
-            runner = Runner(store, run_id, work_dir, build_actions(snapshot), saved, control)
+            runner = Runner(store, run_id, work_dir, build_actions(snapshot), saved, control, foreground)
             try:
                 runner.run(snapshot["flow"])
             except (KeyboardInterrupt, StopRequested):
