@@ -28,7 +28,7 @@ class Android:
 
         return cls(Process(path, "-s", serial), control, reconnect)
 
-    def shell(self, *words):
+    def _send(self, args):
         if self.disconnected and self.reconnect:
             self.disconnected = False
             try:
@@ -36,12 +36,14 @@ class Android:
             except CommandError as exc:
                 raise DeviceOffline from exc
         try:
-            command = shlex.join(str(word) for word in words)
-            return self.transport.run(("shell", command), self.control).output
+            return self.transport.run(args, self.control).output
         except DeviceOffline:
             # Only reconnect if the runner grants a recovery attempt.
             self.disconnected = True
             raise
+
+    def shell(self, *words):
+        return self._send(("shell", shlex.join(str(word) for word in words)))
 
     def start(self, *args):
         response = self.shell("am", "start", *args)
@@ -69,7 +71,8 @@ class Android:
 
     def layout(self):
         """Read one screen for content extraction. Never persist a raw view tree."""
-        data = self.shell("uiautomator", "dump", "/dev/tty")
+        # /dev/tty needs an explicit pseudo-terminal even when adb has no stdin.
+        data = self._send(("shell", "-tt", "uiautomator dump /dev/tty"))
         start = data.find(b"<hierarchy")
         end = data.rfind(b"</hierarchy>")
         if start < 0 or end < start:

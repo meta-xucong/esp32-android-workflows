@@ -15,6 +15,9 @@ output_dir = "outputs"
 [apps.wechat]
 profile = "main"
 chooser = "system"
+# To select a specific clone on a known chooser, use chooser = "fixed"
+# and put its measured button centre in chooser_tap = [x, y] locally.
+chooser_wait_s = 0.8
 [apps.xhs]
 screens = 4
 [apps.douyin]

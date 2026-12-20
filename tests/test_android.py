@@ -70,7 +70,7 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(len(fake.calls), 3)
         self.assertEqual(phone.layout().find("node").get("text"), "demo")
         self.assertEqual(len(fake.calls), 4)
-        self.assertEqual(fake.calls[-1], ("shell", "uiautomator dump /dev/tty"))
+        self.assertEqual(fake.calls[-1], ("shell", "-tt", "uiautomator dump /dev/tty"))
         with self.assertRaises(LayoutUnavailable):
             phone.layout()
 

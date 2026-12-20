@@ -4,6 +4,7 @@ import tomllib
 from pathlib import Path
 
 from . import local, runtime
+from .adapters import wechat
 from .device.android import Android
 from .device.commands import Control
 from .device.queue import Foreground
@@ -30,6 +31,7 @@ def registry(phone, apps):
 
     return {
         **local.registry(),
+        **wechat.registry(phone, apps.get("wechat", {})),
         "android.settings": Action(settings, device=True),
         "android.home": Action(home, device=True),
         "android.back": Action(back, device=True, retry_safe=False),
