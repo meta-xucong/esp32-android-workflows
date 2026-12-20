@@ -13,7 +13,7 @@ python -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.j
 python -m phoneflow run examples/joint-review.yaml --param posts=5
 ```
 
-第三条命令故意触发部分完成，预期退出码为 2。[离线回归](../tests/test_offline.py) 和 [运行器测试](../tests/test_runtime.py) 覆盖 T1 至 T5。[设备命令](../tests/test_device.py)、[跨进程调度](../tests/test_queue.py) 和 [ADB 装配](../tests/test_android.py) 覆盖 T6、T7。[微信](../tests/test_wechat.py) 和 [小红书](../tests/test_xhs.py) 使用合成响应。T8 至 T10 的已有用例见下方 M5 至 M7 回归。拟新增的 T11 至 T15 见 [M8 离线开发计划](m8-offline-plan.md)，尚未计入现有测试。不要将设备实验脚本作为单元测试运行。
+第三条命令故意触发部分完成，预期退出码为 2。[离线回归](../tests/test_offline.py) 和 [运行器测试](../tests/test_runtime.py) 覆盖 T1 至 T5。[设备命令](../tests/test_device.py)、[跨进程调度](../tests/test_queue.py) 和 [ADB 装配](../tests/test_android.py) 覆盖 T6、T7。[微信](../tests/test_wechat.py) 和 [小红书](../tests/test_xhs.py) 使用合成响应。T8 至 T10 的已有用例见下方 M5 至 M7 回归。T11 至 T15 对应 [M8 离线计划](m8-offline-plan.md)。不要将设备实验脚本作为单元测试运行。
 
 | 用例 | 操作与干扰 | 预期结果 | 首次覆盖 |
 | --- | --- | --- | --- |
@@ -55,6 +55,20 @@ python -m phoneflow run examples/joint-review.yaml --param posts=5
 运行 `python -m phoneflow reply demo`，预期重复交稿后 `simulated_dispatches=1`。独立运行 `python -m unittest discover -s tests -p test_replies.py -v` 可查看 [T10 用例](../tests/test_replies.py)。测试使用临时目录和合成数据，覆盖同号跨平台评论、错误目标、已取消请求、过期、重复回调、队列中撤销、授权错配、断线、子进程异常退出及 M5 编号复用。
 
 并发用例为 40 个独立请求安排 200 次交稿或取消。由于调度顺序不同，实际收到取消时已经不可撤回的请求数量可能变化。验收按请求逐一比对模拟发送和取消结果，确保每个成功请求只登记一次、每个成功取消的请求都没有登记、没有活动任务残留。另用两个进程向同一个请求交稿，确认只启动了一次下游工作流。微信发送使用替代驱动，未调用真实模型或手机。详见 [M7 指南](replies.md)。
+
+## M8 离线回归
+
+每批先运行相关用例，再连续两轮执行全量测试、文档与契约检查。Windows 使用启用了 MSVC 的终端跑固件逻辑的主机测试。可用 `python -m unittest discover -s tests -p test_operations.py -v` 只跑入口和无线模拟，将文件名换为表中相应用例即可单独复现其他测试。
+
+| 批次 | 测试 | 主要通过条件 |
+| --- | --- | --- |
+| M8.1 · T11 | [循环与子流程隔离](../tests/test_isolation.py) | 上游缺失与正常空列表可区分。独立分支运行一次。存储故障明确失败 |
+| M8.2 · T12 | [历史和恢复](../tests/test_archive.py) | 导表失败后取回 4 条记录，中断后恢复已读 3 篇。另存不改变任务、提交记录和原表。仅搜索作品不产生评论缺口 |
+| M8.3 · T13 | [口径和增量](../tests/test_quality.py) | 小红书单独与联合均为 4 条。20 条加 7 条重复合并仍为 27 条。无法关联的增量不覆盖原文 |
+| M8.4 · T14 | [多关键词批次](../tests/test_batch.py) | 6 项故障 1 项后其余 5 项完成。精确停止和续跑不中断独立任务。6 个预设与 23 项动作有模拟实现 |
+| M8.5 · T15 | [入口与端口变化](../tests/test_operations.py)、[模拟串口](../tests/test_buttons.py) | 三种入口计数相同。模拟浏览 4 个位置只启动一次、滑动三次。失败后一次恢复，多候选或未授权时保留进度。覆盖重复短按、忙时停止与断线 |
+
+测试中的模拟设备命令由内存中的合成响应处理。命令次数表示调用路径，实际手机调用次数为零。仓库自动化在 Windows 和 Linux 上运行离线套件。若机器未安装编译器，固件主机测试可能被跳过，需把跳过数与实际执行数分开报告。
 
 ## 真机与发布
 

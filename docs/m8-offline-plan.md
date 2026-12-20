@@ -1,6 +1,6 @@
 # PhoneFlow 项目盘点与 M8 开发计划
 
-评审基线为 2026-12-20 的 [9973673](https://github.com/meta-xucong/esp32-android-workflows/commit/99736733763bdddebfc7b38e8fd27f682a683119)。M8 为建议排期，以下拟新增命令、字段和验收用例尚未实现。
+评审基线为 2026-12-20 的 [9973673](https://github.com/meta-xucong/esp32-android-workflows/commit/99736733763bdddebfc7b38e8fd27f682a683119)。以下保留当时的故障复现、计划与验收标准。五批离线开发均已完成。实际用法见 [M8 指南](offline-operations.md)，测试覆盖见 [T11 至 T15](testing.md)，上线范围和回退见 [候选版说明](release-m8.md)。
 
 **建议先解决两类损失。一个子流程出错，其他应用仍要能跑完。数据已经采到，导表失败后就应能在电脑上取回。** 然后统一去重和缺口统计，最后扩展到多关键词、多平台批处理。整阶段都可以离线开发和验收。
 

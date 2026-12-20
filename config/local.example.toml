@@ -4,6 +4,9 @@ alias = "lab"
 driver = "mock"
 adb_path = "adb"
 serial = ""
+# Optional exact instance name of this paired wireless debug service.
+# Consult the local ADB service list only after a failed command.
+# wireless_service = ""
 
 [execution]
 call_timeout_s = 10

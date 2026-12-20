@@ -52,9 +52,10 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
     serial = device["serial"]
-    phone = Android.adb(device.get("adb_path", "adb"), serial, control)
+    service = device.get("wireless_service")
+    phone = Android.adb(device.get("adb_path", "adb"), serial, control, wireless_service=service)
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, mode="adb", alias=alias,
         build_actions=lambda _: registry(phone, settings.get("apps", {})),
-        control=control, foreground=Foreground(serial), permit=permit, part=part,
+        control=control, foreground=Foreground(service or serial), permit=permit, part=part,
     )

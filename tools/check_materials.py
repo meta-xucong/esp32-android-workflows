@@ -115,7 +115,7 @@ def check_interfaces():
         assert db.execute("PRAGMA user_version").fetchone() == (1,)
         tables = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         assert {"runs", "steps", "reply_events", "reply_routes", "dispatches", "run_control",
-                "batch_parts", "button_events"} <= {
+                "batch_parts", "button_events", "run_stats"} <= {
             row[0] for row in tables}
 
 

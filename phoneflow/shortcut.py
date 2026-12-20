@@ -1,5 +1,6 @@
 """Readable Windows shortcut output, separate from the machine-readable CLI."""
 
+import os
 from pathlib import Path
 
 from .__main__ import EXIT_CODES, dispatch, parse_args
@@ -13,6 +14,10 @@ ERRORS = {"DeviceOffline": "设备离线", "DeviceNotConfigured": "本机未配�
 
 
 def describe(result):
+    if "runs" in result:
+        return "\n\n".join(
+            f"{r['created_at'][:19]} UTC  {r['workflow']}  {r['mode']}\n{describe(r)}"
+            for r in result["runs"]) or "没有任务记录"
     if "active" in result and isinstance(result["active"], list):
         if not result["active"]:
             return "没有正在运行的任务"
@@ -25,9 +30,20 @@ def describe(result):
     lines = [STATES.get(result["status"], result["status"])]
     if result.get("run_id"):
         lines.append("任务编号  " + result["run_id"])
+    if result.get("mode") == "mock":
+        lines.append("离线模拟")
+    if "invocations" in result:
+        if result["invocations"]:
+            lines.append("累计 {elapsed_ms} 毫秒，设备命令 {device_calls} 次，界面读取 {layout_reads} 次，"
+                         "截图 {screenshots} 次，纠偏 {retries} 次".format(**result))
+        else:
+            lines.append("暂无统计")
+    if "parts" in result:
+        done = sum(p["status"] == "completed" for p in result["parts"])
+        lines.append(f"子任务完成 {done}/{len(result['parts'])}")
     for field, unit in (("visited", "个浏览位置"), ("posts", "篇作品"), ("rows", "条记录"),
                         ("gaps", "处数据缺口"), ("skipped", "项跳过"), ("unknown", "项结果未知")):
-        if result.get(field):
+        if result.get(field) or (field == "gaps" and field in result):
             lines.append(f"{result[field]} {unit}")
     for code in ([result["error"]] if result.get("error") else result.get("errors", {})):
         lines.append(ERRORS.get(code, code))
@@ -38,10 +54,12 @@ def describe(result):
 
 def main():
     args = parse_args(None)
+    if os.getenv("PHONEFLOW_WORK_DIR") and getattr(args, "work_dir", None) == Path("."):
+        args.work_dir = Path(os.environ["PHONEFLOW_WORK_DIR"])
     if args.command == "listen":
         print("正在监听按键。按 Ctrl+C 可以退出。", flush=True)
-    elif args.command == "quick":
-        print("正在执行手机任务…" if args.configured else "正在运行离线样例…", flush=True)
+    elif args.command in {"quick", "batch"}:
+        print("正在执行手机任务…" if args.configured or args.device else "正在运行离线样例…", flush=True)
     try:
         result = dispatch(args)
     except KeyboardInterrupt:

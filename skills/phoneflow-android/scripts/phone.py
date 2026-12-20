@@ -7,7 +7,8 @@ from pathlib import Path
 
 
 def main(args):
-    if not args or args[0] not in {"quick", "presets", "status", "stop", "resume"}:
+    if not args or args[0] not in {"quick", "presets", "batch", "history", "export", "gaps",
+                                  "stats", "status", "stop", "resume"}:
         print(json.dumps({"status": "failed", "error": "UnsupportedShortcut"}))
         return 1
     folder = Path(__file__).resolve().parents[1]

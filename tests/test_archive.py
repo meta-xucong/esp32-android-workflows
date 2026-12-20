@@ -100,3 +100,25 @@ class ArchiveTests(unittest.TestCase):
             actual = self.cli("export", original["run_id"])
             self.assertEqual(Path(original["path"]).read_bytes(), Path(actual["path"]).read_bytes())
         self.assertEqual(len(self.cli("history", "--limit", "2")["runs"]), 2)
+
+    def test_listing_does_not_require_a_comment_read(self):
+        rid = entry.launch(self.root, preset="xhs_visible_posts")["run_id"]
+        data = self.cli("export", rid, "--format", "xlsx")
+        self.assertEqual((data["status"], data["rows"], data["gaps"]), ("completed", 0, 0))
+        self.assertGreater(data["posts"], 0)
+        self.assertEqual(self.cli("gaps", rid)["gaps"], 0)
+        book = load_workbook(data["path"])
+        try:
+            self.assertEqual(book["作品明细"]["H5"].value, "仅选取作品")
+        finally:
+            book.close()
+
+    def test_completed_comment_step_with_empty_text_is_still_a_read(self):
+        flow = workflows.load(entry.EXAMPLES / "review.yaml")
+        fixture = {"xhs": [{"ref": "empty", "title": "城市骑行", "likes": 1,
+                            "author_ref": "demo", "comments_total": 0, "comments": []}], "douyin": []}
+        result = runtime.execute(self.root, snapshot={"flow": flow, "fixture": fixture},
+                                 build_actions=offline.registry)
+        data = self.cli("export", result["run_id"])
+        self.assertEqual((data["saved_posts"], data["gap_counts"]), (1, {}))
+        self.assertEqual(self.cli("history")["runs"][0]["saved_posts"], 1)

@@ -1,6 +1,6 @@
 ---
 name: phoneflow-android
-description: 在已接入 PhoneFlow 的 Android 手机上打开主微信、限量刷抖音、按关键词采集小红书或抖音热门作品与评论，或停止、查询和续跑本地手机任务。适合需要操作这台手机的请求，普通内容写作和网页搜索无需调用。
+description: 用 PhoneFlow 操作已配置的 Android 手机，打开主微信、限量浏览抖音、按多个关键词调研小红书和抖音。支持离线查历史、重新导表、补采合并和停止或续跑任务。普通写作和网页搜索无需调用。
 ---
 
 # PhoneFlow 手机任务
@@ -14,11 +14,14 @@ description: 在已接入 PhoneFlow 的 Android 手机上打开主微信、限�
 | 只找小红书热门候选 | `PHONE quick xhs_visible_posts --configured --param "keyword=城市骑行" --param posts=5` |
 | 小红书或抖音调研 | `PHONE quick xhs_note_review --configured --param "keyword=城市骑行" --param posts=5`，抖音用 `douyin_review` |
 | 双平台 Excel | `PHONE quick cross_platform_review --configured --param "keyword=城市骑行" --param posts=2 --param screens=3 --param comment_screens=2` |
+| 多关键词只读调研 | `PHONE batch --configured --keyword 城市 --keyword 骑行 --posts 3`，单平台加 `--platform xhs` 或 `--platform douyin` |
+| 历史、统计、缺口 | `PHONE history --limit 5`，按需加 `--gaps` 或 `--status interrupted`。`PHONE stats RUN_ID` 和 `PHONE gaps RUN_ID` 均只读本地数据 |
+| 重建报告、合并已有增量 | `PHONE export RUN_ID --format xlsx`，可选 `--supplement 文件绝对路径`。用户明确要最近一次调研时用 `--latest` 替代编号 |
 | 活动任务、按编号查看 | `PHONE status --active` 或 `PHONE status RUN_ID` |
 | 停止指定任务 | `PHONE stop RUN_ID`。仅当用户要求停止当前唯一任务时可用 `PHONE stop --only-active` |
 | 恢复被中断的手机任务 | `PHONE resume RUN_ID --configured`。离线任务省略设备开关 |
 
-按请求替换关键词和数量。`posts` 是每个平台的篇数。纯浏览不加 `match`，只有标题筛选才加 `--param "match=关键词"`。未给主题且无法从上下文判断时先问主题。查看任务不需要打开手机。执行时间较长时等待原进程结束，保留同一工作目录。
+`posts` 是每个关键词在每个平台的篇数上限。批次默认只返回 `parts_completed` 和 `part_count` 等摘要。需要子任务编号时用 `status RUN_ID` 查看 `parts`。停止或恢复个别子任务可加 `--part p02`。纯浏览不加 `match`。导表、缺口、历史和统计无需设备开关，重建报告只用 `export`。`mode=mock` 表示离线模拟。执行时间较长时等待原进程结束，保留同一工作目录。
 
 用 `rows`、`posts`、`by_platform`、`visited`、`gaps` 和 `path` 按需汇报，优先给报告链接。只有用户要求分析时才读必要样本。遇到 `partial` 交付已有数据并说明缺口，`interrupted` 保留运行编号，`unknown` 不重发。`stop_requested` 只表示停止请求已登记。日常无需额外逐屏确认或调用模型处理控件。
 

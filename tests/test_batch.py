@@ -159,3 +159,18 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(len(data["items"]), 1)
         self.assertEqual(len(data["rows"]), 1)
         self.assertEqual(data["items"][0]["keywords"], ["first", "next"])
+
+    def test_bad_source_items_stay_isolated_in_batch_and_archive(self):
+        def registry(snapshot):
+            actions = offline.registry(snapshot)
+            def selected(ctx, **kwargs):
+                items = [None, {"ref": []}, {"ref": 8, "title": "fixture"}]
+                return {"items": items, "visits": items}
+            actions["xhs.search"] = replace(actions["xhs.search"], execute=selected)
+            return actions
+        self.fixture["xhs"] = [{"ref": 8, "comments": [{"id": "a", "text": "demo"}]}]
+        spec = batch.prepare({"keywords": ["demo"], "platforms": ["xhs"]}, entry.EXAMPLES)
+        result = runtime.execute(self.root, snapshot={**spec, "fixture": self.fixture}, build_actions=registry)
+        self.assertEqual(result["errors"], {"missing_ref": 2})
+        self.assertEqual((result["status"], result["posts"], result["comments"]), ("partial", 1, 1))
+        self.assertEqual(archive.export(self.root, result["run_id"])["comments"], 1)

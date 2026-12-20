@@ -28,13 +28,11 @@ def research(ctx, *, groups):
         platform = group["platform"]
         if platform not in platforms:
             platforms.append(platform)
-        notes = {n["ref"]: n for n in group.get("notes") or []}
+        notes = dict(quality.referenced(group.get("notes")))
         topic_rows, topic_items = [], []
-        for item in group.get("items") or []:
-            if not item.get("ref"):
-                continue
+        for key, item in quality.referenced(group.get("items")):
             ref = item["ref"]
-            note = notes.get(ref)
+            note = notes.get(key)
             record = {**item, **(note or {}), "platform": platform}
             rows = record.pop("comments", [])
             record["read"] = note is not None

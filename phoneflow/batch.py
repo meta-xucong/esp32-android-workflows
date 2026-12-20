@@ -1,7 +1,7 @@
 """Read-only keyword batches with independently stoppable workflow namespaces."""
 import time
 
-from . import tasks, workflows
+from . import quality, tasks, workflows
 from .device.commands import StopRequested
 
 SOURCES = {"douyin": "douyin.yaml", "xhs": "xhs.yaml"}
@@ -67,8 +67,8 @@ def groups(spec, states, saved):
         search = saved.get((key + "/selected", "-"))
         items = (search.output or {}).get("items", []) if search else []
         notes = []
-        for item in items:
-            read = saved.get((key + "/collected", item.get("ref")))
+        for ref, _ in quality.referenced(items):
+            read = saved.get((key + "/collected", ref))
             if read and read.status == "completed":
                 notes.extend(read.output["notes"])
         result.append({"platform": part["platform"], "keyword": part["params"]["keyword"],

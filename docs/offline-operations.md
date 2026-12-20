@@ -52,3 +52,18 @@ python -m phoneflow resume RUN_ID --work-dir $work
 ```
 
 可以停止排队中或运行中的子任务，其余组合继续。原进程释放后，指定编号只接续该项，省略编号接续所有未完成项。已经跳过的失败项保留缺口。工作簿的「关键词命中」按每个任务记录原样本，涵盖空结果和未完成项。全局结果去重后保留所有关键词关联。`requested` 为各平台跨关键词的篇数上限之和。每次正常启动使用新运行编号。离线示例从不提交消息或评论，`mode=mock` 表示使用模拟动作。
+
+## 一条摘要与按需明细
+
+`batch` 和批次 `resume` 的命令行摘要中，`parts_completed` 是完成的子任务数，`part_count` 是总数。需要明细时才使用 `status RUN_ID`。仅选取作品的任务没有请求评论，不计入未读缺口。历史中的 `saved_posts` 按逐篇读取次数统计，同一篇可能命中多个关键词。`posts` 是跨关键词去重后的作品数。
+
+```powershell
+python -m phoneflow stats --work-dir $work
+python -m phoneflow stats $sample.run_id --work-dir $work
+python -m phoneflow export --latest --work-dir $work
+python -m phoneflow gaps --latest --work-dir $work
+```
+
+`stats` 省略编号时选最近创建的任务。`--latest` 选最近具有已完成的作品读取、评论读取或调研合并步骤的任务，跳过单纯导航和消息提交。可能匹配模拟任务，指定来源时应传编号。Windows [快捷方式 10 至 14](entrypoints.md) 与安装后的 [Skill](../skills/phoneflow-android/SKILL.md) 共用同一套本地命令。
+
+统计随每轮结束一次落库，累计已保存的启动和续跑。`invocations` 是已记账的轮数，包含正常收尾的中断。老任务或尚未结束的首轮可能为零，此时不推算耗时。`elapsed_ms` 累加各轮耗时，不包含轮次间的等待。`retries` 统计动作第二次尝试，`reconnects` 统计重连尝试。`device_calls` 和 `host_calls` 分别统计设备命令与电脑端恢复命令。`layout_reads`、`screenshots` 统计界面读取、截图请求。无需增加设备命令或模型调用。这些计数不能直接换算为模型费用。

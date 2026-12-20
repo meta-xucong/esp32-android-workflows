@@ -3,7 +3,7 @@
 import os
 import subprocess
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from threading import Event
 from typing import Protocol
@@ -34,6 +34,7 @@ class Control:
         self.stop = stop if stop is not None else Event()
         self.deadline = time.monotonic() + run_timeout
         self.call_timeout = call_timeout
+        self.metrics = Counter()
 
     def remaining(self):
         if self.stop.is_set():

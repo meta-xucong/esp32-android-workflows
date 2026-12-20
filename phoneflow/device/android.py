@@ -12,6 +12,23 @@ class LayoutUnavailable(CommandError):
     """A requested business screen did not return readable content."""
 
 
+def authorized_endpoint(service, services, devices):
+    """Use one exact configured wireless instance already online in the local ADB server."""
+    endpoints = set()
+    for line in services.decode("utf-8", "replace").splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == service and fields[1].rstrip(".") == "_adb-tls-connect._tcp":
+            endpoints.add(fields[2])
+    if len(endpoints) != 1:
+        raise DeviceOffline
+    names = endpoints | {service + "._adb-tls-connect._tcp", service + "._adb-tls-connect._tcp."}
+    matches = {parts[0] for line in devices.decode("utf-8", "replace").splitlines()
+               if len(parts := line.split()) >= 2 and parts[0] in names and parts[1] == "device"}
+    if len(matches) != 1:
+        raise DeviceOffline
+    return matches.pop()
+
+
 class Android:
     def __init__(self, transport: Transport, control: Control, reconnect=None):
         self.transport = transport
@@ -20,18 +37,28 @@ class Android:
         self.disconnected = False
 
     @classmethod
-    def adb(cls, path, serial, control):
+    def adb(cls, path, serial, control, *, wireless_service=None):
+        def host(*args):
+            control.metrics["host_calls"] += 1
+            return Process(path).run(args, control).output
+
         def reconnect():
-            if re.fullmatch(r"[\d.]+:\d+", serial):
-                Process(path).run(("connect", serial), control)
+            if wireless_service:
+                target = authorized_endpoint(wireless_service, host("mdns", "services"), host("devices"))
+                phone.transport = Process(path, "-s", target)
+            elif re.fullmatch(r"[\d.]+:\d+", serial):
+                host("connect", serial)
             else:
+                control.metrics["host_calls"] += 1
                 Process(path, "-s", serial).run(("reconnect",), control)
 
-        return cls(Process(path, "-s", serial), control, reconnect)
+        phone = cls(Process(path, "-s", serial), control, reconnect)
+        return phone
 
     def _send(self, args, *, timeout=None):
         if self.disconnected and self.reconnect:
             self.disconnected = False
+            self.control.metrics["reconnects"] += 1
             try:
                 self.reconnect()
             except CommandError as exc:
@@ -41,6 +68,7 @@ class Android:
             if timeout is not None:
                 control = copy(control)
                 control.call_timeout = min(timeout, control.call_timeout)
+            control.metrics["device_calls"] += 1
             return self.transport.run(args, control).output
         except DeviceOffline:
             # Only reconnect if the runner grants a recovery attempt.
@@ -77,6 +105,7 @@ class Android:
     def layout(self, *, timeout=None):
         """Read one screen for content extraction. Never persist a raw view tree."""
         # /dev/tty needs an explicit pseudo-terminal even when adb has no stdin.
+        self.control.metrics["layout_reads"] += 1
         data = self._send(("shell", "-tt", "uiautomator dump /dev/tty"), timeout=timeout)
         start = data.find(b"<hierarchy")
         end = data.rfind(b"</hierarchy>")
@@ -95,6 +124,7 @@ class Android:
             raise LayoutUnavailable
         if activity and activity.encode() not in focus:
             raise LayoutUnavailable
+        self.control.metrics["screenshots"] += 1
         return self._send(("exec-out", "screencap", "-p"))
 
     def recover_text(self, package, region):

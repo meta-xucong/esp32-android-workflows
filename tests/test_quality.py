@@ -54,6 +54,18 @@ class QualityTests(unittest.TestCase):
             del row[missing]
             self.assertEqual(len(list(quality.unique_rows([row, row]))), 2)
 
+    def test_unusable_supplement_rows_do_not_drop_other_changes(self):
+        rid = self.start()["run_id"]
+        delta = self.root / "extra.json"
+        delta.write_text(json.dumps([None, {"platform": [], "ref": "xhs-03"},
+                                     {"platform": "xhs", "ref": "xhs-03", "comments": [
+                                         None, {"id": "extra", "text": "new"}]}]), encoding="utf-8")
+        data = archive.export(self.root, rid, supplements=[delta])
+        self.assertEqual((data["added"], data["unmatched"], data["comments"]), (1, 3, 5))
+        delta.write_text("{}", encoding="utf-8")
+        self.assertEqual(archive.export(self.root, rid, supplements=[delta]),
+                         {"status": "failed", "run_id": rid, "error": "ValueError"})
+
     def test_twenty_plus_seven_twice_and_unknown_target(self):
         self.sample["xhs"] = [{"ref": "p", "title": "城市骑行", "likes": 12, "author_name": "sample",
                                "comments": [{"text": str(i), "id": str(i)} for i in range(20)]}]

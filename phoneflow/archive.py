@@ -14,6 +14,18 @@ class NoObservations(Exception):
     pass
 
 
+def latest(work_dir):
+    with open_store(work_dir) as store:
+        row = store.db.execute(
+            """SELECT r.run_id FROM runs r WHERE EXISTS
+               (SELECT 1 FROM steps s WHERE s.run_id=r.run_id AND s.status='completed'
+                AND (s.action LIKE '%.review' OR s.action LIKE '%.comments' OR s.action='data.research'))
+               ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1""").fetchone()
+        if not row:
+            raise LookupError
+        return row[0]
+
+
 def history(work_dir, *, limit=10, status=None, gaps=False):
     if not 1 <= limit <= 200:
         raise ValueError("Expected 1 to 200 history entries")
@@ -23,7 +35,7 @@ def history(work_dir, *, limit=10, status=None, gaps=False):
             """SELECT r.run_id, r.workflow, r.created_at, r.status, c.summary,
                       COALESCE(json_extract(r.snapshot,'$.mode'),'mock'),
                       (SELECT count(*) FROM steps s WHERE s.run_id=r.run_id
-                       AND s.status='completed' AND s.action LIKE '%.review')
+                       AND s.status='completed' AND (s.action LIKE '%.review' OR s.action LIKE '%.comments'))
                FROM runs r LEFT JOIN run_control c ON c.run_id=r.run_id
                ORDER BY r.created_at DESC, r.rowid DESC""")
         for rid, flow, created, state, summary, mode, saved in rows:
@@ -47,7 +59,8 @@ def _observations(steps, keyword):
     """Rebuild missing aggregates from completed reads, including a stopped loop."""
     groups, rows, flat = {}, [], []
     aggregated = None
-    for action, output in steps:
+    completed_reads = set()
+    for action, item_key, output in steps:
         if action == "data.research":
             aggregated = output
             continue
@@ -61,10 +74,11 @@ def _observations(steps, keyword):
         if verb in {"search", "browse"}:
             flat.extend(output["items"])
             group["items"].extend({**item, "keyword": item.get("keyword", keyword)}
-                                  for item in output["items"] if item.get("ref"))
+                                  for _, item in quality.referenced(output["items"]))
         elif verb == "review":
             group["notes"].extend(output["notes"])
         else:
+            completed_reads.add((platform, item_key))
             rows.extend(output["rows"])
     if aggregated is not None:
         return aggregated, flat
@@ -72,13 +86,13 @@ def _observations(steps, keyword):
         raise NoObservations
     for group in groups.values():
         known = {p["ref"] for p in group["items"]}
-        group["items"].extend(n for n in group["notes"] if n["ref"] not in known)
+        group["items"].extend(n for _, n in quality.referenced(group["notes"]) if n["ref"] not in known)
     data = local.research(None, groups=list(groups.values()))
-    if rows:
+    if rows or completed_reads:
         data["rows"] = local.merge(None, sources=[rows])["rows"]
-        read = {(r["platform"], r["post_ref"]) for r in rows}
+        read = completed_reads | {(r["platform"], str(r["post_ref"])) for r in rows}
         for item in data["items"]:
-            item["read"] = (item["platform"], item["ref"]) in read
+            item["read"] = item["read"] or (item["platform"], str(item["ref"])) in read
     return data, flat
 
 
@@ -93,7 +107,7 @@ def snapshot(work_dir, run_id):
         flow = snapshot_data["flow"]
         state = next(tasks.records(store, work_dir, run_id))[0]["status"]
         steps = db.execute(
-            """SELECT action,output FROM steps WHERE run_id=? AND status='completed'
+            """SELECT action,item_key,output FROM steps WHERE run_id=? AND status='completed'
                AND output IS NOT NULL ORDER BY rowid""", (run_id,))
         keyword = flow.get("params", {}).get("keyword", "")
         if "batch" in snapshot_data:
@@ -102,7 +116,7 @@ def snapshot(work_dir, run_id):
             inputs = groups(snapshot_data["batch"], tasks.parts(db, run_id), saved)
             data, flat = local.research(None, groups=inputs), []
         else:
-            data, flat = _observations(((a, json.loads(s)) for a, s in steps), keyword)
+            data, flat = _observations(((a, k, json.loads(s)) for a, k, s in steps), keyword)
     actions = [s.get("action") for s in flow["steps"]]
     for step in flow["steps"]:
         if step.get("action") == "data.research" and isinstance(step["args"]["groups"], list):
@@ -111,6 +125,9 @@ def snapshot(work_dir, run_id):
                     data["platforms"].append(group["platform"])
     style = ("xlsx" if "report.xlsx" in actions else "notes" if "report.notes" in actions
              else "rows" if "data.merge" in actions else "items" if "report.json" in actions else "xlsx")
+    if style == "items" and not any(a and a.endswith((".review", ".comments")) for a in actions):
+        for item in data["items"]:
+            item["sample_requested"] = False
     return {"source_status": state, "data": data, "keyword": keyword, "style": style, "flat": flat,
             "limit": flow.get("params", {}).get("posts")}
 
@@ -170,7 +187,7 @@ def export(work_dir, run_id, *, fmt="auto", supplements=()):
             except PermissionError:
                 if attempt:
                     raise
-    except (OSError, LookupError, NoObservations, sqlite3.Error) as exc:
+    except (OSError, LookupError, NoObservations, sqlite3.Error, ValueError) as exc:
         return {"status": "failed", "run_id": run_id, "error": type(exc).__name__}
     data = saved["data"]
     stats = quality.metrics(quality.notes(data), data["platforms"], saved["limit"])

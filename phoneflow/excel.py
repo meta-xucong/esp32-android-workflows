@@ -82,7 +82,9 @@ def export(ctx, *, rows, items=None, platforms=None, keyword="", limit=None, top
     for (source, ref), post in posts.items():
         sampled = counts[source, ref]
         total = post.get("comments_total")
-        if post.get("read") is False:
+        if post.get("sample_requested") is False:
+            state = "仅选取作品"
+        elif post.get("read") is False:
             state = "未完成读取"
         elif not sampled:
             state = "未见文字" if total != 0 else "页面显示零评论"

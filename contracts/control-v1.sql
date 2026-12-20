@@ -20,3 +20,10 @@ CREATE TABLE IF NOT EXISTS batch_parts (
     stop INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, part)
 );
+CREATE TABLE IF NOT EXISTS run_stats (
+    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    generation TEXT NOT NULL,
+    elapsed_ms INTEGER NOT NULL,
+    counters TEXT NOT NULL,
+    PRIMARY KEY (run_id, generation)
+);

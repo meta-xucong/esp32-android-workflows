@@ -1,8 +1,10 @@
 # ESP32 · Android 手机自动化
 
-把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。外部 AI 只负责提供成稿。
+把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。
 
-**M7 已接入本地异步回复接口。** 在项目虚拟环境运行 `python -m phoneflow reply demo`，可离线模拟登记、交稿和重复回调。等待期间不占用手机。程序不内置 AI，真机回复默认关闭。见 [M7 接入与恢复](docs/replies.md)。
+**M8 支持多关键词调研、中断接续和重新导表。** 安装依赖后，双击 [12 离线多关键词调研](shortcuts/12-离线多关键词调研.cmd) 或运行 `python -m phoneflow batch --plan examples/batch.json`。合成数据演示覆盖三个关键词和两个平台，Excel 中保留每个关键词与作品的关联。详见 [M8 使用指南](docs/offline-operations.md) 和 [候选版说明](docs/release-m8.md)。
+
+**AI 自动回复暂缓。** M7 的[本地事件接口](docs/replies.md)保留兼容性测试。程序未接入模型，真机回复默认关闭。
 
 **M6 已接入本地 Skill、Windows 快捷方式和 ESP32 串口事件。** 在一块 ESP32-S3 N16R8 和一台 Android 手机上实测了按键启动、长按停止、再次启动及双平台导表。双击[离线演示](shortcuts/00-离线演示.cmd)可用合成数据生成 Excel。也可以在项目虚拟环境运行 `python tools/install_skill.py` 安装技能。入口与按键使用方法见 [M6 指南](docs/entrypoints.md)。
 
@@ -32,7 +34,7 @@
 .\.venv\Scripts\python.exe -m phoneflow run examples/xhs-review.yaml --device lab --param keyword=城市骑行 --param posts=5
 ```
 
-最后一条命令会访问真实应用，默认读取前 4 屏搜索结果、每篇最多 2 屏评论。结果按可见点赞数排序。`html` 指向本地阅读版，`path` 指向 JSON。调研不附带点赞、关注、发言。手机应保持解锁，双开微信需按该机设置选择方式。
+本节命令会访问真实设备。最后一条默认读取前 4 屏搜索结果、每篇最多 2 屏评论。结果按可见点赞数排序。`html` 指向本地阅读版，`path` 指向 JSON。调研不附带点赞、关注、发言。手机应保持解锁，双开微信需按该机设置选择方式。
 
 ## 一个任务如何执行
 
@@ -67,6 +69,7 @@ python -m venv .venv
 | 开发时需要了解的内容 | 入口 |
 | --- | --- |
 | 设计全貌、目标、优先级 | [方案](手机自动化方案.md) · [需求与验收](docs/requirements.md) · [进度与任务](docs/roadmap.md) |
+| 批次、历史、缺口、重新导表、统计 | [离线操作](docs/offline-operations.md) · [升级和回退](docs/release-m8.md) |
 | 模块边界、新平台、新动作 | [架构图与技术决策](docs/architecture.md) · [适配器手册](docs/adapters.md) · [动作目录](contracts/actions.json) |
 | 组合流程、数据结构、断点 | [工作流 v1](docs/workflows.md) · [恢复策略](docs/recovery.md) · [SQLite 表结构](contracts/store-v1.sql) |
 | 命令、Skill、串口及外部 AI | [接入协议](docs/integrations.md) · [按键事件](examples/serial-events.json) · [成稿事件](examples/reply-events.json) |

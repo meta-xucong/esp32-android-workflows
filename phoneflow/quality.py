@@ -3,6 +3,18 @@
 import json
 from collections import Counter, defaultdict
 
+from .runner import item_ref
+
+
+def referenced(items):
+    """Use the same usable records as the loop, including on partial exports."""
+    for item in items or ():
+        try:
+            key = item_ref(item)
+        except (KeyError, TypeError):
+            continue
+        yield key, item
+
 
 def unique_rows(rows):
     seen = set()
@@ -16,6 +28,8 @@ def unique_rows(rows):
 
 
 def issues(post, sampled):
+    if post.get("sample_requested") is False:
+        return []
     if post.get("read") is False:
         return ["not_read"]
     missing = []
@@ -71,8 +85,12 @@ def supplement(data, files):
             if token in seen:
                 continue
             seen.add(token)
-            key = (change.get("platform"), change.get("ref"))
-            post = targets.get(key)
+            try:
+                key = (change["platform"], change["ref"])
+                post = targets.get(key)
+            except (KeyError, TypeError):
+                unmatched += 1
+                continue
             if not post:
                 unmatched += 1
                 continue
@@ -80,8 +98,12 @@ def supplement(data, files):
                 post.update(author_ref=change["author_ref"], author_origin="supplement")
             if post.get("comments_total") is None and change.get("comments_total") is not None:
                 post["comments_total"] = change["comments_total"]
-            for row in change.get("comments", []):
-                if (row.get("platform", key[0]), row.get("post_ref", key[1])) != key:
+            comments = change.get("comments", [])
+            if not isinstance(comments, list):
+                unmatched += 1
+                continue
+            for row in comments:
+                if not isinstance(row, dict) or (row.get("platform", key[0]), row.get("post_ref", key[1])) != key:
                     unmatched += 1
                     continue
                 if isinstance(row.get("text"), str) and row["text"].strip():
@@ -92,6 +114,8 @@ def supplement(data, files):
                     post["read"] = True
             if post.get("comments_total") == 0:
                 post["read"] = True
+            if post.get("read"):
+                post.pop("sample_requested", None)
     data["rows"] = list(unique_rows([
         {**r, "sample_origin": r.get("sample_origin", "initial"),
          "author_ref": r.get("author_ref") or targets.get((r.get("platform"), r.get("post_ref")), {}).get("author_ref")}

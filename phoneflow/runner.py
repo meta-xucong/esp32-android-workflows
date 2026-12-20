@@ -106,6 +106,8 @@ class Runner:
                 raise StopRequested
             if not action.finalize:
                 self.control.remaining()
+            if attempt > 1:
+                self.control.metrics["retries"] += 1
             if not action.retry_safe:
                 # A process crash after dispatch cannot cause a second gesture.
                 self.record(step, key, Outcome("unknown", attempt, error_code="interrupted_action"))

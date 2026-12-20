@@ -1,5 +1,6 @@
 """Shared lifecycle for offline, simulated and explicitly selected devices."""
 
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ class DeviceMismatch(Exception):
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None):
     control = control or Control()
+    start, previous = time.monotonic(), control.metrics.copy()
     foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
     identity = run_id or uuid4().hex
     with tasks.ownership(work_dir, identity), open_store(work_dir) as store:
@@ -58,5 +60,5 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                 result["parts"] = tasks.parts(store.db, run_id)
                 if result["status"] == "completed" and any(p["status"] != "completed" for p in result["parts"]):
                     result["status"] = "partial"
-            tasks.complete(store, result)
+            tasks.complete(store, result, round((time.monotonic() - start) * 1000), control.metrics - previous)
         return result

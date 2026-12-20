@@ -38,10 +38,14 @@ def parse_args(argv):
     history.add_argument("--status")
     history.add_argument("--gaps", action="store_true")
     export = commands.add_parser("export", help="Rebuild reports from local checkpoints")
-    export.add_argument("run_id")
+    stats = commands.add_parser("stats", help="Local counters for a run or the most recent task")
+    stats.add_argument("run_id", nargs="?")
     export.add_argument("--supplement", action="append", type=Path, default=[])
     gaps = commands.add_parser("gaps", help="Export missing references from saved observations")
-    gaps.add_argument("run_id")
+    for command in (export, gaps):
+        source = command.add_mutually_exclusive_group(required=True)
+        source.add_argument("run_id", nargs="?")
+        source.add_argument("--latest", action="store_true", help="Last research run with data")
     export.add_argument("--format", choices=("auto", "xlsx", "json", "html"), default="auto")
     status = commands.add_parser("status", help="Read a saved summary, by default the latest")
     target = status.add_mutually_exclusive_group()
@@ -83,19 +87,23 @@ def parse_args(argv):
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
-    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel, history, export, gaps, batch):
+    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel,
+                    history, export, gaps, batch, stats):
         command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
 
 
 def dispatch(args):
+    if args.command == "stats":
+        return tasks.stats(args.work_dir, args.run_id)
     if args.command in {"history", "export", "gaps"}:
         from . import archive
         if args.command == "history":
             return archive.history(args.work_dir, limit=args.limit, status=args.status, gaps=args.gaps)
+        run_id = archive.latest(args.work_dir) if args.latest else args.run_id
         if args.command == "gaps":
-            return archive.gaps(args.work_dir, args.run_id)
-        return archive.export(args.work_dir, args.run_id, fmt=args.format, supplements=args.supplement)
+            return archive.gaps(args.work_dir, run_id)
+        return archive.export(args.work_dir, run_id, fmt=args.format, supplements=args.supplement)
     if args.command == "reply":
         from . import replies
         if args.operation == "demo":
@@ -156,6 +164,10 @@ def main(argv=None):
         result = {"status": "interrupted"}
     except Exception as exc:
         result = {"status": "failed", "error": type(exc).__name__}
+    if args.command in {"batch", "resume"} and "parts" in result:
+        parts = result.pop("parts")
+        result["part_count"] = len(parts)
+        result["parts_completed"] = sum(p["status"] == "completed" for p in parts)
     print(json.dumps(result, separators=(",", ":")))
     if args.command == "reply" and result["status"] in {"skipped", "unknown"}:
         return 2
