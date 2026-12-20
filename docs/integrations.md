@@ -2,7 +2,7 @@
 
 ## 入口与结果
 
-命令行支持离线和 [指定设备](device.md) 两种模式。运行器分配 `run_id`。其余入口的进度见 [进度表](roadmap.md)。
+命令行支持离线和 [指定设备](device.md) 两种模式。运行器分配 `run_id`。`quick`、`status`、`stop`、Skill 安装及串口示例见 [M6 操作指南](entrypoints.md)。
 
 ```powershell
 python -m phoneflow run examples/review.yaml
@@ -20,7 +20,7 @@ python -m phoneflow resume RUN_ID
 
 `recovered` 统计第二次成功的项，`errors` 只按类别汇总已跳过项。结果文件尚未生成时 `path` 为空。输入文件无法读取、找不到运行编号等全局错误用 `error` 返回异常类别。运行编号仅在任务创建后可用。进程被强制关闭而没有打印摘要时，可以用 SQLite 打开 `.local/runs.sqlite3`，按 `created_at` 倒序查找 `runs` 表里的编号。
 
-离线模式可模拟抖音浏览、两平台的搜索、评论和调研。两种模式共用 [工作流和导出](research.md)。真机动作见 [接入指南](device.md)。未注册的动作记为 `unsupported_action`。每个任务使用一个导出步骤。当前不支持多进程同时恢复同一任务。`--param 名称=值` 可重复使用，整数参数保留类型，恢复时使用原值。
+离线模式可模拟抖音浏览、两平台的搜索、评论和调研。两种模式共用 [工作流和导出](research.md)。真机动作见 [接入指南](device.md)。未注册的动作记为 `unsupported_action`。每个任务使用一个导出步骤。同时恢复同一任务时只有一个进程可以取得运行锁。`--param 名称=值` 可重复使用，整数参数保留类型，恢复时使用原值。
 
 ## Skill 约定
 

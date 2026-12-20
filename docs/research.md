@@ -30,7 +30,7 @@ python -m phoneflow resume RUN_ID --device lab
 
 ### Windows 可选的标题识别
 
-在安装简体中文 OCR 的 Windows 电脑上，可以在虚拟环境运行 `python -m pip install -r requirements-windows-ocr.txt`。它只用于指定 `match` 的推荐流。Android 读取超时或没有返回可用的界面树时，程序在抖音仍是前台的情况下取一帧到内存，仅识别左下方的标题区域。图片不写入磁盘，不发送到云端。设置本地 `apps.douyin.ocr_on_error = false` 可关闭这一功能。
+在安装简体中文 OCR 的 Windows 电脑上，可以在虚拟环境运行 `python -m pip install -r requirements-windows-ocr.txt`。在调研任务中，它只用于指定 `match` 的推荐流。Android 读取超时或没有返回可用的界面树时，程序在抖音仍是前台的情况下取一帧到内存，仅识别左下方的标题区域。图片不写入磁盘，不发送到云端。设置本地 `apps.douyin.ocr_on_error = false` 可关闭这一功能。
 
 识别出的作品标记为 `source=ocr`。该结果只供标题筛选，不能据此推测按钮位置、账号或评论数。没有可靠的标题或评论入口就标为未读，跳过并保留已有结果。单个推荐位置可能是直播或广告。纯浏览和常规搜索均不使用截图识别。
 
