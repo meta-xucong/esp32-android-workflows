@@ -1,0 +1,25 @@
+# 合成数据演示。只读两路数据，合并后导出。
+version: 1
+name: cross_platform_review
+params: { keyword: 城市骑行, videos: 20, posts: 5 }
+steps:
+  - id: videos
+    action: douyin.browse
+    args: { count: "$params.videos", match: "$params.keyword" }
+  - id: dy_comments
+    foreach: "$videos.items"
+    action: douyin.comments
+    args: { target: "$item.ref", screens: 3 }
+  - id: posts
+    action: xhs.search
+    args: { keyword: "$params.keyword", screens: 4, sort: likes, limit: "$params.posts" }
+  - id: xhs_comments
+    foreach: "$posts.items"
+    action: xhs.comments
+    args: { target: "$item.ref", screens: 4 }
+  - id: combined
+    action: data.merge
+    args: { sources: ["$dy_comments.rows", "$xhs_comments.rows"] }
+  - id: report
+    action: report.json
+    args: { rows: "$combined.rows" }

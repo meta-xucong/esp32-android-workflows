@@ -1,0 +1,21 @@
+{
+  "douyin": [
+    {"ref":"dy-01","title":"城市骑行路线","likes":80,
+     "comments":[{"id":"c1","text":"桥下那段路有点颠。"},{"id":"c2","text":"新修的路很平整。"}]},
+    {"ref":"dy-02","title":"周末跑步","likes":140,"comments":[]},
+    {"ref":"dy-03","title":"城市骑行补给","likes":95,
+     "comments":[{"id":"c3","text":"沿途补水点太少。"}]}
+  ],
+  "xhs": [
+    {"ref":"xhs-01","title":"城市骑行装备","likes":210,
+     "comments":[{"id":"c1","text":"反光背心很实用。"},{"id":"c1","text":"反光背心很实用。"}]},
+    {"ref":"xhs-02","title":"城市骑行看日落","likes":190,
+     "comments":[{"id":"c2","text":"落日很好看。"}]},
+    {"ref":"xhs-03","title":"城市骑行车道","likes":440,
+     "comments":[{"id":"c3","text":"有几处标识不清楚。"}]},
+    {"ref":"xhs-04","title":"城市骑行休息区","likes":300,"comments":[]},
+    {"ref":"xhs-05","title":"城市骑行通勤","likes":100,
+     "comments":[{"id":"c4","text":"停车很方便。"}]},
+    {"ref":"xhs-06","title":"城市骑行备忘","likes":10,"comments":[]}
+  ]
+}

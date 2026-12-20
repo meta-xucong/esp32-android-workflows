@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "actions": {
+    "wechat.open":     {"kind": "navigation", "args": ["account"],                   "outputs": ["status"]},
+    "wechat.send":     {"kind": "publish",    "args": ["account","target","text"],   "outputs": ["status"]},
+    "douyin.browse":   {"kind": "read",       "args": ["count","match"],             "outputs": ["items","visited"]},
+    "douyin.search":   {"kind": "read",       "args": ["keyword","screens","limit"], "outputs": ["items"]},
+    "douyin.comments": {"kind": "read",       "args": ["target","screens"],          "outputs": ["rows"]},
+    "douyin.author":   {"kind": "read",       "args": ["target"],                    "outputs": ["author"]},
+    "douyin.comment":  {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
+    "douyin.reply":    {"kind": "publish",    "args": ["target","comment_ref","text"], "outputs": ["status"]},
+    "xhs.search":      {"kind": "read",       "args": ["keyword","screens","limit"], "outputs": ["items"]},
+    "xhs.comments":    {"kind": "read",       "args": ["target","screens"],          "outputs": ["rows"]},
+    "xhs.author":      {"kind": "read",       "args": ["target"],                    "outputs": ["author"]},
+    "xhs.comment":     {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
+    "xhs.reply":       {"kind": "publish",    "args": ["target","comment_ref","text"], "outputs": ["status"]},
+    "data.merge":      {"kind": "local",      "args": ["sources"],                   "outputs": ["rows"]},
+    "report.json":     {"kind": "local",      "args": ["rows"],                      "outputs": ["path","count"]},
+    "report.xlsx":     {"kind": "local",      "args": ["rows"],                      "outputs": ["path","count"]}
+  }
+}

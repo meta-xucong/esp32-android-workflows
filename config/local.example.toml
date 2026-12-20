@@ -1,0 +1,27 @@
+# Copy to config/local.toml before using a device. Values in this file are examples.
+[device]
+alias = "lab"
+driver = "mock"
+adb_path = "adb"
+serial = ""
+
+[execution]
+call_timeout_s = 10
+recovery_rounds = 1
+run_timeout_s = 180
+state_dir = ".local"
+output_dir = "outputs"
+
+[apps.wechat]
+profile = "main"
+chooser = "system"
+[apps.xhs]
+screens = 4
+[apps.douyin]
+browse_limit = 20
+
+[trigger]
+enabled = false
+port = ""
+[reply]
+enabled = false

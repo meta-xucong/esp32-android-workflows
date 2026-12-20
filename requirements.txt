@@ -1,0 +1,2 @@
+# YAML workflows and offline development checks
+PyYAML==6.0.3
