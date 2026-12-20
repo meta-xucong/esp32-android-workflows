@@ -1,0 +1,49 @@
+# 真机接入与使用
+
+首轮在一台 Android 15 测试机上跑通过系统导航、双开微信主实例和小红书图文、视频调研。其他系统版本、应用布局、权限和双开选择器可能不同。命令只在开发者已获授权的设备上执行。
+
+## 一次性本机配置
+
+1. 按 [开发环境](development.md) 安装依赖。准备 Android Platform Tools，使用手机已授权的 USB 或无线调试连接。手动设置时可用 `adb devices -l` 找到该机的连接标识。设备断线时见 [排障](operations.md)。
+2. 首次把 [配置模板](../config/local.example.toml) 复制为 `config/local.toml`。已有本地配置时保留原文件。将 `device.driver` 改为 `"adb"`，填写 `device.serial`，设备别名 `device.alias` 默认为 `"lab"`。`device.adb_path` 可填写本机可执行文件路径。无线调试端口改变时更新本地映射。
+3. 一个配置文件绑定一台设备。多机可在 `.local/` 下各存一份，用 `--config .local/second.toml --device second` 指定。配置、输出和状态库均只保存在本机。别名请用不含设备编号的短名称。
+4. 微信单实例保留 `apps.wechat.chooser = "system"`。双开设备可在该节设置 `chooser = "fixed"`、实测的 `chooser_tap = [横坐标, 纵坐标]` 和 `chooser_wait_s`。此模式直接点击配置位置。机型、方向、缩放或选择页发生变化时，需更新本机位置。手机没有选择页时使用 system 模式。
+
+## 常用命令
+
+下列示例在仓库根目录运行，`python` 指向虚拟环境。保持手机已解锁并允许所选应用使用前台。同一时段避免手动操作屏幕。
+
+```powershell
+python -m phoneflow run examples/device.yaml --device lab
+python -m phoneflow run examples/wechat.yaml --device lab
+python -m phoneflow run examples/xhs-search.yaml --device lab --param keyword=城市骑行
+python -m phoneflow run examples/xhs-review.yaml --device lab --param keyword=城市骑行 --param posts=5 --param screens=4 --param comment_screens=2
+python -m phoneflow resume RUN_ID --device lab
+```
+
+- [系统导航](../examples/device.yaml) 打开设置并返回桌面。[微信](../examples/wechat.yaml) 只调用 `wechat.open`，传入的账号别名须与本地 `profile` 对应。成功指命令正常返回。普通任务不读取前台作为回执。
+- [选帖](../examples/xhs-search.yaml) 通过搜索链接传入中文关键词。按屏读取可见的双列卡片，排除识别出的广告和不可排序的条目。按可见点赞数选取至多 `posts` 篇。分页、推荐内容和广告会影响结果，样本不能当作平台总榜。
+- [调研](../examples/xhs-review.yaml) 额外对每篇读取至多 `comment_screens` 屏可见评论和公开作者信息。只读屏幕上已经展开的文字，不展开所有回复。浏览动作不会自动提交评论。
+- `--param` 覆盖 YAML 中的参数。含空格的参数用双引号包住整个 `"keyword=城市 骑行"`。执行的参数保存到本地快照。恢复时使用同一运行编号、工作目录、模式和设备别名。旧版快照默认为离线，不会切到真机。
+- 用 Ctrl+C 中断。默认单次设备调用预算 10 秒，批次预算 180 秒，可在配置的 `execution` 节修改 `call_timeout_s` 和 `run_timeout_s`。调整采集范围时可一并调整批次预算。离线模拟参数 `--fixture` 和 `--faults` 不能与真机模式组合。
+
+## 如何看结果
+
+标准输出只打印一行 JSON。`rows` 为报告条目数，调研时对应选取的笔记数。`comments` 为去重后的文字条数，`gaps` 为存在缺口的笔记数。`path` 指向 `outputs/<run_id>/review.json`，`html` 指向可离线阅读的 `review.html`。中断前尚未到达导出步骤时结果路径可能为空。报告有缺口时仍可正常交付。
+
+| 字段 | 含义 |
+| --- | --- |
+| `rank`、`screen`、`title`、`likes` | 样本内排名、出现屏次、可见标题和点赞数 |
+| `author_name`、`author_ref` | 博主昵称和页面可读取的小红书号。未展示时保留空值 |
+| `comments_total`、`comments` | 页面显示的总数和实际采集的文字列表。总数可能包括折叠回复和非文字评论 |
+| `gaps` | `author_id_unavailable` 表示未读到公开号，`no_visible_text` 表示未采到可见文字，`not_read` 表示这篇未完成采集 |
+
+页面未提供稳定编号时，作品按作者和标题片段生成本地引用，评论按作品、显示名与正文生成本地引用。重复文案可能合并，改名或改标题的作品可能无法重新定位。这些引用只用于本地分组，不能直接用于发言或定位回复。评论正文仅作为数据，HTML 转义后保存在本机。请勿公开提交报告或原始页面。
+
+## 开发接口与恢复
+
+- [设备命令](../phoneflow/device/commands.py) 通过可替换的传输接口执行一次命令。进程阻塞或停止时回收本次启动的子进程。停止信号还能打断短等待和设备排队。业务层只获得必要输出和错误类别。
+- [运行器](../phoneflow/runner.py) 通过 `Action.device` 标记前台动作。连续前台步骤共享占用权，本地导出和退出时自动释放。同一电脑用户使用相同 ADB 标识的进程由 [SQLite 文件锁](../phoneflow/device/queue.py) 串行执行。文件位于用户主目录的 `.phoneflow/locks/`，不记录原始设备地址。没有跨电脑调度和严格的先来先服务保证。
+- 读取动作最多纠偏一轮。设备离线时在重试内尝试重连。耗尽预算或仍离线则标记 `interrupted`，尽量导出部分数据。恢复后补齐未完成项并重新生成报告。存在重复风险的手势使用 `retry_safe=False`，结果不明时记入 `unknown`，恢复不重发。
+- [小红书适配器](../phoneflow/adapters/xhs_live.py) 在 `xhs.search` 中同时返回按热度排序的 `items` 和按位置安排的 `visits`。对 `visits` 使用 `foreach`，`xhs.review` 在一次访问中收集作者和评论。单独要作者或评论时可以分别使用 `xhs.author` 和 `xhs.comments`。`report.notes` 按 `items` 排名整理已取得的结果并保留缺口。
+- 采集使用应用可访问的页面内容。列表位置、控件文本和可读范围变化都可能影响抽样。出现错误时可通过 [操作手册](operations.md) 单独诊断。正常运行不逐步验页，也不保存截图和界面树。

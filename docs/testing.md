@@ -12,7 +12,7 @@ python -m phoneflow run examples/review.yaml
 python -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.json
 ```
 
-第三条命令故意触发部分完成，预期退出码为 2。[自动化测试](../tests/test_offline.py) 覆盖 T1 至 T5 的离线场景。T6 至 T10 是后续计划。不要将设备实验脚本作为单元测试运行。
+第三条命令故意触发部分完成，预期退出码为 2。[离线回归](../tests/test_offline.py) 和 [运行器测试](../tests/test_runtime.py) 覆盖 T1 至 T5。[设备命令](../tests/test_device.py)、[跨进程调度](../tests/test_queue.py) 和 [ADB 装配](../tests/test_android.py) 覆盖 T6、T7。[微信](../tests/test_wechat.py) 和 [小红书](../tests/test_xhs.py) 使用合成响应。T8 至 T10 是后续计划。不要将设备实验脚本作为单元测试运行。
 
 | 用例 | 操作与干扰 | 预期结果 | 首次覆盖 |
 | --- | --- | --- | --- |

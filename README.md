@@ -2,7 +2,20 @@
 
 把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。外部 AI 只负责提供成稿。
 
-**M1 离线版已可运行。** 命令行使用虚构数据，支持跨来源采集、去重、JSON 导出和中断续跑。真实应用适配器、常驻按键触发和 Skill 还在计划中。根目录的两个硬件实验只供手动联调。详见 [开发进度](docs/roadmap.md)。
+**M3 首轮真机流程已跑通。** 可以打开主微信、搜索小红书、选择热门笔记并按篇导出评论和公开博主资料。默认离线运行，只有指定本地设备别名才调用 ADB。抖音目前使用合成数据。消息与评论发布、常驻按键触发和 Skill 尚未接入。详见 [开发进度](docs/roadmap.md)。
+
+## 在测试手机上运行
+
+按下方步骤安装 Python 依赖，按 [真机接入指南](docs/device.md) 在本机配置 ADB 和设备别名。在 PowerShell 中运行以下任一命令。
+
+```powershell
+.\.venv\Scripts\python.exe -m phoneflow run examples/device.yaml --device lab
+.\.venv\Scripts\python.exe -m phoneflow run examples/wechat.yaml --device lab
+.\.venv\Scripts\python.exe -m phoneflow run examples/xhs-search.yaml --device lab --param keyword=城市骑行
+.\.venv\Scripts\python.exe -m phoneflow run examples/xhs-review.yaml --device lab --param keyword=城市骑行 --param posts=5
+```
+
+最后一条命令会访问真实应用，默认读取前 4 屏搜索结果、每篇最多 2 屏评论。结果按可见点赞数排序。`html` 指向本地阅读版，`path` 指向 JSON。调研不附带点赞、关注、发言。手机应保持解锁，双开微信需按该机设置选择方式。
 
 ## 一个任务如何执行
 
