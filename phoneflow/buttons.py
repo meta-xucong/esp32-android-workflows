@@ -4,7 +4,7 @@ import json
 import re
 import time
 import tomllib
-from collections import Counter
+from collections import Counter, deque
 from contextlib import closing
 from threading import Event, Thread
 
@@ -15,6 +15,10 @@ MAX_FRAME = 512
 
 
 class TriggerDisabled(Exception):
+    pass
+
+
+class BoardUnavailable(Exception):
     pass
 
 
@@ -69,6 +73,7 @@ class Buttons:
         self.preset, self.launch = preset, launch
         self.worker = self.key = self.cancel = None
         self.counts = Counter()
+        self.recent = deque(maxlen=8)
         self.last = None
 
     def _work(self, cancel):
@@ -76,8 +81,10 @@ class Buttons:
             self.last = self.launch(self.preset, cancel)
         except Exception as exc:
             self.last = {"status": "failed", "error": type(exc).__name__}
+        self.recent.append({key: self.last[key] for key in ("run_id", "status", "error")
+                            if key in self.last})
 
-    def accept(self, message):
+    def accept(self, message, *, allow_start=True):
         if not valid(message):
             self.counts["invalid"] += 1
             return
@@ -104,6 +111,8 @@ class Buttons:
                 # The board remembers the latest press. Restore the accepted sequence
                 # only when another start from that same boot was rejected.
                 return f"busy {boot} {seq} {self.key[1]}\n".encode("ascii")
+        elif not allow_start:
+            self.counts["over_limit"] += 1
         else:
             self.key = (boot, seq)
             self.cancel = Event()
@@ -123,7 +132,8 @@ class Buttons:
             status = "interrupted"
         elif reason == "disconnected" and status == "completed":
             status = "partial"
-        return {"status": status, "reason": reason, "events": dict(self.counts), "last": self.last}
+        return {"status": status, "reason": reason, "events": dict(self.counts), "last": self.last,
+                **({"recent": list(self.recent)} if len(self.recent) > 1 else {})}
 
 
 def open_port(port):
@@ -135,18 +145,45 @@ def open_port(port):
     return connection
 
 
-def monitor(buttons, port, seconds, *, opener=None):
+def board_info(config, *, timeout=3):
+    """Explicit diagnostic only. Never dispatch a workflow or accept arbitrary text."""
+    trigger = tomllib.loads(config.read_text(encoding="utf-8")).get("trigger", {})
+    if trigger.get("enabled") is not True or not trigger.get("port"):
+        raise TriggerDisabled
+    deadline = time.monotonic() + timeout
+    stream = Frames()
+    with closing(open_port(trigger["port"])) as port:
+        port.write(b"info\n")
+        while time.monotonic() < deadline:
+            chunk = port.read(min(2048, max(1, port.in_waiting)))
+            for msg in stream.feed(chunk):
+                if (isinstance(msg, dict) and msg.get("v") == 1 and msg.get("event") == "info"
+                        and msg.get("firmware") == "phoneflow-m6"
+                        and isinstance(msg.get("workflow"), str) and msg["workflow"] in entry.PRESETS
+                        and all(type(msg.get(k)) is int for k in ("gpio", "flash_mb", "psram_mb"))):
+                    # Arduino reports allocator space, rounded down in the wire format.
+                    fields = ("firmware", "workflow", "gpio", "flash_mb")
+                    match = msg["workflow"] == trigger.get("workflow")
+                    return {"status": "completed" if match else "partial", "mapped": match,
+                            "psram_heap_mib_floor": msg["psram_mb"],
+                            **{k: msg[k] for k in fields}}
+    raise BoardUnavailable
+
+
+def monitor(buttons, port, seconds, *, opener=None, jobs=0):
     stream = Frames()
     deadline = time.monotonic() + seconds
     with closing((opener or open_port)(port)) as connection:
         while time.monotonic() < deadline:
+            if jobs and buttons.counts["started"] >= jobs and not buttons.worker.is_alive():
+                return "jobs_finished"
             try:
                 # Do not wait for a fixed-size block when a short stop frame is ready.
                 chunk = connection.read(min(2048, max(1, connection.in_waiting)))
             except OSError:
                 return "disconnected"
             for frame in stream.feed(chunk):
-                correction = buttons.accept(frame)
+                correction = buttons.accept(frame, allow_start=not jobs or buttons.counts["started"] < jobs)
                 if correction:
                     try:
                         connection.write(correction)
@@ -155,9 +192,11 @@ def monitor(buttons, port, seconds, *, opener=None):
     return "elapsed"
 
 
-def listen(work_dir, config, device, seconds, replay=None):
+def listen(work_dir, config, device, seconds, replay=None, jobs=0):
     if not 1 <= seconds <= 86400:
         raise ValueError("Invalid listening window")
+    if jobs < 0 or (replay and jobs):
+        raise ValueError("Job limits apply to serial listening only")
     if replay:
         if device:
             raise PermissionError("Replay is offline only")
@@ -185,7 +224,7 @@ def listen(work_dir, config, device, seconds, replay=None):
                     buttons.accept(message)
                 reason = "replayed"
             else:
-                reason = monitor(buttons, trigger["port"], seconds)
+                reason = monitor(buttons, trigger["port"], seconds, jobs=jobs)
             return buttons.finish(reason, timeout)
         except KeyboardInterrupt:
             if buttons.cancel:

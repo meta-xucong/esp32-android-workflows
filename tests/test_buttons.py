@@ -108,7 +108,24 @@ class ButtonTests(unittest.TestCase):
         self.bridge.accept({**STOP, "seq": 8})
         self.assertFalse(self.calls[-1][1].is_set())
         self.bridge.accept({**STOP, "seq": 9, "start_seq": 7})
-        self.assertEqual(self.bridge.finish("elapsed", 1)["last"]["status"], "interrupted")
+        final = self.bridge.finish("elapsed", 1)
+        self.assertEqual(final["last"]["status"], "interrupted")
+        self.assertEqual(final["recent"], [{"status": "interrupted"}] * 2)
+
+    def test_job_limit_never_launches_a_late_press_and_keeps_stop_target(self):
+        self.bridge.accept(START)
+        self.assertTrue(self.started.wait(1))
+        busy = self.bridge.accept({**START, "seq": 9}, allow_start=False)
+        self.assertEqual(busy, b"busy demo-1 9 5\n")
+        self.bridge.accept(STOP, allow_start=False)
+        self.bridge.finish("elapsed", 1)
+        self.bridge.accept({**START, "seq": 10}, allow_start=False)
+        self.assertEqual(self.bridge.counts["over_limit"], 1)
+        self.assertEqual(len(self.calls), 1)
+        wire = Wire([])
+        self.assertEqual(buttons.monitor(self.bridge, "demo", 3, jobs=1,
+                                         opener=lambda _: wire), "jobs_finished")
+        self.assertTrue(wire.closed)
 
     def test_fixture_is_offline_only_and_deduplication_survives_a_restart(self):
         path = self.root / "events.json"
@@ -149,6 +166,23 @@ class ButtonTests(unittest.TestCase):
     def test_disabled_listener_never_opens_hardware(self):
         with self.assertRaises(buttons.TriggerDisabled):
             buttons.listen(self.root, entry.EXAMPLES.parent / "config/local.example.toml", None, 1)
+
+    def test_optional_board_diagnostic_ignores_start_noise_and_private_fields(self):
+        config = self.root / "board.toml"
+        config.write_text('[trigger]\nenabled=true\nport="test"\nworkflow="douyin_feed"\n',
+                          encoding="utf-8")
+        response = {"v": 1, "event": "info", "firmware": "phoneflow-m6", "workflow": START["workflow"],
+                    "gpio": 0, "flash_mb": 16, "psram_mb": 8, "extra": "hidden"}
+        wire = Wire([b"garbage\n", json.dumps(START).encode() + b"\n",
+                     json.dumps(response).encode() + b"\n"])
+        with patch("phoneflow.buttons.open_port", return_value=wire), patch("phoneflow.entry.launch") as run:
+            result = buttons.board_info(config)
+            self.assertFalse(result["mapped"])
+            self.assertEqual(result["psram_heap_mib_floor"], 8)
+            self.assertNotIn("extra", result)
+            self.assertEqual(wire.writes, [b"info\n"])
+            self.assertTrue(wire.closed)
+            run.assert_not_called()
 
     def test_configured_button_and_quick_call_the_same_bounded_device_sequence(self):
         config = self.root / "test.toml"

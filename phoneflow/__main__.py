@@ -33,8 +33,11 @@ def parse_args(argv):
     choice.add_argument("run_id", nargs="?")
     choice.add_argument("--only-active", action="store_true")
     listen = commands.add_parser("listen", help="Handle bounded button events or replay a fixture")
+    info = commands.add_parser("board-info", help="Query the M6 board without starting a phone task")
+    info.add_argument("--config", type=Path, default=Path("config/local.toml"))
     listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
     listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
+    listen.add_argument("--jobs", type=int, default=0, help="Leave after N accepted starts have finished")
     for command in (run, quick):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
@@ -52,6 +55,9 @@ def parse_args(argv):
 def dispatch(args):
     if args.command == "presets":
         return {"status": "ok", "presets": list(entry.PRESETS)}
+    if args.command == "board-info":
+        from .buttons import board_info
+        return board_info(args.config)
     if args.command == "status":
         return tasks.status(args.work_dir, args.run_id, args.active)
     if args.command == "stop":
@@ -65,7 +71,7 @@ def dispatch(args):
             raise ValueError("Missing device alias")
     if args.command == "listen":
         from .buttons import listen
-        return listen(args.work_dir, args.config, args.device, args.seconds, args.replay)
+        return listen(args.work_dir, args.config, args.device, args.seconds, args.replay, args.jobs)
     fields = vars(args).copy()
     fields.pop("command")
     fields.pop("configured")
