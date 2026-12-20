@@ -55,7 +55,12 @@ def check_workflow(catalog, path):
     fields = {"params": set(flow.get("params", {}))}
     for step in flow["steps"]:
         name = step["id"]
-        action = actions[step["action"]]
+        if "workflow" in step:
+            child = yaml.safe_load(read(path.parent / step["workflow"]))
+            action = {"kind": "read", "args": [], "optional": list(child.get("params", {})),
+                      "outputs": list(child["outputs"])}
+        else:
+            action = actions[step["action"]]
         assert name not in fields and name != "item", name
         assert action["kind"] in {"local", "read", "navigation"}, name
         args = step.get("args", {})
@@ -68,13 +73,15 @@ def check_workflow(catalog, path):
             assert key in scope[src], name
         fields[name] = set(action["outputs"])
 
+    for src, key in refs(flow.get("outputs", {})):
+        assert key in fields[src], name
     return len(flow["steps"])
 
 
 def check_examples():
     catalog = load("contracts/actions.json")
     actions = catalog["actions"]
-    examples = list((ROOT / "examples").glob("*.yaml"))
+    examples = list((ROOT / "examples").rglob("*.yaml"))
     steps = sum(check_workflow(catalog, path) for path in examples)
     data = load("examples/fixtures/review.json")
     for entry, attempts in load("examples/fixtures/faults.json")["failures"].items():

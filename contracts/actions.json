@@ -6,8 +6,9 @@
     "android.back":    {"kind": "navigation", "args": [], "outputs": ["status"]},
     "wechat.open":     {"kind": "navigation", "args": ["account"],                   "outputs": ["status"]},
     "wechat.send":     {"kind": "publish",    "args": ["account","target","text"],   "outputs": ["status"]},
-    "douyin.browse":   {"kind": "read",       "args": ["count","match"],             "outputs": ["items","visited"]},
-    "douyin.search":   {"kind": "read",       "args": ["keyword","screens","limit"], "outputs": ["items"]},
+    "douyin.browse":   {"kind": "read",       "args": ["count"], "optional": ["match","dwell_ms","seconds","comment_screens"], "outputs": ["items","visited"]},
+    "douyin.search":   {"kind": "read",       "args": ["keyword","screens","limit"], "outputs": ["items","visits"]},
+    "douyin.review":   {"kind": "read",       "args": ["target","screens"],          "outputs": ["notes"]},
     "douyin.comments": {"kind": "read",       "args": ["target","screens"],          "outputs": ["rows"]},
     "douyin.author":   {"kind": "read",       "args": ["target"],                    "outputs": ["author"]},
     "douyin.comment":  {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
@@ -19,8 +20,9 @@
     "xhs.comment":     {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
     "xhs.reply":       {"kind": "publish",    "args": ["target","comment_ref","text"], "outputs": ["status"]},
     "data.merge":      {"kind": "local",      "args": ["sources"],                   "outputs": ["rows"]},
+    "data.research":   {"kind": "local",      "args": ["groups"],                    "outputs": ["rows","items","platforms"]},
     "report.json":     {"kind": "local",      "args": ["rows"],                      "outputs": ["path","count"]},
     "report.notes":    {"kind": "local",      "args": ["items","notes"],             "outputs": ["path","count","comments","gaps","html"]},
-    "report.xlsx":     {"kind": "local",      "args": ["rows"],                      "outputs": ["path","count"]}
+    "report.xlsx":     {"kind": "local",      "args": ["rows"], "optional": ["items","platforms","keyword"], "outputs": ["path","count","posts","by_platform","gaps"]}
   }
 }

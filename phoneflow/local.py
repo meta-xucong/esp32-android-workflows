@@ -9,6 +9,8 @@ from .runner import Action
 def registry():
     return {
         "data.merge": Action(merge, allow_missing=True, finalize=True),
+        "data.research": Action(research, allow_missing=True, finalize=True),
+        "report.xlsx": Action(report_excel, allow_missing=True, finalize=True),
         "report.json": Action(report_json, finalize=True),
         "report.notes": Action(report_notes, allow_missing=True, finalize=True),
     }
@@ -25,6 +27,31 @@ def merge(ctx, *, sources):
                 seen.add(key)
             rows.append(row)
     return {"rows": rows}
+
+
+def research(ctx, *, groups):
+    """Preserve the selected posts even if a source has no readable comments."""
+    posts, sources, platforms = {}, [], []
+    for group in groups:
+        platform = group["platform"]
+        platforms.append(platform)
+        notes = {n["ref"]: n for n in group.get("notes") or []}
+        for item in group.get("items") or []:
+            ref = item["ref"]
+            note = notes.get(ref)
+            record = {**item, **(note or {}), "platform": platform}
+            rows = record.pop("comments", [])
+            record["read"] = note is not None
+            posts[platform, ref] = record
+            sources.append([{**row, "platform": platform, "post_ref": ref,
+                             "post_title": record.get("title"), "author_name": record.get("author_name"),
+                             "author_ref": record.get("author_ref")} for row in rows])
+    return {**merge(ctx, sources=sources), "items": list(posts.values()), "platforms": platforms}
+
+
+def report_excel(ctx, **args):
+    from .excel import export
+    return export(ctx, **args)
 
 
 def report_json(ctx, *, rows):

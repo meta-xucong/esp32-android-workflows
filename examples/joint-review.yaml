@@ -1,0 +1,31 @@
+version: 1
+name: cross_platform_review
+params: { keyword: 城市骑行, posts: 2, screens: 3, comment_screens: 2 }
+steps:
+  - id: videos
+    workflow: flows/douyin.yaml
+    args:
+      keyword: "$params.keyword"
+      screens: "$params.screens"
+      limit: "$params.posts"
+      comment_screens: "$params.comment_screens"
+  - id: notes
+    workflow: flows/xhs.yaml
+    args:
+      keyword: "$params.keyword"
+      screens: "$params.screens"
+      limit: "$params.posts"
+      comment_screens: "$params.comment_screens"
+  - id: combined
+    action: data.research
+    args:
+      groups:
+        - { platform: douyin, items: "$videos.items", notes: "$videos.notes" }
+        - { platform: xhs, items: "$notes.items", notes: "$notes.notes" }
+  - id: report
+    action: report.xlsx
+    args:
+      keyword: "$params.keyword"
+      rows: "$combined.rows"
+      items: "$combined.items"
+      platforms: "$combined.platforms"

@@ -1,0 +1,10 @@
+version: 1
+name: douyin_feed
+params: { count: 5, seconds: 0, dwell_ms: 1800, match: "" }
+steps:
+  - id: feed
+    action: douyin.browse
+    args: { count: "$params.count", seconds: "$params.seconds", dwell_ms: "$params.dwell_ms", match: "$params.match" }
+  - id: report
+    action: report.json
+    args: { rows: "$feed.items" }
