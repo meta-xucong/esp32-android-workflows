@@ -77,6 +77,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_public_archive_excludes_local_files_and_parent_paths(self):
         self.assertTrue(public_path("config/local.example.toml"))
+        self.assertTrue(public_path("phoneflow/local.py"))
         for name in (".local/input/data", "config/local.toml", "outputs/a.json", "X/LOGS/a",
                      ".env", "private.pem", "demo.sqlite3", "project.local.txt", "screenshots/a.png",
                      "../a", "D:/sensitive", "dir\\file", "/outside"):

@@ -24,7 +24,8 @@ def public_path(name):
     if (not path.name or path.is_absolute() or ".." in parts or "\\" in name or ":" in name
             or parts & PRIVATE or path.suffix.lower() in BINARY
             or path.name.lower().startswith(".env")
-            or (path.name.lower().startswith("local.") and name != "config/local.example.toml")):
+            or ("config" in parts and path.name.lower().startswith("local.")
+                and name != "config/local.example.toml")):
         raise ValueError(f"Excluded file in Git snapshot: {name}")
     return path
 
