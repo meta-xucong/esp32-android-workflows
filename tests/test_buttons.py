@@ -8,6 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from phoneflow import buttons, entry
+from phoneflow.__main__ import dispatch, parse_args
+from phoneflow.device.commands import Control, Scripted
 from phoneflow.storage import open_store
 
 START, STOP = json.loads((entry.EXAMPLES / "serial-events.json").read_text(encoding="utf-8"))
@@ -147,3 +149,25 @@ class ButtonTests(unittest.TestCase):
     def test_disabled_listener_never_opens_hardware(self):
         with self.assertRaises(buttons.TriggerDisabled):
             buttons.listen(self.root, entry.EXAMPLES.parent / "config/local.example.toml", None, 1)
+
+    def test_configured_button_and_quick_call_the_same_bounded_device_sequence(self):
+        config = self.root / "test.toml"
+        config.write_text('[device]\nalias="test"\ndriver="adb"\nserial="fake"\n'
+                          '[trigger]\nenabled=true\nport="test"\nworkflow="douyin_feed"\n'
+                          '[presets.douyin_feed]\ncount=2\ndwell_ms=0\n', encoding="utf-8")
+        argv = ["--configured", "--config", str(config), "--work-dir", str(self.root)]
+        event = {**START, "workflow": "douyin_feed"}
+        wire = Wire([json.dumps(event).encode() + b"\n"])
+        fake = Scripted()
+        with patch("phoneflow.buttons.open_port", return_value=wire), \
+                patch("phoneflow.device.android.Process", return_value=fake), \
+                patch("phoneflow.live.Foreground"), patch.object(Control, "pause"):
+            quick = dispatch(parse_args(["quick", "douyin_feed", *argv]))
+            calls = list(fake.calls)
+            fake.calls.clear()
+            via_board = dispatch(parse_args(["listen", *argv]))
+        self.assertEqual((quick["visited"], via_board["last"]["visited"]), (2, 2))
+        self.assertEqual(fake.calls, calls)
+        self.assertEqual(len(calls), 2)  # launch + one swipe, no auxiliary screen reads
+        self.assertEqual(via_board["reason"], "disconnected")
+        self.assertTrue(wire.closed)

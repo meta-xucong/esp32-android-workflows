@@ -135,10 +135,10 @@ def open_port(port):
     return connection
 
 
-def monitor(buttons, port, seconds, *, opener=open_port):
+def monitor(buttons, port, seconds, *, opener=None):
     stream = Frames()
     deadline = time.monotonic() + seconds
-    with closing(opener(port)) as connection:
+    with closing((opener or open_port)(port)) as connection:
         while time.monotonic() < deadline:
             try:
                 # Do not wait for a fixed-size block when a short stop frame is ready.
