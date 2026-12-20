@@ -1,6 +1,9 @@
 {
   "version": 1,
   "actions": {
+    "android.settings":{"kind": "navigation", "args": [], "outputs": ["status"]},
+    "android.home":    {"kind": "navigation", "args": [], "outputs": ["status"]},
+    "android.back":    {"kind": "navigation", "args": [], "outputs": ["status"]},
     "wechat.open":     {"kind": "navigation", "args": ["account"],                   "outputs": ["status"]},
     "wechat.send":     {"kind": "publish",    "args": ["account","target","text"],   "outputs": ["status"]},
     "douyin.browse":   {"kind": "read",       "args": ["count","match"],             "outputs": ["items","visited"]},
