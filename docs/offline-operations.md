@@ -33,3 +33,22 @@ python -m phoneflow export $sample.run_id --supplement examples/fixtures/supplem
 `gaps` 输出的 JSON 数组只含平台、作品引用和缺口原因。`not_read` 表示未读完，`author_id_unavailable` 表示未获得公开账号，`no_visible_text` 表示未取得文字。`gaps` 按作品计数，`gap_counts` 按原因计数。一篇可以同时有两种缺口。`zero_comments` 单列页面显示零评论的作品，`empty_sources` 表示没有选取到作品。`requested` 是请求上限，`posts_by_platform` 和 `by_platform` 分别为实取作品和评论数。任务状态与样本完整度分开统计。
 
 参照[增量样例](../examples/fixtures/supplement.json)，在私人目录中准备补采内容。`--supplement` 可重复。按 `platform` 和 `ref` 匹配原作品，仅补空缺的公开账号 `author_ref`、评论总数 `comments_total` 及新增的 `comments`。已知评论按来源、作品、评论编号去重，无可靠编号的独立记录保留。重复提供完全相同的增量只应用一次。Excel、HTML 和 JSON 中可分辨补采记录。`added` 是新增数，`unmatched` 表示未找到原目标。合并只影响本次导出，下次需要增量时仍须指定文件。程序不会自动搜索手机。
+
+## 多关键词和独立子任务
+
+```powershell
+python -m phoneflow batch --plan examples/batch.json --work-dir $work
+python -m phoneflow batch --keyword 城市 --keyword 骑行 --platform xhs --posts 3 --work-dir $work
+```
+
+[批次样例](../examples/batch.json)按关键词顺序，再按平台顺序编号 `p01`、`p02` 等。省略 `--platform` 时默认抖音和小红书。`--keyword` 和 `--platform` 均可重复使用，保留首次出现顺序。命令行参数覆盖计划中的全局参数，`overrides` 局部配置优先。每个组合分别受篇数、搜索屏数、评论屏数限制。`--seconds` 约束本轮整批操作，受运行器总预算限制。恢复时重置本轮预算，使用保存的模板和参数。
+
+用 `python -m phoneflow status --active --work-dir $work` 找到活动任务的编号和 `parts`。其中 `topic` 表示关键词在计划中的序号。下列命令用实际编号替换 `RUN_ID`，按需选一条执行。
+
+```powershell
+python -m phoneflow stop RUN_ID --part p02 --work-dir $work
+python -m phoneflow resume RUN_ID --part p02 --work-dir $work
+python -m phoneflow resume RUN_ID --work-dir $work
+```
+
+可以停止排队中或运行中的子任务，其余组合继续。原进程释放后，指定编号只接续该项，省略编号接续所有未完成项。已经跳过的失败项保留缺口。工作簿的「关键词命中」按每个任务记录原样本，涵盖空结果和未完成项。全局结果去重后保留所有关键词关联。`requested` 为各平台跨关键词的篇数上限之和。每次正常启动使用新运行编号。离线示例从不提交消息或评论，`mode=mock` 表示使用模拟动作。

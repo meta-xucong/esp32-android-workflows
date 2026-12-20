@@ -55,7 +55,10 @@ class AndroidTests(unittest.TestCase):
     def test_device_workflow_cannot_implicitly_enable_adb(self):
         with patch.object(Process, "run") as call:
             code, result = self.cli("run", ROOT / "examples/device.yaml")
-            self.assertEqual((code, result["skipped"]), (2, 2))
+            self.assertEqual((code, result["mode"], result["skipped"]), (0, "mock", 0))
+            with open_store(self.root) as store:
+                _, saved = store.load(result["run_id"])
+                self.assertEqual([s.output["status"] for s in saved.values()], ["simulated"] * 2)
             code, result = self.cli("run", ROOT / "examples/device.yaml", "--device", "wrong")
             self.assertEqual((code, result["error"]), (1, "DeviceNotConfigured"))
             call.assert_not_called()

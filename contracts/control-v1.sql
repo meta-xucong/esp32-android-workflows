@@ -11,3 +11,12 @@ CREATE TABLE IF NOT EXISTS button_events (
     seq INTEGER NOT NULL,
     PRIMARY KEY (source, boot, seq)
 );
+CREATE TABLE IF NOT EXISTS batch_parts (
+    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    part TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    topic INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    stop INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, part)
+);

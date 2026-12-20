@@ -20,9 +20,9 @@
     "xhs.comment":     {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
     "xhs.reply":       {"kind": "publish",    "args": ["target","comment_ref","text"], "outputs": ["status"]},
     "data.merge":      {"kind": "local",      "args": ["sources"],                   "outputs": ["rows"]},
-    "data.research":   {"kind": "local",      "args": ["groups"],                    "outputs": ["rows","items","platforms"]},
+    "data.research":   {"kind": "local",      "args": ["groups"],                    "outputs": ["rows","items","platforms","topics"]},
     "report.json":     {"kind": "local",      "args": ["rows"],                      "outputs": ["path","count"]},
     "report.notes":    {"kind": "local",      "args": ["items","notes"], "optional": ["limit"], "outputs": ["path","count","comments","gaps","html","posts","requested","posts_by_platform","by_platform","gap_counts","empty_sources","zero_comments"]},
-    "report.xlsx":     {"kind": "local",      "args": ["rows"], "optional": ["items","platforms","keyword","limit"], "outputs": ["path","count","posts","by_platform","gaps","comments","requested","posts_by_platform","gap_counts","empty_sources","zero_comments"]}
+    "report.xlsx":     {"kind": "local",      "args": ["rows"], "optional": ["items","platforms","keyword","limit","topics"], "outputs": ["path","count","posts","by_platform","gaps","comments","requested","posts_by_platform","gap_counts","empty_sources","zero_comments"]}
   }
 }

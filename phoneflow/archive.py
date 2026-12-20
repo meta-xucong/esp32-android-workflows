@@ -89,16 +89,23 @@ def snapshot(work_dir, run_id):
         row = db.execute("SELECT snapshot FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             raise LookupError("No saved run")
-        flow = json.loads(row[0])["flow"]
+        snapshot_data = json.loads(row[0])
+        flow = snapshot_data["flow"]
         state = next(tasks.records(store, work_dir, run_id))[0]["status"]
         steps = db.execute(
             """SELECT action,output FROM steps WHERE run_id=? AND status='completed'
                AND output IS NOT NULL ORDER BY rowid""", (run_id,))
         keyword = flow.get("params", {}).get("keyword", "")
-        data, flat = _observations(((a, json.loads(s)) for a, s in steps), keyword)
+        if "batch" in snapshot_data:
+            from .batch import groups
+            _, saved = store.load(run_id)
+            inputs = groups(snapshot_data["batch"], tasks.parts(db, run_id), saved)
+            data, flat = local.research(None, groups=inputs), []
+        else:
+            data, flat = _observations(((a, json.loads(s)) for a, s in steps), keyword)
     actions = [s.get("action") for s in flow["steps"]]
     for step in flow["steps"]:
-        if step.get("action") == "data.research":
+        if step.get("action") == "data.research" and isinstance(step["args"]["groups"], list):
             for group in step["args"]["groups"]:
                 if isinstance(group, dict) and group.get("platform") not in data["platforms"]:
                     data["platforms"].append(group["platform"])

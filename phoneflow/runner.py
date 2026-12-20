@@ -18,6 +18,7 @@ class Context:
     attempt: int
     control: Control
     item: dict | None = None
+    step_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,7 @@ class Runner:
         consumed = previous.attempts if previous and previous.status == "running" else 0
         limit = 2 if action.retry_safe else 1
         for attempt in range(consumed + 1, limit + 1):
-            ctx = Context(self.output_dir, key, attempt, self.control, scope.get("item"))
+            ctx = Context(self.output_dir, key, attempt, self.control, scope.get("item"), step["id"])
             if self.control.stop.is_set():
                 raise StopRequested
             if not action.finalize:
@@ -288,6 +289,7 @@ class Runner:
                        if r.output and "path" in r.output), {})
         return {
             "run_id": self.run_id,
+            "mode": self.mode,
             "status": status or ("partial" if errors or unread else "completed"),
             "rows": report.get("count", 0),
             **{key: report[key] for key in ("comments", "gaps", "html", "posts", "by_platform",

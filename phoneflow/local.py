@@ -23,22 +23,44 @@ def merge(ctx, *, sources):
 
 def research(ctx, *, groups):
     """Preserve the selected posts even if a source has no readable comments."""
-    posts, sources, platforms = {}, [], []
+    posts, sources, platforms, topics = {}, [], [], []
     for group in groups:
         platform = group["platform"]
-        platforms.append(platform)
+        if platform not in platforms:
+            platforms.append(platform)
         notes = {n["ref"]: n for n in group.get("notes") or []}
+        topic_rows, topic_items = [], []
         for item in group.get("items") or []:
+            if not item.get("ref"):
+                continue
             ref = item["ref"]
             note = notes.get(ref)
             record = {**item, **(note or {}), "platform": platform}
             rows = record.pop("comments", [])
             record["read"] = note is not None
-            posts[platform, ref] = record
-            sources.append([{**row, "platform": platform, "post_ref": ref,
-                             "post_title": record.get("title"), "author_name": record.get("author_name"),
-                             "author_ref": record.get("author_ref")} for row in rows])
-    return {**merge(ctx, sources=sources), "items": list(posts.values()), "platforms": platforms}
+            word = group.get("keyword", record.get("keyword"))
+            if word:
+                record["keyword"] = word
+            previous = posts.setdefault((platform, ref), record)
+            if word and word not in previous.setdefault("keywords", []):
+                previous["keywords"].append(word)
+            if note is not None:
+                previous["read"] = True
+                for field in ("author_name", "author_ref", "comments_total", "kind"):
+                    if previous.get(field) in (None, "") and record.get(field) is not None:
+                        previous[field] = record[field]
+            topic_items.append(record.copy())
+            topic_rows.extend({**row, "platform": platform, "post_ref": ref,
+                               "post_title": record.get("title"), "author_name": record.get("author_name"),
+                               "author_ref": record.get("author_ref")} for row in rows)
+        sources.append(topic_rows)
+        if group.get("part"):
+            records = quality.notes({"items": topic_items, "rows": topic_rows})
+            topics.append({**{k: group[k] for k in ("part", "platform", "keyword", "limit", "status")},
+                           "matches": [{"ref": n["ref"], "comments": len(n["comments"]),
+                                        "gaps": n["gaps"]} for n in records]})
+    return {**merge(ctx, sources=sources), "items": list(posts.values()), "platforms": platforms,
+            **({"topics": topics} if topics else {})}
 
 
 def report_excel(ctx, **args):

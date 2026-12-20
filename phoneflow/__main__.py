@@ -21,9 +21,18 @@ def parse_args(argv):
     run.add_argument("--faults", type=Path, help="Optional simulated failures JSON")
     quick = commands.add_parser("quick", help="Start a built-in preset")
     quick.add_argument("preset", choices=entry.PRESETS)
+    batch = commands.add_parser("batch", help="Read-only keyword and platform matrix")
+    batch.add_argument("--plan", type=Path, help="Local JSON batch parameters")
+    batch.add_argument("--keyword", action="append", dest="keywords")
+    batch.add_argument("--platform", action="append", choices=("xhs", "douyin"), dest="platforms")
+    for option in ("posts", "screens", "comment-screens", "seconds"):
+        batch.add_argument("--" + option, type=int)
+    batch.add_argument("--fixture", type=Path)
+    batch.add_argument("--faults", type=Path)
     commands.add_parser("presets", help="List available shortcuts")
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
     resume.add_argument("run_id")
+    resume.add_argument("--part", help="Resume just this batch part")
     history = commands.add_parser("history", help="List recent tasks without accessing devices")
     history.add_argument("--limit", type=int, default=10)
     history.add_argument("--status")
@@ -42,6 +51,7 @@ def parse_args(argv):
     choice = stop.add_mutually_exclusive_group(required=True)
     choice.add_argument("run_id", nargs="?")
     choice.add_argument("--only-active", action="store_true")
+    stop.add_argument("--part", help="Stop a running or queued batch part")
     listen = commands.add_parser("listen", help="Handle bounded button events or replay a fixture")
     info = commands.add_parser("board-info", help="Query the M6 board without starting a phone task")
     info.add_argument("--config", type=Path, default=Path("config/local.toml"))
@@ -68,12 +78,12 @@ def parse_args(argv):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-    for command in (run, resume, quick, listen):
+    for command in (run, resume, quick, listen, batch):
         binding = command.add_mutually_exclusive_group()
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
-    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel, history, export, gaps):
+    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel, history, export, gaps, batch):
         command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
 
@@ -106,6 +116,10 @@ def dispatch(args):
     if args.command == "status":
         return tasks.status(args.work_dir, args.run_id, args.active)
     if args.command == "stop":
+        if args.part is not None:
+            if not args.run_id:
+                raise ValueError("Stopping a part needs a batch ID")
+            return tasks.stop_part(args.work_dir, args.run_id, args.part)
         if not args.only_active and not args.run_id:
             raise ValueError("Empty run ID")
         return tasks.stop(args.work_dir, args.run_id)
@@ -114,6 +128,14 @@ def dispatch(args):
         args.device = local["device"]["alias"]
         if not args.device:
             raise ValueError("Missing device alias")
+    if args.command == "batch":
+        plan = json.loads(args.plan.read_text(encoding="utf-8-sig")) if args.plan else {}
+        for field in ("keywords", "platforms", "posts", "screens", "comment_screens", "seconds"):
+            value = getattr(args, field)
+            if value is not None:
+                plan[field] = value
+        return entry.launch(args.work_dir, batch_plan=plan, config=args.config, device=args.device,
+                            fixture=args.fixture, faults=args.faults)
     if args.command == "listen":
         from .buttons import listen
         return listen(args.work_dir, args.config, args.device, args.seconds, args.replay, args.jobs)

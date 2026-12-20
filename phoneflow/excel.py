@@ -65,7 +65,7 @@ def sheet(book, name, title, hint, columns, records, *, freeze="B5"):
     return ws
 
 
-def export(ctx, *, rows, items=None, platforms=None, keyword="", limit=None):
+def export(ctx, *, rows, items=None, platforms=None, keyword="", limit=None, topics=None):
     rows = list(quality.unique_rows(rows or []))
     posts = {(p["platform"], p["ref"]): p for p in (items or [])}
     counts = Counter()
@@ -135,6 +135,19 @@ def export(ctx, *, rows, items=None, platforms=None, keyword="", limit=None):
           [("来源", 13), ("评论文字", 72), ("评论获赞", 14), ("作品博主", 24),
            ("作品标题", 42), ("作品引用", 27), ("评论引用", 27), ("采样轮次", 14)], detail)
 
+    if topics:
+        matches = []
+        for topic in topics:
+            platform = topic["platform"]
+            for hit in topic["matches"] or [{}]:
+                post = posts.get((platform, hit.get("ref")), {})
+                matches.append((topic["part"], topic["keyword"], NAMES.get(platform, platform),
+                                topic["status"], topic["limit"], post.get("title"), hit.get("ref"),
+                                hit.get("comments", 0), " / ".join(hit.get("gaps", []))))
+        sheet(book, "关键词命中", "按关键词查看命中来源",
+              "每行表示子任务与作品的一次关联。空白作品表示本次没有可用结果。全局去重数量见采集概览。",
+              [("子任务", 12), ("关键词", 24), ("来源", 14), ("执行状态", 18), ("请求上限", 14),
+               ("作品标题", 48), ("作品引用", 28), ("评论抽样", 14), ("原始缺口", 26)], matches)
     ctx.output_dir.mkdir(parents=True, exist_ok=True)
     path = ctx.output_dir / "review.xlsx"
     temp = path.with_suffix(".tmp.xlsx")

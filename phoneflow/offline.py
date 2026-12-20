@@ -29,7 +29,9 @@ def review(ctx, *, posts, platform, target, screens):
 
 def simulate_faults(name, action, failures):
     def call(ctx, **args):
-        if ctx.attempt <= failures.get(f"{name}/{ctx.item_key}", 0):
+        key = f"{name}/{ctx.item_key}"
+        prefix = ctx.step_id.rpartition("/")[0]
+        if ctx.attempt <= failures.get(f"{prefix}/{key}", failures.get(key, 0)):
             raise TimeoutError("Simulated source timeout")
         return action.execute(ctx, **args)
 
@@ -38,7 +40,16 @@ def simulate_faults(name, action, failures):
 
 def registry(snapshot):
     data = snapshot["fixture"]
+    def navigate(ctx, **args):
+        return {"status": "simulated"}
+
+    def author(ctx, *, platform, target):
+        post = next(p for p in data.get(platform, []) if p.get("ref") == target)
+        info = {"name": post.get("author_name"), "author_ref": post.get("author_ref")}
+        return {"author": info, "authors": [info]}
+
     actions = {
+        **{name: Action(navigate) for name in ("android.settings", "android.home", "android.back", "wechat.open")},
         **{name: Action(lambda ctx, **args: lambda: None, publish=True)
            for name in ("wechat.send", "douyin.comment", "douyin.reply", "xhs.comment", "xhs.reply")},
         "douyin.browse": Action(partial(douyin.browse, posts=data.get("douyin", [])), "items"),
@@ -47,6 +58,7 @@ def registry(snapshot):
         **local.registry(),
     }
     for platform in ("douyin", "xhs"):
+        actions[f"{platform}.author"] = Action(partial(author, platform=platform), "authors")
         handler = partial(comments, platform=platform, posts=data.get(platform, []))
         actions[f"{platform}.comments"] = Action(handler)
         actions[f"{platform}.review"] = Action(
@@ -57,6 +69,6 @@ def registry(snapshot):
     return actions
 
 
-def execute(work_dir: Path, *, snapshot=None, run_id=None, build_actions=registry, permit=None, control=None):
+def execute(work_dir: Path, *, snapshot=None, run_id=None, build_actions=registry, permit=None, control=None, part=None):
     return runtime.execute(work_dir, snapshot=snapshot, run_id=run_id,
-                           build_actions=build_actions, permit=permit, control=control)
+                           build_actions=build_actions, permit=permit, control=control, part=part)

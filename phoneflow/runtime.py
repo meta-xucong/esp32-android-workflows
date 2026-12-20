@@ -15,7 +15,7 @@ class DeviceMismatch(Exception):
 
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
-            mode="mock", alias="mock", control=None, foreground=None, permit=None):
+            mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None):
     control = control or Control()
     foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
     identity = run_id or uuid4().hex
@@ -32,17 +32,31 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                 raise DeviceMismatch
             if permit and permit.fingerprint != snapshot.get("permit_digest"):
                 raise PermissionError
+        if "batch" in snapshot:
+            from . import batch
+            if permit:
+                raise PermissionError
+            batch.initialize(store, run_id, snapshot["batch"], part)
+        elif part is not None:
+            raise ValueError("Expected a batch")
         with tasks.managed(store, run_id, control):
             try:
                 runner = Runner(store, run_id, work_dir, build_actions(snapshot), saved, control,
                                 foreground, permit=permit, mode=mode)
                 try:
-                    runner.run(snapshot["flow"])
+                    if "batch" in snapshot:
+                        batch.run(runner, snapshot, part)
+                    else:
+                        runner.run(snapshot["flow"])
                 except (KeyboardInterrupt, StopRequested):
                     result = runner.summary("interrupted")
                 else:
                     result = runner.summary()
             except Exception as exc:
                 result = {"status": "failed", "run_id": run_id, "error": type(exc).__name__}
+            if "batch" in snapshot:
+                result["parts"] = tasks.parts(store.db, run_id)
+                if result["status"] == "completed" and any(p["status"] != "completed" for p in result["parts"]):
+                    result["status"] = "partial"
             tasks.complete(store, result)
         return result

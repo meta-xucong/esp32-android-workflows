@@ -97,8 +97,28 @@ def records(store, work_dir, run_id=None, active=False):
                 status = "stop_requested"
         if active and status not in {"running", "stop_requested"}:
             continue
-        yield ({**(json.loads(summary) if summary else {}), "run_id": rid,
+        details = json.loads(summary) if summary else {}
+        if workflow == "batch_review" and not summary:
+            details["parts"] = parts(store.db, rid)
+        yield ({**details, "run_id": rid,
                 "workflow": workflow, "status": status}, generation)
+
+
+def parts(db, run_id):
+    return [{"id": key, "platform": platform, "topic": topic, "status": state}
+            for key, platform, topic, state in db.execute(
+                "SELECT part,platform,topic,status FROM batch_parts WHERE run_id=? ORDER BY rowid",
+                (run_id,))]
+
+
+def stop_part(work_dir, run_id, part):
+    with open_store(work_dir) as store, store.db:
+        changed = store.db.execute(
+            """UPDATE batch_parts SET stop=1 WHERE run_id=? AND part=?
+               AND status IN ('queued','running') AND EXISTS
+               (SELECT 1 FROM runs WHERE run_id=? AND status='running')""",
+            (run_id, part, run_id)).rowcount
+        return {"status": "stop_requested" if changed else "not_running", "run_id": run_id, "part": part}
 
 
 def status(work_dir, run_id=None, active=False):
