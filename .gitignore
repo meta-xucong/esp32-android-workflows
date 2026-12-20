@@ -1,6 +1,7 @@
 # Private state, device profiles and generated files
 .local/
 .venv/
+.pio/
 venv/
 .env
 .env.*
