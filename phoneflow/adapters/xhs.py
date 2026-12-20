@@ -8,9 +8,8 @@ def search(ctx, *, posts, keyword, screens, limit, sort="likes"):
     ]
     if sort == "likes":
         matches.sort(key=lambda p: p["likes"], reverse=True)
-    return {
-        "items": [
-            {k: v for k, v in post.items() if k != "comments"}
-            for post in matches[:limit]
-        ]
-    }
+    items = [
+        {k: v for k, v in post.items() if k != "comments"}
+        for post in matches[:limit]
+    ]
+    return {"items": items, "visits": items}
