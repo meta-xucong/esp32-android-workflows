@@ -1,0 +1,117 @@
+"""Single-attempt device commands. Only the workflow owns retries."""
+
+import os
+import subprocess
+import time
+from collections import deque
+from dataclasses import dataclass
+from threading import Event
+from typing import Protocol
+
+
+class StopRequested(Exception):
+    """Stop issuing work, including recovery attempts."""
+
+
+class BudgetExpired(Exception):
+    """The whole run has used its time budget."""
+
+
+class CommandError(Exception):
+    """A failed invocation. Do not expose command lines or private output."""
+
+
+class DeviceOffline(CommandError):
+    """Further commands to this device should be suspended."""
+
+
+class CommandTimeout(CommandError):
+    """One command ran out of time. Delivery may be uncertain."""
+
+
+class Control:
+    def __init__(self, *, run_timeout=180, call_timeout=10, stop=None):
+        self.stop = stop if stop is not None else Event()
+        self.deadline = time.monotonic() + run_timeout
+        self.call_timeout = call_timeout
+
+    def remaining(self):
+        if self.stop.is_set():
+            raise StopRequested
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise BudgetExpired
+        return left
+
+    def pause(self, seconds):
+        self.stop.wait(min(seconds, self.remaining()))
+        self.remaining()
+
+
+@dataclass(frozen=True)
+class Result:
+    output: bytes
+    elapsed_s: float
+
+
+class Transport(Protocol):
+    def run(self, args: tuple[str, ...], control: Control) -> Result: ...
+
+
+class Process:
+    """Execute a bound program in its own process, without a host shell."""
+
+    def __init__(self, *prefix: str):
+        self.prefix = prefix
+
+    def run(self, args, control):
+        start = time.monotonic()
+        deadline = start + min(control.call_timeout, control.remaining())
+        process = subprocess.Popen(
+            [*self.prefix, *args], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            while True:
+                left = min(control.remaining(), deadline - time.monotonic())
+                if left <= 0:
+                    raise CommandTimeout
+                try:
+                    output, error = process.communicate(timeout=min(left, 0.1))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            # Ctrl+C, stop and timeout all clean up only this specific child.
+            process.kill()
+            try:
+                process.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.wait(timeout=1)
+            raise
+
+        if process.returncode:
+            message = error.lower()
+            if any(s in message for s in (b"device offline", b"unauthorized",
+                                          b"no devices/emulators", b"device not found")) or (
+                    b"device '" in message and b"' not found" in message):
+                raise DeviceOffline
+            raise CommandError
+        return Result(output, time.monotonic() - start)
+
+
+class Scripted:
+    """Synthetic transport with ordered responses and a trace for offline tests."""
+
+    def __init__(self, *responses):
+        self.responses = deque(responses)
+        self.calls = []
+
+    def run(self, args, control):
+        control.remaining()
+        self.calls.append(tuple(args))
+        response = self.responses.popleft() if self.responses else b""
+        if isinstance(response, Exception):
+            raise response
+        return Result(response, 0)
