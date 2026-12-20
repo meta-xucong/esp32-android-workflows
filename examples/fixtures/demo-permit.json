@@ -1,0 +1,5 @@
+{
+  "id": "71f04efd-7ecb-4eca-acf6-c3cc9dbdac32",
+  "action": "wechat.send",
+  "args": {"account": "main", "target": "Example_Contact", "text": "模拟发送"}
+}

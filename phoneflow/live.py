@@ -42,7 +42,7 @@ def registry(phone, apps):
     }
 
 
-def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None):
+def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None):
     settings = tomllib.loads(config.read_text(encoding="utf-8"))
     device = settings.get("device", {})
     if (device.get("driver") != "adb" or alias != device.get("alias")
@@ -56,5 +56,5 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None):
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, mode="adb", alias=alias,
         build_actions=lambda _: registry(phone, settings.get("apps", {})),
-        control=control, foreground=Foreground(serial),
+        control=control, foreground=Foreground(serial), permit=permit,
     )

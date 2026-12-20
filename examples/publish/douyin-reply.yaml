@@ -1,0 +1,9 @@
+version: 1
+name: douyin_reply
+steps:
+  - id: submit
+    action: douyin.reply
+    args:
+      target: "$permit.target"
+      comment_ref: "$permit.comment_ref"
+      text: "$permit.text"

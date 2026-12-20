@@ -39,6 +39,8 @@ def simulate_faults(name, action, failures):
 def registry(snapshot):
     data = snapshot["fixture"]
     actions = {
+        **{name: Action(lambda ctx, **args: lambda: None, publish=True)
+           for name in ("wechat.send", "douyin.comment", "douyin.reply", "xhs.comment", "xhs.reply")},
         "douyin.browse": Action(partial(douyin.browse, posts=data.get("douyin", [])), "items"),
         "douyin.search": Action(partial(douyin.search, posts=data.get("douyin", [])), "items"),
         "xhs.search": Action(partial(xhs.search, posts=data.get("xhs", [])), "items"),
@@ -55,5 +57,6 @@ def registry(snapshot):
     return actions
 
 
-def execute(work_dir: Path, *, snapshot=None, run_id=None, build_actions=registry):
-    return runtime.execute(work_dir, snapshot=snapshot, run_id=run_id, build_actions=build_actions)
+def execute(work_dir: Path, *, snapshot=None, run_id=None, build_actions=registry, permit=None):
+    return runtime.execute(work_dir, snapshot=snapshot, run_id=run_id,
+                           build_actions=build_actions, permit=permit)

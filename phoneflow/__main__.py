@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from . import live, offline, workflows
+from .publishing import Permit
 
 DEFAULT_FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "fixtures" / "review.json"
 EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130}
@@ -22,6 +23,7 @@ def parse_args(argv):
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
     resume.add_argument("run_id")
     for command in (run, resume):
+        command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
         command.add_argument("--device", help="Enable ADB for this local device alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"),
                              help="Local TOML settings for --device")
@@ -48,11 +50,12 @@ def main(argv=None):
                 if args.faults:
                     snapshot["failures"] = json.loads(args.faults.read_text(encoding="utf-8"))["failures"]
         run_id = getattr(args, "run_id", None)
+        permit = Permit.load(args.permit) if args.permit else None
         if args.device:
             result = live.execute(args.work_dir, snapshot=snapshot, run_id=run_id,
-                                  alias=args.device, config=args.config)
+                                  alias=args.device, config=args.config, permit=permit)
         else:
-            result = offline.execute(args.work_dir, snapshot=snapshot, run_id=run_id)
+            result = offline.execute(args.work_dir, snapshot=snapshot, run_id=run_id, permit=permit)
     except KeyboardInterrupt:
         result = {"status": "interrupted"}
     except Exception as exc:

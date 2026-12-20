@@ -22,12 +22,13 @@ class Context:
 
 @dataclass(frozen=True)
 class Action:
-    execute: Callable[..., dict]
+    execute: Callable[..., dict | Callable[[], None]]
     collect: str = "rows"
     allow_missing: bool = False
     device: bool = False
     retry_safe: bool = True
     finalize: bool = False
+    publish: bool = False
 
 
 def resolve(value, scope, allow_missing=False):
@@ -46,7 +47,8 @@ def resolve(value, scope, allow_missing=False):
 
 class Runner:
     def __init__(self, store: Store, run_id: str, work_dir: Path, actions: dict[str, Action],
-                 saved: dict[tuple[str, str], Outcome], control: Control, foreground: Foreground):
+                 saved: dict[tuple[str, str], Outcome], control: Control, foreground: Foreground,
+                 *, permit=None, mode="mock"):
         self.store = store
         self.run_id = run_id
         self.output_dir = work_dir / "outputs" / run_id
@@ -55,6 +57,7 @@ class Runner:
         self.control = control
         self.foreground = foreground
         self.paused = None
+        self.permit, self.mode = permit, mode
 
     def record(self, step, key, result):
         if self.paused and result.status in {"completed", "skipped"}:
@@ -66,8 +69,10 @@ class Runner:
 
     def perform(self, step, action, scope, key="-"):
         previous = self.results.get((step["id"], key))
-        if previous and previous.status in {"completed", "skipped", "unknown"}:
+        if previous and previous.status in {"completed", "skipped", "unknown", "submitted", "simulated"}:
             return previous.output
+        if action.publish:
+            return self.publish(step, action, scope, key)
         try:
             args = resolve(step.get("args", {}), scope, action.allow_missing)
         except KeyError:
@@ -94,7 +99,7 @@ class Runner:
             except Exception as exc:
                 if attempt < limit:
                     status = "running"
-                elif isinstance(exc, DeviceOffline):
+                elif isinstance(exc, DeviceOffline) and action.retry_safe:
                     self.record(step, key, Outcome("deferred", attempt, error_code="DeviceOffline"))
                     raise
                 else:
@@ -103,6 +108,56 @@ class Runner:
             else:
                 return self.record(step, key, Outcome("completed", attempt, output))
         return None
+
+    def publish(self, step, action, scope, key):
+        # Only publish steps see the in-memory grant. It never enters the flow snapshot.
+        permit = self.permit
+
+        def skip(error, attempts=0):
+            return self.record(step, key, Outcome("skipped", attempts, error_code=error))
+
+        if not permit or step["action"] != permit.action:
+            return skip("not_authorized")
+        try:
+            args = resolve(step.get("args", {}), {**scope, "permit": permit.args})
+        except KeyError:
+            return skip("missing_input")
+        if not permit.allows(step["action"], args):
+            return skip("not_authorized")
+        if action.device:
+            self.foreground.acquire(self.control)
+        if self.store.dispatched(self.mode, permit.request_id):
+            return self.reuse_or_skip(step, key)
+        ctx = Context(self.output_dir, key, 1, self.control, scope.get("item"))
+        try:
+            dispatch = action.execute(ctx, **args)
+            if not callable(dispatch):
+                raise TypeError
+        except (StopRequested, BudgetExpired, DeviceOffline):
+            raise
+        except Exception as exc:
+            return skip(type(exc).__name__, 1)
+        self.control.remaining()
+        if not self.store.claim(self.mode, permit.request_id, self.run_id, step, key):
+            return self.reuse_or_skip(step, key)
+        self.results[step["id"], key] = Outcome("unknown", 1, error_code="interrupted_submission")
+        try:
+            dispatch()
+        except (StopRequested, BudgetExpired):
+            raise
+        except Exception as exc:
+            return self.record(step, key, Outcome("unknown", 1, error_code=type(exc).__name__))
+        state = "simulated" if self.mode == "mock" else "submitted"
+        return self.record(step, key, Outcome(state, 1, {"status": state}))
+
+    def reuse_or_skip(self, step, key):
+        # A concurrent resume may have finished after this process loaded its snapshot.
+        _, saved = self.store.load(self.run_id)
+        previous = saved.get((step["id"], key))
+        if previous:
+            self.results[step["id"], key] = previous
+            return previous.output
+        return self.record(step, key, Outcome("skipped", 0, error_code="request_used"))
 
     def run(self, flow):
         try:
@@ -179,7 +234,8 @@ class Runner:
             return
 
         collected = []
-        scope[name] = {action.collect: collected}
+        field = "status" if action.publish else action.collect
+        scope[name] = {field: collected}
         for position, item in enumerate(items):
             if self.control.stop.is_set():
                 raise StopRequested
@@ -190,11 +246,15 @@ class Runner:
                 continue
             output = self.perform(step, action, {**scope, "item": item}, key)
             if output is not None:
-                collected.extend(output[action.collect])
+                if action.publish:
+                    collected.append(output[field])
+                else:
+                    collected.extend(output[field])
 
     def summary(self, status=None):
         outcomes = self.results.values()
         errors = Counter(r.error_code for r in outcomes if r.error_code and r.status != "running")
+        submissions = Counter(r.status for r in outcomes if r.status in {"submitted", "simulated"})
         if self.paused:
             status = "interrupted"
         unread = sum(r.output.get("unread", 0) for r in outcomes if r.output)
@@ -210,6 +270,7 @@ class Runner:
             **({"unread": unread}
                if any(r.output and "unread" in r.output for r in outcomes) else {}),
             "skipped": sum(r.status == "skipped" for r in outcomes),
+            **submissions,
             **({"reason": self.paused} if self.paused else {}),
             **({"unknown": sum(r.status == "unknown" for r in outcomes)}
                if any(r.status == "unknown" for r in outcomes) else {}),

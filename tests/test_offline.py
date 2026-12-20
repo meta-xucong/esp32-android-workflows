@@ -134,7 +134,7 @@ class OfflineTests(unittest.TestCase):
     def test_offline_registry_does_not_execute_publish_actions(self):
         self.snapshot["flow"]["steps"].insert(0, {"id": "disabled", "action": "wechat.send"})
         result = execute(self.root, snapshot=self.snapshot)
-        self.assertEqual(result["errors"], {"unsupported_action": 1})
+        self.assertEqual(result["errors"], {"not_authorized": 1})
         self.assertEqual(self.saved(result["run_id"])["disabled", "-"].attempts, 0)
         self.assertEqual(result["rows"], 7)
 

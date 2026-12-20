@@ -62,7 +62,12 @@ def check_workflow(catalog, path):
         else:
             action = actions[step["action"]]
         assert name not in fields and name != "item", name
-        assert action["kind"] in {"local", "read", "navigation"}, name
+        if action["kind"] == "publish":
+            assert path.parent.name == "publish" and len(flow["steps"]) == 1, name
+            fields["permit"] = set(action["args"])
+            assert step["args"] == {k: "$permit." + k for k in action["args"]}
+        else:
+            assert action["kind"] in {"local", "read", "navigation"}, name
         args = step.get("args", {})
         assert set(action["args"]) <= args.keys(), name
         assert args.keys() <= set(action["args"] + action.get("optional", [])), name

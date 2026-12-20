@@ -1,0 +1,8 @@
+version: 1
+name: xhs_comment
+steps:
+  - id: submit
+    action: xhs.comment
+    args:
+      target: "$permit.target"
+      text: "$permit.text"

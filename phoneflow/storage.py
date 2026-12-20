@@ -31,6 +31,7 @@ def open_store(work_dir: Path):
         db.execute("PRAGMA foreign_keys = ON")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             db.executescript(SCHEMA.read_text(encoding="utf-8"))
+        db.executescript(SCHEMA.with_name("publish-v1.sql").read_text(encoding="utf-8"))
         yield Store(db)
 
 
@@ -72,10 +73,32 @@ class Store:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(run_id,step_id,item_key) DO UPDATE SET
                    status=excluded.status, attempts=excluded.attempts,
-                   output=excluded.output, error_code=excluded.error_code""",
+                   output=excluded.output, error_code=excluded.error_code
+                   WHERE steps.status NOT IN ('submitted','simulated')
+                   AND (steps.status != 'unknown' OR excluded.status != 'skipped')""",
                 (run_id, step["id"], item_key, step["action"], result.status,
                  result.attempts, output, result.error_code),
             )
+
+    def dispatched(self, mode, request_id):
+        return self.db.execute(
+            "SELECT 1 FROM dispatches WHERE mode=? AND request_id=?", (mode, request_id)
+        ).fetchone() is not None
+
+    def claim(self, mode, request_id, run_id, step, item_key):
+        """Atomically reserve both the request and this run's final gesture."""
+        with self.db:
+            changed = self.db.execute(
+                "INSERT OR IGNORE INTO dispatches VALUES (?,?,?)", (mode, request_id, run_id)
+            ).rowcount
+            if not changed:
+                return False
+            self.db.execute(
+                """INSERT INTO steps(run_id,step_id,item_key,action,status,attempts,error_code)
+                   VALUES (?,?,?,?,'unknown',1,'interrupted_submission')""",
+                (run_id, step["id"], item_key, step["action"]),
+            )
+        return True
 
     def set_status(self, run_id: str, status: str):
         with self.db:
