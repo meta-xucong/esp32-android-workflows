@@ -1,0 +1,56 @@
+"""Readable Windows shortcut output, separate from the machine-readable CLI."""
+
+from pathlib import Path
+
+from .__main__ import EXIT_CODES, dispatch, parse_args
+
+STATES = {"completed": "已完成", "partial": "部分完成", "failed": "执行失败",
+          "interrupted": "已中断", "running": "运行中", "ambiguous": "多个任务运行中，未停止任何任务",
+          "not_running": "没有正在运行的任务", "stop_requested": "已请求停止"}
+ERRORS = {"DeviceOffline": "设备离线", "DeviceNotConfigured": "本机未配置 ADB 设备",
+          "SerialException": "无法打开串口", "TriggerDisabled": "本机未启用串口入口",
+          "LookupError": "没有任务记录", "CommandTimeout": "设备命令超时"}
+
+
+def describe(result):
+    if "active" in result and isinstance(result["active"], list):
+        if not result["active"]:
+            return "没有正在运行的任务"
+        return "\n".join(describe(item) for item in result["active"])
+    if "events" in result:
+        text = "串口监听结束，启动了 %d 个任务" % result["events"].get("started", 0)
+        if result.get("reason") == "disconnected":
+            text += "，串口已断开"
+        return text + ("\n" + describe(result["last"]) if result.get("last") else "")
+    lines = [STATES.get(result["status"], result["status"])]
+    if result.get("run_id"):
+        lines.append("任务编号  " + result["run_id"])
+    for field, unit in (("visited", "个浏览位置"), ("posts", "篇作品"), ("rows", "条记录"),
+                        ("gaps", "处数据缺口"), ("skipped", "项跳过"), ("unknown", "项结果未知")):
+        if result.get(field):
+            lines.append(f"{result[field]} {unit}")
+    for code in ([result["error"]] if result.get("error") else result.get("errors", {})):
+        lines.append(ERRORS.get(code, code))
+    if result.get("path"):
+        lines.append("报告  " + str(Path(result["path"]).resolve()))
+    return "\n".join(lines)
+
+
+def main():
+    args = parse_args(None)
+    if args.command == "listen":
+        print("正在监听按键。按 Ctrl+C 可以退出。", flush=True)
+    elif args.command == "quick":
+        print("正在执行手机任务…" if args.configured else "正在运行离线样例…", flush=True)
+    try:
+        result = dispatch(args)
+    except KeyboardInterrupt:
+        result = {"status": "interrupted"}
+    except Exception as exc:
+        result = {"status": "failed", "error": type(exc).__name__}
+    print(describe(result))
+    return EXIT_CODES.get(result["status"], 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
