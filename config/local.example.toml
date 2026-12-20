@@ -15,6 +15,8 @@ output_dir = "outputs"
 [apps.wechat]
 profile = "main"
 chooser = "system"
+allowed_recipients = []
+# On a two-instance ZTE share picker set share_chooser_index locally (0 = left).
 # To select a specific clone on a known chooser, use chooser = "fixed"
 # and put its measured button centre in chooser_tap = [x, y] locally.
 chooser_wait_s = 0.8

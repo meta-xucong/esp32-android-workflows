@@ -87,15 +87,21 @@ class Android:
         except ElementTree.ParseError as exc:
             raise LayoutUnavailable from exc
 
+    def capture(self, package, *, activity=None):
+        """Capture only the requested foreground UI, without writing any file."""
+        windows = self.shell("dumpsys", "window")
+        focus = next((line for line in windows.splitlines() if b"mCurrentFocus=" in line), b"")
+        if package.encode() + b"/" not in focus:
+            raise LayoutUnavailable
+        if activity and activity.encode() not in focus:
+            raise LayoutUnavailable
+        return self._send(("exec-out", "screencap", "-p"))
+
     def recover_text(self, package, region):
         """One local fallback after an unreadable tree. Keep pixels in memory only."""
         try:
             from .windows_ocr import recognize
         except ImportError:
             return []
-        windows = self.shell("dumpsys", "window")
-        focus = next((line for line in windows.splitlines() if b"mCurrentFocus=" in line), b"")
-        if package.encode() + b"/" not in focus:
-            return []
-        png = self._send(("exec-out", "screencap", "-p"))
+        png = self.capture(package)
         return recognize(png, region, min(4, self.control.remaining()))

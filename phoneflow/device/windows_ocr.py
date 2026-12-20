@@ -12,8 +12,8 @@ from winrt.windows.media.ocr import OcrEngine
 from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
 
 
-async def _recognize(png, region):
-    engine = OcrEngine.try_create_from_language(Language("zh-Hans-CN"))
+async def _recognize(png, region, language):
+    engine = OcrEngine.try_create_from_language(Language(language))
     if engine is None:
         return []
     with closing(InMemoryRandomAccessStream()) as stream:
@@ -32,10 +32,26 @@ async def _recognize(png, region):
             ExifOrientationMode.IGNORE_EXIF_ORIENTATION, ColorManagementMode.DO_NOT_COLOR_MANAGE)
         with closing(bitmap):
             result = await engine.recognize_async(bitmap)
-            return ["".join(word.text for word in line.words) for line in result.lines]
+            lines = []
+            for line in result.lines:
+                rects = [word.bounding_rect for word in line.words]
+                if not rects:
+                    continue
+                left, top = min(r.x for r in rects), min(r.y for r in rects)
+                right = max(r.x + r.width for r in rects)
+                bottom = max(r.y + r.height for r in rects)
+                point = (int(x * width) + int((left + right) / 2),
+                         int(y * height) + int((top + bottom) / 2))
+                text = line.text if language == "en-US" else "".join(w.text for w in line.words)
+                lines.append((text.strip(), point))
+            return lines
+
+
+def locations(png, region, timeout, language="zh-Hans-CN"):
+    async def run():
+        return await asyncio.wait_for(_recognize(png, region, language), timeout)
+    return asyncio.run(run())
 
 
 def recognize(png, region, timeout):
-    async def run():
-        return await asyncio.wait_for(_recognize(png, region), timeout)
-    return asyncio.run(run())
+    return [text for text, _ in locations(png, region, timeout)]
