@@ -1,0 +1,123 @@
+"""Local task control. Cancellation touches the host database only."""
+
+import json
+import time
+from contextlib import contextmanager
+from uuid import uuid4
+
+from .device.queue import Foreground
+from .storage import open_store, timestamp
+
+
+class AlreadyRunning(Exception):
+    pass
+
+
+class StopSignal:
+    """Combine Ctrl+C / button cancellation with targeted stop from a different process."""
+
+    def __init__(self, event, db, run_id):
+        self.event, self.db, self.run_id = event, db, run_id
+        self.next_read = 0
+
+    def set(self):
+        self.event.set()
+
+    def is_set(self):
+        now = time.monotonic()
+        if now >= self.next_read and not self.event.is_set():
+            self.next_read = now + .08
+            row = self.db.execute("SELECT stop FROM run_control WHERE run_id=?", (self.run_id,)).fetchone()
+            if row and row[0]:
+                self.event.set()
+        return self.event.is_set()
+
+    def wait(self, delay):
+        self.event.wait(min(delay, .08))
+        return self.is_set()
+
+
+def lease(work_dir, run_id):
+    return Foreground(run_id, work_dir / ".local" / "leases")
+
+
+@contextmanager
+def ownership(work_dir, run_id):
+    lock = lease(work_dir, run_id)
+    if not lock.try_acquire():
+        raise AlreadyRunning
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def managed(store, run_id, control):
+    event = control.stop
+    with store.db:
+        store.db.execute("INSERT OR REPLACE INTO run_control(run_id,generation) VALUES (?,?)",
+                         (run_id, uuid4().hex))
+        store.db.execute("UPDATE runs SET status='running',updated_at=? WHERE run_id=?",
+                         (timestamp(), run_id))
+    control.stop = StopSignal(event, store.db, run_id)
+    try:
+        yield
+    finally:
+        control.stop = event
+
+
+def complete(store, result):
+    with store.db:
+        store.db.execute("UPDATE run_control SET summary=? WHERE run_id=?",
+                         (json.dumps(result), result["run_id"]))
+        store.db.execute("UPDATE runs SET status=?,updated_at=? WHERE run_id=?",
+                         (result["status"], timestamp(), result["run_id"]))
+
+
+def records(store, work_dir, run_id=None, active=False):
+    sql = """SELECT r.run_id, r.workflow, r.status, c.generation, c.stop, c.summary
+             FROM runs r LEFT JOIN run_control c ON c.run_id=r.run_id"""
+    if run_id:
+        sql += " WHERE r.run_id=?"
+    elif active:
+        sql += " WHERE r.status='running'"
+    sql += " ORDER BY r.created_at DESC"
+    if not active:
+        sql += " LIMIT 1"
+    for rid, workflow, status, generation, stop, summary in store.db.execute(
+            sql, (run_id,) if run_id else ()).fetchall():
+        if status == "running":
+            lock = lease(work_dir, rid)
+            if lock.try_acquire():
+                lock.release()
+                status = "interrupted"
+            elif stop:
+                status = "stop_requested"
+        if active and status not in {"running", "stop_requested"}:
+            continue
+        yield ({**(json.loads(summary) if summary else {}), "run_id": rid,
+                "workflow": workflow, "status": status}, generation)
+
+
+def status(work_dir, run_id=None, active=False):
+    with open_store(work_dir) as store:
+        rows = [info for info, _ in records(store, work_dir, run_id, active)]
+        if active:
+            return {"status": "ok", "active": rows}
+        if not rows:
+            raise LookupError
+        return rows[0]
+
+
+def stop(work_dir, run_id=None):
+    with open_store(work_dir) as store:
+        rows = list(records(store, work_dir, run_id, active=True))
+        if len(rows) != 1:
+            return {"status": "not_running" if not rows else "ambiguous", "active": len(rows)}
+        info, generation = rows[0]
+        with store.db:
+            changed = store.db.execute(
+                """UPDATE run_control SET stop=1 WHERE run_id=? AND generation=? AND summary IS NULL""",
+                (info["run_id"], generation)).rowcount
+        return {"status": "stop_requested" if changed else "not_running", "run_id": info["run_id"]}

@@ -57,6 +57,6 @@ def registry(snapshot):
     return actions
 
 
-def execute(work_dir: Path, *, snapshot=None, run_id=None, build_actions=registry, permit=None):
+def execute(work_dir: Path, *, snapshot=None, run_id=None, build_actions=registry, permit=None, control=None):
     return runtime.execute(work_dir, snapshot=snapshot, run_id=run_id,
-                           build_actions=build_actions, permit=permit)
+                           build_actions=build_actions, permit=permit, control=control)

@@ -34,5 +34,11 @@ swipe = [500, 1450, 500, 480]
 [trigger]
 enabled = false
 port = ""
+workflow = "cross_platform_review"
+
+# Local preset settings are used only with an explicitly selected device.
+# [presets.cross_platform_review]
+# keyword = "城市骑行"
+# posts = 2
 [reply]
 enabled = false

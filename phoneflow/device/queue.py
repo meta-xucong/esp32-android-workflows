@@ -17,25 +17,28 @@ class Foreground:
         self.owner = None
 
     def acquire(self, control: Control):
+        while self.owner is None:
+            control.remaining()
+            if not self.try_acquire():
+                control.pause(0.05)
+
+    def try_acquire(self):
         if self.owner is not None:
-            return
+            return True
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.path, timeout=0)
         try:
-            while True:
-                control.remaining()
-                try:
-                    db.execute("BEGIN IMMEDIATE")
-                except sqlite3.OperationalError as exc:
-                    if exc.sqlite_errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                        raise
-                    control.pause(0.05)
-                else:
-                    self.owner = db
-                    return
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            db.close()
+            if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return False
+            raise
         except BaseException:
             db.close()
             raise
+        self.owner = db
+        return True
 
     def release(self):
         if self.owner is not None:

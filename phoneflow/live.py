@@ -42,14 +42,14 @@ def registry(phone, apps):
     }
 
 
-def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None):
+def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None):
     settings = tomllib.loads(config.read_text(encoding="utf-8"))
     device = settings.get("device", {})
     if (device.get("driver") != "adb" or alias != device.get("alias")
             or not device.get("serial")):
         raise DeviceNotConfigured
     limits = settings.get("execution", {})
-    control = Control(run_timeout=limits.get("run_timeout_s", 180),
+    control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
     serial = device["serial"]
     phone = Android.adb(device.get("adb_path", "adb"), serial, control)

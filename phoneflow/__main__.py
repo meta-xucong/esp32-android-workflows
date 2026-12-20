@@ -1,14 +1,15 @@
-"""Run a local workflow or continue it from the original snapshot."""
+"""Run, resume, inspect or stop a local workflow."""
 
 import argparse
 import json
+import tomllib
 from pathlib import Path
 
-from . import live, offline, workflows
+from . import entry, tasks
 from .publishing import Permit
 
-DEFAULT_FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "fixtures" / "review.json"
-EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130}
+EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130,
+              "not_running": 2, "ambiguous": 2}
 
 
 def parse_args(argv):
@@ -16,52 +17,76 @@ def parse_args(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a workflow")
     run.add_argument("workflow", type=Path)
-    run.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
-                     help="Override a workflow parameter. Repeat for additional values.")
     run.add_argument("--fixture", type=Path, help="Offline source data JSON")
     run.add_argument("--faults", type=Path, help="Optional simulated failures JSON")
+    quick = commands.add_parser("quick", help="Start a built-in preset")
+    quick.add_argument("preset", choices=entry.PRESETS)
+    commands.add_parser("presets", help="List available shortcuts")
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
     resume.add_argument("run_id")
+    status = commands.add_parser("status", help="Read a saved summary, by default the latest")
+    target = status.add_mutually_exclusive_group()
+    target.add_argument("run_id", nargs="?")
+    target.add_argument("--active", action="store_true")
+    stop = commands.add_parser("stop", help="Interrupt one running task")
+    choice = stop.add_mutually_exclusive_group(required=True)
+    choice.add_argument("run_id", nargs="?")
+    choice.add_argument("--only-active", action="store_true")
+    listen = commands.add_parser("listen", help="Handle bounded button events or replay a fixture")
+    listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
+    listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
+    for command in (run, quick):
+        command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-        command.add_argument("--device", help="Enable ADB for this local device alias")
-        command.add_argument("--config", type=Path, default=Path("config/local.toml"),
-                             help="Local TOML settings for --device")
-        command.add_argument("--work-dir", type=Path, default=Path("."),
-                             help="Parent of .local/ and outputs/ (default: current directory)")
+    for command in (run, resume, quick, listen):
+        binding = command.add_mutually_exclusive_group()
+        binding.add_argument("--device", help="Enable ADB for this local device alias")
+        binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
+        command.add_argument("--config", type=Path, default=Path("config/local.toml"))
+    for command in (run, resume, quick, listen, status, stop):
+        command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
+
+
+def dispatch(args):
+    if args.command == "presets":
+        return {"status": "ok", "presets": list(entry.PRESETS)}
+    if args.command == "status":
+        return tasks.status(args.work_dir, args.run_id, args.active)
+    if args.command == "stop":
+        if not args.only_active and not args.run_id:
+            raise ValueError("Empty run ID")
+        return tasks.stop(args.work_dir, args.run_id)
+    if args.configured:
+        local = tomllib.loads(args.config.read_text(encoding="utf-8"))
+        args.device = local["device"]["alias"]
+        if not args.device:
+            raise ValueError("Missing device alias")
+    if args.command == "listen":
+        from .buttons import listen
+        return listen(args.work_dir, args.config, args.device, args.seconds, args.replay)
+    fields = vars(args).copy()
+    fields.pop("command")
+    fields.pop("configured")
+    fields["params"] = dict(item.split("=", 1) for item in fields.pop("param", []))
+    if fields.get("permit"):
+        fields["permit"] = Permit.load(fields["permit"])
+    return entry.launch(**fields)
 
 
 def main(argv=None):
     args = parse_args(argv)
     try:
-        snapshot = None
-        if args.command == "run":
-            snapshot = {"flow": workflows.load(args.workflow)}
-            for assignment in args.param:
-                name, value = assignment.split("=", 1)
-                params = snapshot["flow"]["params"]
-                params[name] = int(value) if type(params[name]) is int else value
-            if args.device and (args.fixture or args.faults):
-                raise ValueError("Fixtures only apply to offline runs")
-            if not args.device:
-                fixture = args.fixture or DEFAULT_FIXTURE
-                snapshot["fixture"] = json.loads(fixture.read_text(encoding="utf-8"))
-                if args.faults:
-                    snapshot["failures"] = json.loads(args.faults.read_text(encoding="utf-8"))["failures"]
-        run_id = getattr(args, "run_id", None)
-        permit = Permit.load(args.permit) if args.permit else None
-        if args.device:
-            result = live.execute(args.work_dir, snapshot=snapshot, run_id=run_id,
-                                  alias=args.device, config=args.config, permit=permit)
-        else:
-            result = offline.execute(args.work_dir, snapshot=snapshot, run_id=run_id, permit=permit)
+        result = dispatch(args)
     except KeyboardInterrupt:
         result = {"status": "interrupted"}
     except Exception as exc:
         result = {"status": "failed", "error": type(exc).__name__}
     print(json.dumps(result, separators=(",", ":")))
-    return EXIT_CODES[result["status"]]
+    if args.command == "status" and "run_id" in result:
+        return 0
+    return EXIT_CODES.get(result["status"], 0)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ def open_store(work_dir: Path):
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             db.executescript(SCHEMA.read_text(encoding="utf-8"))
         db.executescript(SCHEMA.with_name("publish-v1.sql").read_text(encoding="utf-8"))
+        db.executescript(SCHEMA.with_name("control-v1.sql").read_text(encoding="utf-8"))
         yield Store(db)
 
 
@@ -39,8 +40,8 @@ class Store:
     def __init__(self, db):
         self.db = db
 
-    def create(self, snapshot: dict) -> str:
-        run_id, now = uuid4().hex, timestamp()
+    def create(self, snapshot: dict, run_id=None) -> str:
+        run_id, now = run_id or uuid4().hex, timestamp()
         with self.db:
             self.db.execute(
                 """INSERT INTO runs(run_id, workflow, device, status, snapshot, created_at, updated_at)
@@ -99,10 +100,3 @@ class Store:
                 (run_id, step["id"], item_key, step["action"]),
             )
         return True
-
-    def set_status(self, run_id: str, status: str):
-        with self.db:
-            self.db.execute(
-                "UPDATE runs SET status=?, updated_at=? WHERE run_id=?",
-                (status, timestamp(), run_id),
-            )
