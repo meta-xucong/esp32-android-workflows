@@ -17,6 +17,8 @@ def parse_args(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a workflow")
     run.add_argument("workflow", type=Path)
+    run.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                     help="Override a workflow parameter. Repeat for additional values.")
     run.add_argument("--fixture", type=Path, help="Offline source data JSON")
     run.add_argument("--faults", type=Path, help="Optional simulated failures JSON")
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
@@ -36,6 +38,10 @@ def main(argv=None):
         snapshot = None
         if args.command == "run":
             snapshot = {"flow": yaml.safe_load(args.workflow.read_text(encoding="utf-8"))}
+            for assignment in args.param:
+                name, value = assignment.split("=", 1)
+                params = snapshot["flow"]["params"]
+                params[name] = int(value) if type(params[name]) is int else value
             if args.device and (args.fixture or args.faults):
                 raise ValueError("Fixtures only apply to offline runs")
             if not args.device:

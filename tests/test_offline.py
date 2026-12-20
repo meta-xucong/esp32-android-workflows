@@ -103,6 +103,13 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(len(read_json(first["path"])), 7)
         self.assertEqual(len(read_json(second["path"])), 4)
 
+    def test_parameter_overrides_are_typed_and_frozen_on_resume(self):
+        first = self.cli(0, "run", WORKFLOW, "--param", "posts=2", "--param", "keyword=城市骑行")
+        self.assertEqual(first["rows"], 4)
+        self.assertEqual(self.cli(0, "resume", first["run_id"]), first)
+        empty = self.cli(0, "run", WORKFLOW, "--param", "keyword=test=demo")
+        self.assertEqual(empty["rows"], 0)
+
     def test_lost_source_does_not_stop_independent_branch_or_report(self):
         self.snapshot["failures"] = {"douyin.browse/-": 20}
         result = execute(self.root, snapshot=self.snapshot)

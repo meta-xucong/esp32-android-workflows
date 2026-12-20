@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 import yaml
 
 from phoneflow import local, runtime
+from phoneflow.notes import render
 from phoneflow.adapters import xhs_ui as ui
 from phoneflow.adapters.xhs_live import Xiaohongshu
 from phoneflow.device.android import Android
@@ -77,6 +78,13 @@ def panel(*comments):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_report_cannot_run_code_from_a_comment_or_title(self):
+        note = {"title": "<b>text</b>", "comments": [{"text": "<script>unsafe()</script>"}]}
+        page = render([note])
+        self.assertIn("&lt;b&gt;text&lt;/b&gt;", page)
+        self.assertIn("&lt;script&gt;unsafe()&lt;/script&gt;", page)
+        self.assertNotIn("<script>", page)
+
     def test_reply_prompts_are_not_comments(self):
         tree = ElementTree.fromstring(panel(thread("reader", "a visible comment"),
                                              '<node><node text="展开 2 条回复"/></node>'))

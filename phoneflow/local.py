@@ -2,6 +2,7 @@
 
 import json
 
+from .notes import render
 from .runner import Action
 
 
@@ -52,4 +53,12 @@ def report_notes(ctx, *, items, notes):
     result = report_json(ctx, rows=results)
     result["comments"] = sum(len(n["comments"]) for n in results)
     result["gaps"] = sum(bool(n["gaps"]) for n in results)
+    view = ctx.output_dir / "review.html"
+    try:
+        temp = view.with_suffix(".html.tmp")
+        temp.write_text(render(results), encoding="utf-8")
+        temp.replace(view)
+        result["html"] = str(view)
+    except OSError:
+        result["html"] = None
     return result

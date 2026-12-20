@@ -168,7 +168,7 @@ class Runner:
             "run_id": self.run_id,
             "status": status or ("partial" if errors else "completed"),
             "rows": report.get("count", 0),
-            **{key: report[key] for key in ("comments", "gaps") if key in report},
+            **{key: report[key] for key in ("comments", "gaps", "html") if key in report},
             "skipped": sum(r.status == "skipped" for r in outcomes),
             **({"reason": self.paused} if self.paused else {}),
             **({"unknown": sum(r.status == "unknown" for r in outcomes)}
