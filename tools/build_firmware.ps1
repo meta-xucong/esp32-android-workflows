@@ -1,4 +1,8 @@
 # Build only. No serial port is opened and no upload target is invoked.
+param(
+    [ValidateSet("esp32s3", "esp32s3_n16r8")]
+    [string]$Environment = "esp32s3"
+)
 $ErrorActionPreference = "Stop"
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $venv = Join-Path $project ".local\pio-venv\Scripts\platformio.exe"
@@ -19,7 +23,7 @@ try {
         $env:PLATFORMIO_CORE_DIR = "$drive\.local\pio-core"
         $env:PLATFORMIO_BUILD_DIR = "$drive\.local\pio-build-s3"
         $env:PLATFORMIO_SETTING_ENABLE_TELEMETRY = "no"
-        & "$drive\.local\pio-venv\Scripts\platformio.exe" run --project-dir "$drive\firmware" --environment esp32s3 --jobs 3
+        & "$drive\.local\pio-venv\Scripts\platformio.exe" run --project-dir "$drive\firmware" --environment $Environment --jobs 3
         if ($LASTEXITCODE -ne 0) { throw "ESP32-S3 build failed" }
     } finally {
         Pop-Location

@@ -5,6 +5,9 @@
 int main() {
   Button button("cross_platform_review");
   button.begin(1, 2);
+  for (const char* p = "info"; *p; ++p) assert(!button.receive(*p));
+  assert(button.receive('\n'));
+  for (const char* p = "info-extra\n"; *p; ++p) assert(!button.receive(*p));
   assert(!button.sample(true, 0));
   assert(!button.sample(true, 900));
   assert(!button.sample(false, 920));

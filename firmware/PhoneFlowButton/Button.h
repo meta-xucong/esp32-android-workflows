@@ -13,13 +13,14 @@ class Button {
   }
 
   // A busy response can repair the last target, but cannot initiate an action.
-  void receive(char ch) {
+  bool receive(char ch) {
     if (ch != '\n') {
       if (used_ < sizeof response_ - 1) response_[used_++] = ch;
       else overflow_ = true;
-      return;
+      return false;
     }
     response_[used_] = 0;
+    const bool info = !overflow_ && used_ == 4 && strcmp(response_, "info") == 0;
     unsigned long rejected, active;
     char boot[17], extra;
     if (!overflow_ && sscanf(response_, "busy %16s %lu %lu %c", boot, &rejected, &active, &extra) == 3
@@ -28,6 +29,7 @@ class Button {
     }
     used_ = 0;
     overflow_ = false;
+    return info;
   }
 
   const char* sample(bool down, uint32_t now) {
