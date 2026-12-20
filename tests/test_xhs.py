@@ -12,6 +12,7 @@ import yaml
 from phoneflow import local, runtime
 from phoneflow.notes import render
 from phoneflow.adapters import xhs_ui as ui
+from phoneflow.adapters.cards import NoteUnavailable
 from phoneflow.adapters.xhs_live import Xiaohongshu
 from phoneflow.device.android import Android
 from phoneflow.device.commands import CommandTimeout, Control, Scripted
@@ -42,6 +43,26 @@ def session(*responses):
 
 
 class SearchTests(unittest.TestCase):
+    def test_recollect_widens_only_the_retry_and_never_falls_back_to_rank(self):
+        wanted = screen(card("target", "42"))
+        other = screen(card("unrelated", "42"))
+        ref = next(ui.cards(ElementTree.fromstring(wanted)))[0]["ref"]
+        for attempt, reach, last, taps, reads in ((1, 4, wanted, 0, 2), (2, 4, wanted, 1, 3),
+                                                 (2, 3, other, 0, 3), (2, None, wanted, 0, 2)):
+            app, trace = session(b"", other, b"", other, b"", last)
+            post = dict(keyword="test", ref=ref, screen=1, rank=1, search_screens=2)
+            if reach:
+                post["recovery_screens"] = reach
+            ctx = Mock(item=post, attempt=attempt)
+            if taps:
+                app.select(ctx, ref)
+            else:
+                with self.assertRaises(NoteUnavailable):
+                    app.select(ctx, ref)
+            self.assertEqual(sum("input tap" in c[-1] for c in trace.calls), taps)
+            self.assertEqual(sum("uiautomator" in c[-1] for c in trace.calls), reads)
+            self.assertEqual(sum("input swipe" in c[-1] for c in trace.calls), reads - 1)
+
     def test_skip_promoted_and_live_badges_in_text_or_description(self):
         posts = [card("A", "8")]
         for badge in ("广告", "赞助", "直播", "直播中", "正在直播"):

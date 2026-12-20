@@ -82,7 +82,10 @@ class SearchList:
             self.open_search(post["keyword"])
         # On the way back prefer the closest page. On recovery start at the top.
         direction = 1 if self.position <= post["screen"] else -1
-        for _ in range(post["search_screens"]):
+        screens = post["search_screens"]
+        if ctx.attempt > 1:
+            screens = post.get("recovery_screens", screens)
+        for _ in range(screens):
             if self.visible is None:
                 self.read_list()
             if target in self.visible:
@@ -91,7 +94,7 @@ class SearchList:
                 self.phone.tap(*point)
                 self.phone.pause(0.8)
                 return
-            if not 1 <= self.position + direction <= post["search_screens"]:
+            if not 1 <= self.position + direction <= screens:
                 break
             self.scroll(direction)
         raise NoteUnavailable

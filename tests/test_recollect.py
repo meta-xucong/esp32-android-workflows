@@ -67,6 +67,8 @@ class RecollectTests(unittest.TestCase):
                 entry.recollect(self.root, self.rid, "wechat", "shared")
             with self.assertRaises(ValueError):
                 entry.recollect(self.root, self.rid, "xhs", "shared", screens=0)
+            with self.assertRaises(ValueError):
+                self.cli("recollect", self.rid, "--platform", "xhs", "--ref", "shared", "--search-screens", "0")
             phone.assert_not_called()
             simulated.assert_not_called()
         self.assertEqual(len(archive.history(self.root)["runs"]), 1)
@@ -104,3 +106,9 @@ class RecollectTests(unittest.TestCase):
             flow = phone.call_args.kwargs["snapshot"]["flow"]
             self.assertNotIn("comments", flow["params"]["targets"][0])
             self.assertEqual([step["action"] for step in flow["steps"]], ["douyin.review", "report.notes"])
+            self.cli("recollect", original, "--platform", "douyin", "--ref", "shared",
+                     "--device", "demo", "--search-screens", "6", "--comment-screens", "5")
+            params = phone.call_args.kwargs["snapshot"]["flow"]["params"]
+            self.assertEqual(params["targets"][0], {**flow["params"]["targets"][0], "recovery_screens": 6})
+            self.assertEqual(params["screens"], 5)
+            self.assertNotIn("recovery_screens", post)

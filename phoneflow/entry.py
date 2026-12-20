@@ -18,14 +18,15 @@ PRESETS = {
 }
 
 
-def recollect(work_dir, run_id, platform, ref, *, screens=2, config=Path("config/local.toml"), device=None):
+def recollect(work_dir, run_id, platform, ref, *, screens=2, search_screens=None,
+              config=Path("config/local.toml"), device=None):
     """A separate read-only run. Bind one saved reference, never a rank or screen coordinate."""
     from . import archive
     from .batch import SOURCES
     from .runtime import DeviceMismatch
     from .storage import open_store
 
-    if platform not in SOURCES or screens < 1:
+    if platform not in SOURCES or screens < 1 or (search_screens is not None and search_screens < 1):
         raise ValueError("Expected a research platform and a positive screen budget")
     with open_store(work_dir) as store:
         row = store.db.execute("SELECT snapshot FROM runs WHERE run_id=?", (run_id,)).fetchone()
@@ -45,6 +46,8 @@ def recollect(work_dir, run_id, platform, ref, *, screens=2, config=Path("config
                                     "screen", "search_screens", "likes", "rank") if k in post}
     if device and not all(target.get(k) for k in ("keyword", "screen", "search_screens")):
         raise LookupError("A feed position cannot be relocated as a search result")
+    if search_screens is not None:
+        target["recovery_screens"] = search_screens
     snapshot = {"source_run_id": run_id, "flow": {
         "name": "recollect_post", "version": 1, "params": {
             "targets": [target], "keyword": target.get("keyword", ""), "posts": 1, "screens": screens},

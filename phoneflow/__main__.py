@@ -26,6 +26,8 @@ def parse_args(argv):
     collect.add_argument("--platform", required=True, choices=("xhs", "douyin"))
     collect.add_argument("--ref", required=True)
     collect.add_argument("--comment-screens", type=int, default=2)
+    collect.add_argument("--search-screens", type=int,
+                         help="Maximum search screens on one recovery attempt after a missed reference")
     batch = commands.add_parser("batch", help="Read-only keyword and platform matrix")
     batch.add_argument("--plan", type=Path, help="Local JSON batch parameters")
     batch.add_argument("--keyword", action="append", dest="keywords")
@@ -171,7 +173,8 @@ def dispatch(args):
                    keyword=args.keyword, target_file=args.target_file)
     if args.command == "recollect":
         return entry.recollect(args.work_dir, args.run_id, args.platform, args.ref,
-                               screens=args.comment_screens, config=args.config, device=args.device)
+                               screens=args.comment_screens, search_screens=args.search_screens,
+                               config=args.config, device=args.device)
     if args.command == "stress":
         from .stress import start
         return start(args.work_dir, keywords=args.keywords, topics=args.topics, comments=args.comments,
