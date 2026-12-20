@@ -77,6 +77,7 @@ def parse_args(argv):
     listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
     listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
     listen.add_argument("--jobs", type=int, default=0, help="Leave after N accepted starts have finished")
+    listen.add_argument("--reconnect-seconds", type=int, help="Wait up to 180 seconds for the same USB board")
     reply = commands.add_parser("reply", help="Local external-draft exchange")
     operations = reply.add_subparsers(dest="operation", required=True)
     operations.add_parser("demo", help="Replay the bundled example in an isolated offline workspace")
@@ -174,7 +175,8 @@ def dispatch(args):
                             fixture=args.fixture, faults=args.faults)
     if args.command == "listen":
         from .buttons import listen
-        return listen(args.work_dir, args.config, args.device, args.seconds, args.replay, args.jobs)
+        return listen(args.work_dir, args.config, args.device, args.seconds, args.replay, args.jobs,
+                      args.reconnect_seconds)
     fields = vars(args).copy()
     fields.pop("command")
     fields.pop("configured")

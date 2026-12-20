@@ -95,6 +95,26 @@ class KeepaliveTests(unittest.TestCase):
         self.assertEqual(self.host.calls, [("mdns", "services"), ("devices",)])
         self.assertEqual(self.new.calls, [("shell", "true")] * 3)
 
+    def test_opt_in_wait_for_port_does_not_own_the_foreground(self):
+        with self.config.open("a", encoding="utf-8") as stream:
+            stream.write('\n[execution]\nwireless_recovery_s=4\n')
+        self.device = Scripted(DeviceOffline())
+        self.host = Scripted(b"", b"", b"paired _adb-tls-connect._tcp. fixture:changed\n",
+                             b"fixture:changed\tdevice\n")
+        wait = self.clock.wait
+
+        def idle(delay):
+            lock = Foreground("paired", self.root)
+            self.assertTrue(lock.try_acquire())
+            lock.release()
+            return wait(delay)
+
+        with patch.object(self.clock, "wait", side_effect=idle):
+            result = self.session(seconds=1)
+        self.assertEqual((result["status"], result["pulses"], result["retries"]), ("completed", 1, 1))
+        self.assertEqual(len(self.host.calls), 4)
+        self.assertEqual(self.new.calls, [("shell", "true")])
+
     def test_disconnected_or_timeout_stops_no_other_phone_or_polling(self):
         self.device = Scripted(DeviceOffline())
         self.host = Scripted(b"unrelated _adb-tls-connect._tcp. fixture:changed\n",

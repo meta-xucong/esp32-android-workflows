@@ -5,7 +5,7 @@ import re
 import time
 import tomllib
 from collections import Counter, deque
-from contextlib import closing
+from contextlib import closing, suppress
 from threading import Event, Thread
 
 from . import entry
@@ -170,12 +170,34 @@ def board_info(config, *, timeout=3):
     raise BoardUnavailable
 
 
-def monitor(buttons, port, seconds, *, opener=None, jobs=0):
+def usb_ports():
+    from serial.tools import list_ports
+    return list_ports.comports()
+
+
+def usb_key(info):
+    if info.vid is None or info.pid is None or not info.serial_number:
+        return None
+    return (info.vid, info.pid, info.serial_number)
+
+
+def board_binding(port, ports):
+    keys = [usb_key(p) for p in ports if p.device.casefold() == port.casefold()]
+    if len(keys) != 1 or not keys[0] or sum(usb_key(p) == keys[0] for p in ports) != 1:
+        return None
+    return keys[0]
+
+
+def _finished(buttons, jobs):
+    return jobs and buttons.counts["started"] >= jobs and not buttons.worker.is_alive()
+
+
+def _read_port(buttons, connection, deadline, jobs):
+    # A re-enumerated board starts a fresh stream. Never splice two partial frames.
     stream = Frames()
-    deadline = time.monotonic() + seconds
-    with closing((opener or open_port)(port)) as connection:
+    try:
         while time.monotonic() < deadline:
-            if jobs and buttons.counts["started"] >= jobs and not buttons.worker.is_alive():
+            if _finished(buttons, jobs):
                 return "jobs_finished"
             try:
                 # Do not wait for a fixed-size block when a short stop frame is ready.
@@ -189,13 +211,62 @@ def monitor(buttons, port, seconds, *, opener=None, jobs=0):
                         connection.write(correction)
                     except OSError:
                         return "disconnected"
+    finally:
+        # Windows may invalidate the handle before pySerial closes it.
+        with suppress(OSError):
+            connection.close()
     return "elapsed"
 
 
-def listen(work_dir, config, device, seconds, replay=None, jobs=0):
+def monitor(buttons, port, seconds, *, opener=None, jobs=0, reconnect_s=0, enumerate_ports=None):
+    deadline = time.monotonic() + seconds
+    open_serial = opener or open_port
+    ports = enumerate_ports or usb_ports
+    # Only hot-plug mode needs a durable identity, captured before the USB path disappears.
+    original = board_binding(port, list(ports())) if reconnect_s else None
+    connection = open_serial(port)
+    until = None
+    while True:
+        opened = time.monotonic()
+        reason = _read_port(buttons, connection, deadline, jobs)
+        if reason != "disconnected" or not reconnect_s:
+            return reason
+        buttons.counts["disconnects"] += 1
+        if not original:
+            buttons.counts["identity_missing"] += 1
+            return reason
+        # A transient handle that immediately fails its first read is still
+        # the same outage. Do not restart the grace period on each failed open.
+        if until is None or time.monotonic() - opened >= 1:
+            until = min(deadline, time.monotonic() + reconnect_s)
+        while True:
+            if _finished(buttons, jobs):
+                return "jobs_finished"
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                return "disconnected"
+            time.sleep(min(.4, remaining))
+            if time.monotonic() >= until:
+                return "disconnected"
+            try:
+                matches = [p.device for p in ports() if usb_key(p) == original]
+                if len(matches) != 1 or time.monotonic() >= until:
+                    continue
+                connection = open_serial(matches[0])
+            except OSError:
+                # Windows can enumerate the correct device before its driver accepts opens.
+                continue
+            if matches[0] != port:
+                buttons.counts["port_changes"] += 1
+            port = matches[0]
+            buttons.counts["reopened"] += 1
+            break
+
+
+def listen(work_dir, config, device, seconds, replay=None, jobs=0, reconnect_s=None):
     if not 1 <= seconds <= 86400:
         raise ValueError("Invalid listening window")
-    if jobs < 0 or (replay and jobs):
+    if jobs < 0 or (replay and (jobs or reconnect_s)):
         raise ValueError("Job limits apply to serial listening only")
     if replay:
         if device:
@@ -210,6 +281,10 @@ def listen(work_dir, config, device, seconds, replay=None, jobs=0):
         if trigger.get("enabled") is not True or not trigger.get("port"):
             raise TriggerDisabled
         preset = trigger["workflow"]
+        if reconnect_s is None:
+            reconnect_s = trigger.get("reconnect_s", 0)
+        if type(reconnect_s) is not int or not 0 <= reconnect_s <= 180:
+            raise ValueError("Expected reconnect_s from 0 to 180")
         source = "serial/" + ("adb/" + device if device else "mock")
         timeout = settings.get("execution", {}).get("run_timeout_s", 180) + 4
 
@@ -224,7 +299,7 @@ def listen(work_dir, config, device, seconds, replay=None, jobs=0):
                     buttons.accept(message)
                 reason = "replayed"
             else:
-                reason = monitor(buttons, trigger["port"], seconds, jobs=jobs)
+                reason = monitor(buttons, trigger["port"], seconds, jobs=jobs, reconnect_s=reconnect_s)
             result = buttons.finish(reason, timeout)
             missing = jobs - buttons.counts["started"]
             if missing > 0:

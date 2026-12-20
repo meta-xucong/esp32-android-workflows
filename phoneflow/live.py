@@ -53,14 +53,23 @@ def binding(config, alias):
     return settings, serial, service
 
 
+def recovery_seconds(settings, *, default=15):
+    wait = settings.get("execution", {}).get("wireless_recovery_s", default)
+    if type(wait) is not int or not 0 <= wait <= 120:
+        raise ValueError("Expected wireless_recovery_s from 0 to 120")
+    return wait
+
+
 def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None):
     settings, serial, service = binding(config, alias)
     limits = settings.get("execution", {})
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
+    wait = recovery_seconds(settings)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, mode="adb", alias=alias,
         build_actions=lambda _: registry(phone, settings.get("apps", {})),
         control=control, foreground=Foreground(service or serial), permit=permit, part=part,
+        recover_device=(lambda: phone.reconnect_once(wait)) if wait and service and not permit else None,
     )

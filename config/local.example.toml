@@ -11,6 +11,8 @@ serial = ""
 [execution]
 call_timeout_s = 10
 recovery_rounds = 1
+# Only on failure, wait for the original paired TLS instance within the task budget.
+wireless_recovery_s = 15
 run_timeout_s = 180
 state_dir = ".local"
 output_dir = "outputs"
@@ -38,6 +40,8 @@ swipe = [500, 1450, 500, 480]
 enabled = false
 port = ""
 workflow = "cross_platform_review"
+# Optional USB hot-plug recovery. Requires a unique hardware serial number.
+reconnect_s = 30
 
 # Local preset settings are used only with an explicitly selected device.
 # [presets.cross_platform_review]

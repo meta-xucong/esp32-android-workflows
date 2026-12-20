@@ -2,6 +2,7 @@
 
 import re
 import shlex
+import time
 from copy import copy
 from xml.etree import ElementTree
 
@@ -25,8 +26,10 @@ def authorized_endpoint(service, services, devices):
         fields = line.split()
         if len(fields) == 3 and fields[0] == service and fields[1].rstrip(".") == "_adb-tls-connect._tcp":
             endpoints.add(fields[2])
-    if len(endpoints) != 1:
+    if len(endpoints) > 1:
         raise DeviceOffline
+    # The discovery cache can expire while ADB still owns the authenticated
+    # transport. Without an advertisement only the exact TLS name can match.
     names = endpoints | {service + "._adb-tls-connect._tcp", service + "._adb-tls-connect._tcp."}
     matches = {parts[0] for line in devices.decode("utf-8", "replace").splitlines()
                if len(parts := line.split()) >= 2 and parts[0] in names and parts[1] == "device"}
@@ -44,14 +47,38 @@ class Android:
 
     @classmethod
     def adb(cls, path, serial, control, *, wireless_service=None):
-        def host(*args):
+        def host(*args, until=None):
+            budget = control
+            if until is not None:
+                control.remaining()
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise DeviceOffline
+                budget = copy(control)
+                budget.call_timeout = min(left, control.call_timeout)
             control.metrics["host_calls"] += 1
-            return Process(path).run(args, control).output
+            return Process(path).run(args, budget).output
 
-        def reconnect():
+        def reconnect(seconds=0):
             if wireless_service:
-                target = authorized_endpoint(wireless_service, host("mdns", "services"), host("devices"))
-                phone.transport = Process(path, "-s", target)
+                # Wait for the local ADB server to see the original authorized TLS instance.
+                # Discovery never sends gestures or connects to an unrecognized endpoint.
+                until = time.monotonic() + seconds if seconds else None
+                delay = .35
+                while True:
+                    try:
+                        target = authorized_endpoint(wireless_service,
+                                                     host("mdns", "services", until=until),
+                                                     host("devices", until=until))
+                    except CommandError:
+                        if until is None or time.monotonic() >= until:
+                            raise DeviceOffline from None
+                        control.pause(min(delay, max(0, until - time.monotonic())))
+                        delay = min(2, delay * 2)
+                        continue
+                    phone.transport = Process(path, "-s", target)
+                    control.metrics["wireless_rebindings"] += 1
+                    return
             elif re.fullmatch(r"[\d.]+:\d+", serial):
                 host("connect", serial)
             else:
@@ -61,14 +88,20 @@ class Android:
         phone = cls(Process(path, "-s", serial), control, reconnect)
         return phone
 
-    def _send(self, args, *, timeout=None, stdin=None):
+    def reconnect_once(self, seconds=0):
         if self.disconnected and self.reconnect:
             self.disconnected = False
             self.control.metrics["reconnects"] += 1
             try:
-                self.reconnect()
+                if seconds:
+                    self.reconnect(seconds)
+                else:
+                    self.reconnect()
             except CommandError as exc:
                 raise DeviceOffline from exc
+
+    def _send(self, args, *, timeout=None, stdin=None):
+        self.reconnect_once()
         try:
             control = self.control
             if timeout is not None:

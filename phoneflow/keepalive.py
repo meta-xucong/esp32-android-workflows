@@ -5,10 +5,10 @@ import time
 from .device.android import Android
 from .device.commands import BudgetExpired, CommandError, Control, StopRequested
 from .device.queue import Foreground
-from .live import binding
+from .live import binding, recovery_seconds
 
 
-def _pulse(phone, foreground, counts):
+def _pulse(phone, foreground, counts, wait=0):
     if not foreground.try_acquire():
         counts["busy"] += 1
         return
@@ -18,6 +18,12 @@ def _pulse(phone, foreground, counts):
         except CommandError:
             phone.control.remaining()
             counts["retries"] += 1
+            if wait and phone.disconnected:
+                foreground.release()
+                phone.reconnect_once(wait)
+                if not foreground.try_acquire():
+                    counts["busy"] += 1
+                    return
             phone.shell("true")
         counts["pulses"] += 1
     finally:
@@ -29,6 +35,7 @@ def run(config, alias, *, seconds, interval, stop=None):
         raise ValueError("Positive duration and interval required")
     settings, serial, service = binding(config, alias)
     limit = settings.get("execution", {}).get("call_timeout_s", 10)
+    wait = recovery_seconds(settings, default=0) if service else 0
     control = Control(run_timeout=seconds, call_timeout=min(limit, 4), stop=stop)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
     key = service or serial
@@ -41,7 +48,7 @@ def run(config, alias, *, seconds, interval, stop=None):
     try:
         while time.monotonic() < control.deadline:
             control.remaining()
-            _pulse(phone, foreground, counts)
+            _pulse(phone, foreground, counts, wait)
             # Hold no device lock while waiting. Never catch up on missed intervals.
             until = min(control.deadline, time.monotonic() + interval)
             while (delay := until - time.monotonic()) > 0:

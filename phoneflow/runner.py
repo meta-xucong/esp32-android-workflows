@@ -64,7 +64,7 @@ def item_ref(item):
 class Runner:
     def __init__(self, store: Store, run_id: str, work_dir: Path, actions: dict[str, Action],
                  saved: dict[tuple[str, str], Outcome], control: Control, foreground: Foreground,
-                 *, permit=None, mode="mock"):
+                 *, permit=None, mode="mock", recover_device=None):
         self.store = store
         self.run_id = run_id
         self.output_dir = work_dir / "outputs" / run_id
@@ -74,6 +74,7 @@ class Runner:
         self.foreground = foreground
         self.paused = None
         self.permit, self.mode = permit, mode
+        self.recover_device = recover_device
 
     def record(self, step, key, result):
         if self.paused and result.status in {"completed", "skipped"}:
@@ -124,6 +125,17 @@ class Runner:
                 else:
                     status = "skipped" if action.retry_safe else "unknown"
                 self.record(step, key, Outcome(status, attempt, error_code=type(exc).__name__))
+                if (status == "running" and action.device and isinstance(exc, DeviceOffline)
+                        and self.recover_device):
+                    # The failed attempt is durable. Other tasks can use the phone while
+                    # this run waits for its original transport, with no extra action retry.
+                    self.foreground.release()
+                    try:
+                        self.recover_device()
+                        self.foreground.acquire(self.control)
+                    except (DeviceOffline, StopRequested, BudgetExpired):
+                        self.record(step, key, Outcome("deferred", attempt, error_code="DeviceOffline"))
+                        raise
             else:
                 return self.record(step, key, Outcome("completed", attempt, output))
         return None

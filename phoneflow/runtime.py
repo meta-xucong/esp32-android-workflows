@@ -16,7 +16,8 @@ class DeviceMismatch(Exception):
 
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
-            mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None):
+            mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None,
+            recover_device=None):
     control = control or Control()
     start, previous = time.monotonic(), control.metrics.copy()
     foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
@@ -44,7 +45,7 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
         with tasks.managed(store, run_id, control):
             try:
                 runner = Runner(store, run_id, work_dir, build_actions(snapshot), saved, control,
-                                foreground, permit=permit, mode=mode)
+                                foreground, permit=permit, mode=mode, recover_device=recover_device)
                 try:
                     if "batch" in snapshot:
                         batch.run(runner, snapshot, part)
