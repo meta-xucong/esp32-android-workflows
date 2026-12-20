@@ -1,3 +1,4 @@
 # YAML workflows and offline development checks
 PyYAML==6.0.3
 openpyxl==3.1.5
+et_xmlfile==2.0.0

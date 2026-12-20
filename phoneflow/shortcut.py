@@ -46,6 +46,14 @@ def describe(result):
     if "parts" in result:
         done = sum(p["status"] == "completed" for p in result["parts"])
         lines.append(f"子任务完成 {done}/{len(result['parts'])}")
+    if "stress" in result:
+        metrics = result["stress"]
+        if "path" in metrics:
+            lines.append("耗时 {elapsed_ms} 毫秒，屏内及跨屏重复 {screen_overlap} 条，"
+                         "跨组重复 {repeat_comments} 条".format(**metrics))
+            lines.append("压测统计  " + str(Path(metrics["path"]).resolve()))
+        else:
+            lines.append("未生成压测统计  " + metrics["error"])
     for field, unit in (("visited", "个浏览位置"), ("posts", "篇作品"), ("rows", "条记录"),
                         ("gaps", "处数据缺口"), ("skipped", "项跳过"), ("unknown", "项结果未知")):
         if result.get(field) or (field == "gaps" and field in result):
@@ -65,7 +73,7 @@ def main():
         print("正在监听按键。按 Ctrl+C 可以退出。", flush=True)
     elif args.command == "keepalive":
         print(f"无线调试保活，计划运行 {args.seconds} 秒，间隔 {args.interval} 秒。按 Ctrl+C 可停止。", flush=True)
-    elif args.command in {"quick", "batch"}:
+    elif args.command in {"quick", "batch", "stress"}:
         print("正在执行手机任务…" if args.configured or args.device else "正在运行离线样例…", flush=True)
     try:
         result = dispatch(args)

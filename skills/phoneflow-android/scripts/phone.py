@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def main(args):
-    if not args or args[0] not in {"quick", "presets", "batch", "history", "export", "gaps", "recollect",
+    if not args or args[0] not in {"quick", "presets", "batch", "stress", "history", "export", "gaps", "recollect",
                                   "stats", "status", "stop", "resume"}:
         print(json.dumps({"status": "failed", "error": "UnsupportedShortcut"}))
         return 1

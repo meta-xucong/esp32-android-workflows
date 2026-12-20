@@ -5,7 +5,7 @@ import json
 import tomllib
 from pathlib import Path
 
-from . import entry, tasks
+from . import __version__, entry, tasks
 from .publishing import Permit
 
 EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130,
@@ -14,6 +14,7 @@ EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130,
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Run local workflows. Defaults to offline simulation.")
+    parser.add_argument("--version", action="version", version=f"PhoneFlow {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a workflow")
     run.add_argument("workflow", type=Path)
