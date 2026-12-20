@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,6 +30,17 @@ def open_store(work_dir: Path):
     directory.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(directory / "runs.sqlite3", timeout=3)) as db:
         db.execute("PRAGMA foreign_keys = ON")
+        # Readers must coexist with task writers even on slow local disks.
+        # Keep the final submission reservation durable before the actual gesture.
+        try:
+            db.execute("PRAGMA journal_mode = WAL").fetchone()
+        except sqlite3.OperationalError as exc:
+            if (exc.sqlite_errorcode & 0xFF) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            # Concurrent first opens can race on SQLite's one-time journal switch.
+            time.sleep(.05)
+            db.execute("PRAGMA journal_mode = WAL").fetchone()
+        db.execute("PRAGMA synchronous = FULL")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             db.executescript(SCHEMA.read_text(encoding="utf-8"))
         db.executescript(SCHEMA.with_name("publish-v1.sql").read_text(encoding="utf-8"))

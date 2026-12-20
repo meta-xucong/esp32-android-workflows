@@ -117,30 +117,35 @@ def abandoned(work_dir, rid):
 
 
 def outcome(work_dir, db, rid, *, cancel=False):
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute(
-            """SELECT status,expires_at FROM reply_events JOIN reply_routes USING(request_id)
-               WHERE request_id=?""", (rid,)).fetchone()
-        if not row:
-            raise LookupError("Unknown reply")
-        status, expires = row
+    # A query or duplicate callback should not compete for the single writer.
+    # Probe the owner outside a transaction. Conditional writes below cannot
+    # overwrite a concurrent claim, cancellation or successful submission.
+    row = db.execute(
+        """SELECT status,expires_at FROM reply_events JOIN reply_routes USING(request_id)
+           WHERE request_id=?""", (rid,)).fetchone()
+    if not row:
+        raise LookupError("Unknown reply")
+    status, expires = row
+    if status in {"pending", "preparing"}:
         now = timestamp()
-        if status == "unknown" and not abandoned(work_dir, rid):
-            # The safety record precedes the actual gesture. Don't expose it as
-            # a final outcome to another caller while dispatch is still in flight.
+        if expires <= now:
+            end = "expired"
+        elif cancel:
+            end = "cancelled"
+        elif status == "preparing" and abandoned(work_dir, rid):
+            end = "skipped"
+        else:
+            return {"request_id": rid, "status": status, "expires_at": expires}
+        with db:
+            db.execute(
+                """UPDATE reply_events SET status=?,updated_at=? WHERE request_id=?
+                   AND status IN ('pending','preparing')""", (end, now, rid))
+            status = db.execute("SELECT status FROM reply_events WHERE request_id=?", (rid,)).fetchone()[0]
+    if status == "unknown":
+        if not abandoned(work_dir, rid):
             return {"request_id": rid, "status": "submitting"}
-        if status in {"pending", "preparing"}:
-            if expires <= now:
-                status = "expired"
-            elif cancel:
-                status = "cancelled"
-            elif status == "preparing" and abandoned(work_dir, rid):
-                status = "skipped"
-            else:
-                return {"request_id": rid, "status": status, "expires_at": expires}
-            db.execute("UPDATE reply_events SET status=?,updated_at=? WHERE request_id=?",
-                       (status, now, rid))
+        # The owner may have finished successfully between the read and probe.
+        status = db.execute("SELECT status FROM reply_events WHERE request_id=?", (rid,)).fetchone()[0]
     result = {"v": 1, "event": "reply.result", "request_id": rid, "status": status}
     if status in {"expired", "cancelled"}:
         result.update(status="skipped", reason=status)

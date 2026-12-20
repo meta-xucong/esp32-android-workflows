@@ -218,6 +218,30 @@ class ReplyTests(unittest.TestCase):
         self.assertEqual(self.count(), 0)
         self.assertEqual(replies.result(self.root, RID)["reason"], "cancelled")
 
+    def test_pending_and_terminal_results_do_not_need_the_writer_lock(self):
+        pending = self.ask()
+        with open_store(self.root) as writer, writer.db:
+            writer.db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(replies.result(self.root, RID), pending)
+        done = replies.ready(self.root, DRAFT)
+        with open_store(self.root) as writer, writer.db:
+            writer.db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(replies.ready(self.root, DRAFT), done)
+
+    def test_concurrent_first_opens_keep_all_progress(self):
+        root = self.root / "new"
+        barrier = threading.Barrier(8, timeout=10)
+        def create(index):
+            barrier.wait()
+            with open_store(root) as store:
+                self.assertEqual(store.db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                self.assertEqual(store.db.execute("PRAGMA synchronous").fetchone()[0], 2)
+                store.create({"flow": {"name": "fixture", "steps": []}}, str(index))
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(create, range(8)))
+        with open_store(root) as store:
+            self.assertEqual(store.db.execute("SELECT count(*) FROM runs").fetchone()[0], 8)
+
     def test_m5_used_request_cannot_be_registered_as_m7(self):
         grant = Permit(RID, "wechat.send", {"account": "demo", "target": "example", "text": "test"})
         entry.launch(self.root, workflow=entry.EXAMPLES / "publish/wechat-send.yaml", permit=grant)
