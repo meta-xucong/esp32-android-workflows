@@ -81,6 +81,10 @@ class Xiaohongshu(SearchList):
             before = len(records)
             for row in ui.comments(tree, post["ref"]):
                 records.setdefault(row["id"], row)
+            # An image-only first screen can precede readable comments. Spend at
+            # most one more of the requested screens without tapping the panel again.
+            if page == 0 and not records and total:
+                continue
             if len(records) == before or (total and len(records) >= total):
                 break
         if video:

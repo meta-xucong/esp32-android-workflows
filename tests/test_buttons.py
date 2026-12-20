@@ -167,6 +167,15 @@ class ButtonTests(unittest.TestCase):
         with self.assertRaises(buttons.TriggerDisabled):
             buttons.listen(self.root, entry.EXAMPLES.parent / "config/local.example.toml", None, 1)
 
+    def test_quiet_bounded_check_never_claims_requested_starts_succeeded(self):
+        config = self.root / "listener.toml"
+        config.write_text('[trigger]\nenabled=true\nport="test"\nworkflow="douyin_feed"\n',
+                          encoding="utf-8")
+        with patch("phoneflow.buttons.monitor", return_value="elapsed"):
+            result = buttons.listen(self.root, config, None, 10, jobs=2)
+        self.assertEqual((result["status"], result["missing_starts"]), ("partial", 2))
+        self.assertIsNone(result["last"])
+
     def test_optional_board_diagnostic_ignores_start_noise_and_private_fields(self):
         config = self.root / "board.toml"
         config.write_text('[trigger]\nenabled=true\nport="test"\nworkflow="douyin_feed"\n',

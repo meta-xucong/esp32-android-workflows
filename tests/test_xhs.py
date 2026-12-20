@@ -78,6 +78,17 @@ def panel(*comments):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_empty_first_screen_uses_at_most_one_extra_screen_inside_budget(self):
+        for total, limit, expected, calls in [(0, 2, 0, 0), (10, 1, 0, 2),
+                                              (10, 2, 1, 4), (10, 5, 0, 4)]:
+            with self.subTest(total=total, limit=limit):
+                second = panel(thread("reader", "text")) if expected else panel()
+                app, commands = session(b"", panel(), b"", second)
+                app.width, app.height = 1000, 2000
+                rows = app.read_comments({"ref": "note"}, (800, 1900), total, False, limit)
+                self.assertEqual(len(rows), expected)
+                self.assertEqual(len(commands.calls), calls)
+
     def test_report_cannot_run_code_from_a_comment_or_title(self):
         note = {"title": "<b>text</b>", "comments": [{"text": "<script>unsafe()</script>"}]}
         page = render([note])

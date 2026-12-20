@@ -225,7 +225,13 @@ def listen(work_dir, config, device, seconds, replay=None, jobs=0):
                 reason = "replayed"
             else:
                 reason = monitor(buttons, trigger["port"], seconds, jobs=jobs)
-            return buttons.finish(reason, timeout)
+            result = buttons.finish(reason, timeout)
+            missing = jobs - buttons.counts["started"]
+            if missing > 0:
+                result["missing_starts"] = missing
+                if result["status"] == "completed":
+                    result["status"] = "partial"
+            return result
         except KeyboardInterrupt:
             if buttons.cancel:
                 buttons.cancel.set()
