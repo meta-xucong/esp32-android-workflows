@@ -13,7 +13,7 @@ python -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.j
 python -m phoneflow run examples/joint-review.yaml --param posts=5
 ```
 
-第三条命令故意触发部分完成，预期退出码为 2。[离线回归](../tests/test_offline.py) 和 [运行器测试](../tests/test_runtime.py) 覆盖 T1 至 T5。[设备命令](../tests/test_device.py)、[跨进程调度](../tests/test_queue.py) 和 [ADB 装配](../tests/test_android.py) 覆盖 T6、T7。[微信](../tests/test_wechat.py) 和 [小红书](../tests/test_xhs.py) 使用合成响应。T8 至 T10 是后续计划。不要将设备实验脚本作为单元测试运行。
+第三条命令故意触发部分完成，预期退出码为 2。[离线回归](../tests/test_offline.py) 和 [运行器测试](../tests/test_runtime.py) 覆盖 T1 至 T5。[设备命令](../tests/test_device.py)、[跨进程调度](../tests/test_queue.py) 和 [ADB 装配](../tests/test_android.py) 覆盖 T6、T7。[微信](../tests/test_wechat.py) 和 [小红书](../tests/test_xhs.py) 使用合成响应。T8 至 T10 的已有用例见下方 M5 至 M7 回归。拟新增的 T11 至 T15 见 [M8 离线开发计划](m8-offline-plan.md)，尚未计入现有测试。不要将设备实验脚本作为单元测试运行。
 
 | 用例 | 操作与干扰 | 预期结果 | 首次覆盖 |
 | --- | --- | --- | --- |
