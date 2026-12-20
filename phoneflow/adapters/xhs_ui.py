@@ -64,3 +64,54 @@ def cards(root):
         ref = reference(author, re.sub(r"\s+", "", title)[:24])
         yield ({"platform": "xhs", "ref": ref, "title": title, "author_name": author,
                 "likes": likes}, point)
+
+
+def detail(root, author_name):
+    """Extract both destinations from one detail view. Never tap a social counter by index."""
+    _, height = size(root)
+    profile = panel = total = None
+    video = False
+    for node in root.iter("node"):
+        description = node.get("content-desc", "")
+        if description.startswith("作者") and node.get("clickable") == "true":
+            profile, video = centre(node), True
+        elif node.get("text") == author_name and centre(node)[1] < height * 0.17:
+            profile = centre(node)
+        match = re.fullmatch(r"评论\s*([\d.,万千wWkK+]+)?", description)
+        if match and node.get("clickable") == "true" and centre(node)[1] > height * 0.8:
+            panel = centre(node)
+            total = number(match[1] or "")
+    return profile, panel, total, video
+
+
+def public_id(root):
+    for node in root.iter("node"):
+        match = re.search(r"小红书号\s*[:：]\s*([A-Za-z0-9_.-]+)", label(node))
+        if match:
+            return match[1]
+    return None
+
+
+def comments(root, ref):
+    """Use complete visible comment rows, excluding prompts and folded replies."""
+    for group in root.iter("node"):
+        if not group.get("class", "").endswith("RecyclerView"):
+            continue
+        for row in group.findall("node"):
+            texts = [n for n in row.iter("node") if n.get("text", "").strip()]
+            end = next((i for i, n in enumerate(texts)
+                        if re.search(r"\s回复$", label(n))), None)
+            if end is None:
+                continue
+            name = next((i for i, n in enumerate(texts[:end])
+                         if n.get("clickable") == "true"), None)
+            if name is None:
+                continue
+            bodies = [label(n) for n in texts[name+1:end]
+                      if label(n) not in {"作者", "置顶", "笔记作者", "作者赞过"}]
+            if not bodies:
+                continue
+            text = "\n".join(bodies)
+            likes = next((number(label(n)) for n in texts[end+1:] if number(label(n)) is not None), None)
+            yield {"platform": "xhs", "post_ref": ref, "text": text, "likes": likes,
+                   "id": reference(ref, label(texts[name]), text)}

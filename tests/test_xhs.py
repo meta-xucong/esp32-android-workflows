@@ -1,8 +1,15 @@
 """Synthetic XML for list, detail and public profile extraction."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
+from xml.etree import ElementTree
 
+import yaml
+
+from phoneflow import local, runtime
 from phoneflow.adapters import xhs_ui as ui
 from phoneflow.adapters.xhs_live import Xiaohongshu
 from phoneflow.device.android import Android
@@ -52,3 +59,67 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(ui.number("1,234"), 1234)
         self.assertEqual(ui.number("3千+"), 3000)
         self.assertIsNone(ui.number("..."))
+
+
+def thread(name, body):
+    return f"""<node>
+      <node text="{name}" clickable="true"/>
+      <node text="作者"/>
+      <node text="{body}"/>
+      <node text="今天 北京 回复"/>
+      <node text="5"/>
+    </node>"""
+
+
+def panel(*comments):
+    return screen('<node class="androidx.recyclerview.widget.RecyclerView">'
+                  + "".join(comments) + '</node>')
+
+
+class ReviewTests(unittest.TestCase):
+    def test_reply_prompts_are_not_comments(self):
+        tree = ElementTree.fromstring(panel(thread("reader", "a visible comment"),
+                                             '<node><node text="展开 2 条回复"/></node>'))
+        rows = list(ui.comments(tree, "sample"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["text"], rows[0]["likes"]), ("a visible comment", 5))
+        self.assertNotIn("reader", json.dumps(rows))
+
+    def test_note_and_video_preserve_ids_and_remove_screen_overlap(self):
+        for video in (True, False):
+            with self.subTest(video=video), tempfile.TemporaryDirectory() as temp:
+                profile = ('<node clickable="true" content-desc="作者demo" bounds="[20,1500][260,1600]"/>'
+                           if video else '<node text="demo" bounds="[200,50][380,150]"/>')
+                detail = screen(profile,
+                                '<node clickable="true" content-desc="评论 8" bounds="[880,1800][990,2000]"/>',
+                                '<node clickable="true" content-desc="点赞 7" bounds="[500,1800][600,2000]"/>')
+                app, commands = session(
+                    b"", screen(card("route", "100")), b"", detail,
+                    b"", screen('<node text="小红书号：001demo"/>'), b"",
+                    b"", panel(thread("one", "bridge")),
+                    b"", panel(thread("one", "bridge"), thread("two", "route")),
+                )
+                example = Path(__file__).resolve().parents[1] / "examples" / "xhs-review.yaml"
+                flow = yaml.safe_load(example.read_text(encoding="utf-8"))
+                flow["params"]["screens"] = 1
+                result = runtime.execute(
+                    Path(temp), snapshot={"flow": flow}, control=app.phone.control,
+                    build_actions=lambda _: {**app.registry(), **local.registry()})
+                self.assertEqual(result["status"], "completed", result)
+                self.assertEqual((result["rows"], result["comments"], result["gaps"]), (1, 2, 0))
+                note = json.loads(Path(result["path"]).read_text(encoding="utf-8"))[0]
+                self.assertEqual(note["author_ref"], "001demo")
+                self.assertEqual(note["kind"], "video" if video else "note")
+                self.assertIn(("shell", "input tap 935 1900"), commands.calls)
+                self.assertNotIn(("shell", "input tap 550 1900"), commands.calls)
+                self.assertEqual(commands.calls.count(("shell", "input keyevent KEYCODE_BACK")),
+                                 3 if video else 2)
+
+    def test_report_explains_empty_and_unavailable_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            ctx = Mock(output_dir=Path(temp))
+            result = local.report_notes(ctx, items=[{"ref": "a"}, {"ref": "b"}],
+                                        notes=[{"ref": "a", "comments": [], "comments_total": 0}])
+            notes = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(notes[0]["gaps"], ["author_id_unavailable"])
+            self.assertEqual(notes[1]["gaps"], ["not_read"])

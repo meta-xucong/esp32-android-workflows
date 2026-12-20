@@ -16,6 +16,7 @@ class Context:
     item_key: str
     attempt: int
     control: Control
+    item: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class Runner:
         consumed = previous.attempts if previous and previous.status == "running" else 0
         limit = 2 if action.retry_safe else 1
         for attempt in range(consumed + 1, limit + 1):
-            ctx = Context(self.output_dir, key, attempt, self.control)
+            ctx = Context(self.output_dir, key, attempt, self.control, scope.get("item"))
             if self.control.stop.is_set():
                 raise StopRequested
             if not action.finalize:
@@ -167,6 +168,7 @@ class Runner:
             "run_id": self.run_id,
             "status": status or ("partial" if errors else "completed"),
             "rows": report.get("count", 0),
+            **{key: report[key] for key in ("comments", "gaps") if key in report},
             "skipped": sum(r.status == "skipped" for r in outcomes),
             **({"reason": self.paused} if self.paused else {}),
             **({"unknown": sum(r.status == "unknown" for r in outcomes)}

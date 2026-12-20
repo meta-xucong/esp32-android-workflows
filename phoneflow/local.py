@@ -9,6 +9,7 @@ def registry():
     return {
         "data.merge": Action(merge, allow_missing=True, finalize=True),
         "report.json": Action(report_json, finalize=True),
+        "report.notes": Action(report_notes, allow_missing=True, finalize=True),
     }
 
 
@@ -32,3 +33,23 @@ def report_json(ctx, *, rows):
     temp.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temp.replace(path)
     return {"path": str(path), "count": len(rows)}
+
+
+def report_notes(ctx, *, items, notes):
+    by_ref = {n["ref"]: n for n in notes or []}
+    results = []
+    for item in items or []:
+        note = by_ref.get(item["ref"])
+        if note is None:
+            results.append({**item, "comments": [], "gaps": ["not_read"]})
+            continue
+        gaps = []
+        if not note.get("author_ref"):
+            gaps.append("author_id_unavailable")
+        if not note["comments"] and note["comments_total"] != 0:
+            gaps.append("no_visible_text")
+        results.append({**note, "gaps": gaps})
+    result = report_json(ctx, rows=results)
+    result["comments"] = sum(len(n["comments"]) for n in results)
+    result["gaps"] = sum(bool(n["gaps"]) for n in results)
+    return result

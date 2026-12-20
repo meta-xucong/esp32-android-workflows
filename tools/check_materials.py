@@ -48,32 +48,40 @@ def refs(value):
         yield value[1:].split(".", 1)
 
 
-def check_workflow():
-    catalog = load("contracts/actions.json")
-    flow = yaml.safe_load(read("examples/review.yaml"))
+def check_workflow(catalog, path):
+    flow = yaml.safe_load(read(path))
     assert catalog["version"] == flow["version"] == 1
     actions = catalog["actions"]
-    fields = {"params": set(flow["params"])}
+    fields = {"params": set(flow.get("params", {}))}
     for step in flow["steps"]:
         name = step["id"]
         action = actions[step["action"]]
         assert name not in fields and name != "item", name
-        assert action["kind"] in {"local", "read"}, name
-        assert set(action["args"]) <= step["args"].keys(), name
-        assert step["args"].keys() <= set(action["args"] + action.get("optional", [])), name
+        assert action["kind"] in {"local", "read", "navigation"}, name
+        args = step.get("args", {})
+        assert set(action["args"]) <= args.keys(), name
+        assert args.keys() <= set(action["args"] + action.get("optional", [])), name
         for src, key in refs(step.get("foreach")):
             assert key in fields[src], name
         scope = fields | ({"item": {"ref"}} if "foreach" in step else {})
-        for src, key in refs(step["args"]):
+        for src, key in refs(args):
             assert key in scope[src], name
         fields[name] = set(action["outputs"])
 
+    return len(flow["steps"])
+
+
+def check_examples():
+    catalog = load("contracts/actions.json")
+    actions = catalog["actions"]
+    examples = list((ROOT / "examples").glob("*.yaml"))
+    steps = sum(check_workflow(catalog, path) for path in examples)
     data = load("examples/fixtures/review.json")
     for entry, attempts in load("examples/fixtures/faults.json")["failures"].items():
         action, target = entry.split("/")
         assert actions[action]["kind"] == "read" and attempts > 0
         assert target in {item["ref"] for item in data[action.split(".")[0]]}
-    return len(actions), len(flow["steps"])
+    return len(actions), len(examples), steps
 
 
 def check_interfaces():
@@ -95,6 +103,7 @@ def check_interfaces():
 
 if __name__ == "__main__":
     documents = check_links()
-    actions, steps = check_workflow()
+    actions, examples, steps = check_examples()
     check_interfaces()
-    print(f"OK: {documents} documents, {actions} actions, {steps} steps, fixtures, events, TOML and SQL")
+    print(f"OK: {documents} documents, {actions} actions, {examples} workflows, {steps} steps, "
+          "fixtures, events, TOML and SQL")
