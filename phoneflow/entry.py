@@ -18,6 +18,48 @@ PRESETS = {
 }
 
 
+def recollect(work_dir, run_id, platform, ref, *, screens=2, config=Path("config/local.toml"), device=None):
+    """A separate read-only run. Bind one saved reference, never a rank or screen coordinate."""
+    from . import archive
+    from .batch import SOURCES
+    from .runtime import DeviceMismatch
+    from .storage import open_store
+
+    if platform not in SOURCES or screens < 1:
+        raise ValueError("Expected a research platform and a positive screen budget")
+    with open_store(work_dir) as store:
+        row = store.db.execute("SELECT snapshot FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if not row:
+            raise LookupError
+        source = json.loads(row[0])
+    binding = ("adb", device) if device else ("mock", "mock")
+    if (source.get("mode", "mock"), source.get("device", "mock")) != binding:
+        raise DeviceMismatch
+    saved = archive.snapshot(work_dir, run_id)
+    post = next((item for item in saved["data"]["items"]
+                 if item["platform"] == platform and str(item["ref"]) == ref), None)
+    if post is None:
+        raise LookupError("Source reference not found")
+    # Avoid carrying text from old comment panels into the next observation.
+    target = {k: post[k] for k in ("platform", "ref", "title", "author_name", "keyword",
+                                    "screen", "search_screens", "likes", "rank") if k in post}
+    if device and not all(target.get(k) for k in ("keyword", "screen", "search_screens")):
+        raise LookupError("A feed position cannot be relocated as a search result")
+    snapshot = {"source_run_id": run_id, "flow": {
+        "name": "recollect_post", "version": 1, "params": {
+            "targets": [target], "keyword": target.get("keyword", ""), "posts": 1, "screens": screens},
+        "steps": [
+            {"id": "observed", "action": platform + ".review", "foreach": "$params.targets",
+             "args": {"target": "$item.ref", "screens": "$params.screens"}},
+            {"id": "delta", "action": "report.notes",
+             "args": {"items": "$observed.notes", "notes": "$observed.notes", "limit": 1}},
+        ]}}
+    if device:
+        return live.execute(work_dir, snapshot=snapshot, alias=device, config=config)
+    snapshot["fixture"] = source["fixture"]
+    return offline.execute(work_dir, snapshot=snapshot)
+
+
 def launch(work_dir, *, preset=None, workflow=None, run_id=None, params=None, fixture=None, batch_plan=None, part=None,
            faults=None, config=Path("config/local.toml"), device=None, permit=None, stop=None):
     if sum(v is not None for v in (preset, workflow, run_id, batch_plan)) != 1:

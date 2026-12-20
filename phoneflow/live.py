@@ -7,7 +7,7 @@ from . import local, runtime
 from .adapters import wechat
 from .adapters.douyin_live import Douyin
 from .adapters.xhs_live import Xiaohongshu
-from .device.android import Android
+from .device.android import Android, bound_service
 from .device.commands import Control
 from .device.queue import Foreground
 from .runner import Action
@@ -52,7 +52,7 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
     serial = device["serial"]
-    service = device.get("wireless_service")
+    service = device.get("wireless_service") or bound_service(serial)
     phone = Android.adb(device.get("adb_path", "adb"), serial, control, wireless_service=service)
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, mode="adb", alias=alias,

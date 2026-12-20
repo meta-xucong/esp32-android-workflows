@@ -25,6 +25,8 @@ python -m phoneflow export $sample.run_id --format html --work-dir $work
 
 ## 缺口清单与离线增量
 
+如果需要回到已有搜索结果中补读某篇作品，可用 [M9 定向补采](m9-device-validation.md)。下面的 `gaps` 和 `export` 仅操作本地文件。
+
 ```powershell
 python -m phoneflow gaps $sample.run_id --work-dir $work
 python -m phoneflow export $sample.run_id --supplement examples/fixtures/supplement.json --work-dir $work

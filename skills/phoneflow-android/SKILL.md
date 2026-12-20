@@ -17,6 +17,7 @@ description: 用 PhoneFlow 操作已配置的 Android 手机，打开主微信�
 | 多关键词只读调研 | `PHONE batch --configured --keyword 城市 --keyword 骑行 --posts 3`，单平台加 `--platform xhs` 或 `--platform douyin` |
 | 历史、统计、缺口 | `PHONE history --limit 5`，按需加 `--gaps` 或 `--status interrupted`。`PHONE stats RUN_ID` 和 `PHONE gaps RUN_ID` 均只读本地数据 |
 | 重建报告、合并已有增量 | `PHONE export RUN_ID --format xlsx`，可选 `--supplement 文件绝对路径`。用户明确要最近一次调研时用 `--latest` 替代编号 |
+| 定向补采一篇已选作品 | `PHONE recollect RUN_ID --platform xhs --ref REF --comment-screens 2 --configured`，抖音用 `douyin`。只用原任务保存的引用，离线任务省略设备开关。按需用 `PHONE export RUN_ID --supplement 补采返回的JSON路径` 生成合并副本 |
 | 活动任务、按编号查看 | `PHONE status --active` 或 `PHONE status RUN_ID` |
 | 停止指定任务 | `PHONE stop RUN_ID`。仅当用户要求停止当前唯一任务时可用 `PHONE stop --only-active` |
 | 恢复被中断的手机任务 | `PHONE resume RUN_ID --configured`。离线任务省略设备开关 |

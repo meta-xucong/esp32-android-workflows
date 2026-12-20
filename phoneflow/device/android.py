@@ -12,6 +12,12 @@ class LayoutUnavailable(CommandError):
     """A requested business screen did not return readable content."""
 
 
+def bound_service(serial):
+    """Infer only the exact TLS connection instance stored in a wireless serial."""
+    match = re.fullmatch(r"(\S+)\._adb-tls-connect\._tcp\.?", serial)
+    return match[1] if match else None
+
+
 def authorized_endpoint(service, services, devices):
     """Use one exact configured wireless instance already online in the local ADB server."""
     endpoints = set()
@@ -116,14 +122,17 @@ class Android:
         except ElementTree.ParseError as exc:
             raise LayoutUnavailable from exc
 
-    def capture(self, package, *, activity=None):
-        """Capture only the requested foreground UI, without writing any file."""
+    def require_focus(self, package, *, activity=None):
         windows = self.shell("dumpsys", "window")
         focus = next((line for line in windows.splitlines() if b"mCurrentFocus=" in line), b"")
         if package.encode() + b"/" not in focus:
             raise LayoutUnavailable
         if activity and activity.encode() not in focus:
             raise LayoutUnavailable
+
+    def capture(self, package, *, activity=None):
+        """Capture only the requested foreground UI, without writing any file."""
+        self.require_focus(package, activity=activity)
         self.control.metrics["screenshots"] += 1
         return self._send(("exec-out", "screencap", "-p"))
 

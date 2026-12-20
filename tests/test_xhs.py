@@ -14,7 +14,7 @@ from phoneflow.notes import render
 from phoneflow.adapters import xhs_ui as ui
 from phoneflow.adapters.xhs_live import Xiaohongshu
 from phoneflow.device.android import Android
-from phoneflow.device.commands import Control, Scripted
+from phoneflow.device.commands import CommandTimeout, Control, Scripted
 
 
 def screen(*children):
@@ -78,6 +78,27 @@ def panel(*comments):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_timeout_on_detail_pauses_only_once_and_never_taps_a_different_window(self):
+        detail = screen('<node clickable="true" content-desc="作者demo" bounds="[20,1500][260,1600]"/>',
+                        '<node clickable="true" content-desc="评论 0" bounds="[880,1800][990,2000]"/>')
+        right = b"mCurrentFocus=Window{window com.xingin.xhs/app.DetailFeedActivity}"
+        for focus, expected in ((right, True), (right.replace(b"DetailFeed", b"Search"), False),
+                                (right.replace(b"com.xingin.xhs/", b"other/"), False)):
+            with self.subTest(focus=focus), tempfile.TemporaryDirectory() as temp:
+                app, commands = session(b"", screen(card("route", "120")), b"", CommandTimeout(),
+                                        focus, b"", detail, b"", screen('<node text="小红书号：demo"/>'), b"", b"")
+                example = Path(__file__).resolve().parents[1] / "examples" / "xhs-review.yaml"
+                flow = yaml.safe_load(example.read_text(encoding="utf-8"))
+                flow["params"]["screens"] = 1
+                result = runtime.execute(Path(temp), snapshot={"flow": flow}, control=app.phone.control,
+                                         build_actions=lambda _: {**app.registry(), **local.registry()})
+                self.assertEqual(result["recovered"], int(expected))
+                self.assertEqual(result["gaps"], int(not expected))
+                self.assertEqual(commands.calls.count(("shell", "input tap 420 800")), int(expected))
+                self.assertEqual(sum("am start" in c[-1] for c in commands.calls), 1)
+                self.assertEqual(app.phone.control.metrics["retries"], 1)
+                self.assertEqual(app.phone.control.metrics["screenshots"], 0)
+
     def test_empty_first_screen_uses_at_most_one_extra_screen_inside_budget(self):
         for total, limit, expected, calls in [(0, 2, 0, 0), (10, 1, 0, 2),
                                               (10, 2, 1, 4), (10, 5, 0, 4)]:

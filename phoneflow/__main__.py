@@ -21,6 +21,11 @@ def parse_args(argv):
     run.add_argument("--faults", type=Path, help="Optional simulated failures JSON")
     quick = commands.add_parser("quick", help="Start a built-in preset")
     quick.add_argument("preset", choices=entry.PRESETS)
+    collect = commands.add_parser("recollect", help="Revisit one saved search result, read only")
+    collect.add_argument("run_id")
+    collect.add_argument("--platform", required=True, choices=("xhs", "douyin"))
+    collect.add_argument("--ref", required=True)
+    collect.add_argument("--comment-screens", type=int, default=2)
     batch = commands.add_parser("batch", help="Read-only keyword and platform matrix")
     batch.add_argument("--plan", type=Path, help="Local JSON batch parameters")
     batch.add_argument("--keyword", action="append", dest="keywords")
@@ -82,13 +87,13 @@ def parse_args(argv):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-    for command in (run, resume, quick, listen, batch):
+    for command in (run, resume, quick, listen, batch, collect):
         binding = command.add_mutually_exclusive_group()
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
     for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel,
-                    history, export, gaps, batch, stats):
+                    history, export, gaps, batch, stats, collect):
         command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
 
@@ -136,6 +141,9 @@ def dispatch(args):
         args.device = local["device"]["alias"]
         if not args.device:
             raise ValueError("Missing device alias")
+    if args.command == "recollect":
+        return entry.recollect(args.work_dir, args.run_id, args.platform, args.ref,
+                               screens=args.comment_screens, config=args.config, device=args.device)
     if args.command == "batch":
         plan = json.loads(args.plan.read_text(encoding="utf-8-sig")) if args.plan else {}
         for field in ("keywords", "platforms", "posts", "screens", "comment_screens", "seconds"):

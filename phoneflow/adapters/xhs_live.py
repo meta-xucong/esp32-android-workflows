@@ -3,6 +3,7 @@
 from urllib.parse import quote
 
 from ..device.android import LayoutUnavailable
+from ..device.commands import CommandTimeout
 from ..runner import Action
 from ..device.views import centre, label
 from ..publishing import TargetUnavailable, unique
@@ -16,6 +17,7 @@ HINTS = {"说点什么...", "说点什么…", "留下你的想法吧", "友善�
 
 class Xiaohongshu(SearchList):
     cards = staticmethod(ui.cards)
+    blocked_detail = None
 
     def registry(self):
         return {
@@ -92,8 +94,22 @@ class Xiaohongshu(SearchList):
         return list(records.values())
 
     def collect(self, ctx, target, screens, include_author):
-        self.select(ctx, target)
-        profile, panel, total, video = ui.detail(self.phone.layout(), ctx.item["author_name"])
+        # A playing video can block the idle wait. Use only the runner's one
+        # recovery attempt and only while still on that same detail view.
+        blocked, self.blocked_detail = self.blocked_detail, None
+        if ctx.attempt == 2 and blocked is ctx.item and blocked is not None:
+            self.phone.require_focus(PACKAGE, activity="DetailFeedActivity")
+            self.phone.tap(self.width * .42, self.height * .40)
+            self.phone.pause(.55)
+        else:
+            self.select(ctx, target)
+        try:
+            tree = self.phone.layout(timeout=6)
+        except (CommandTimeout, LayoutUnavailable):
+            if ctx.attempt == 1:
+                self.blocked_detail = ctx.item
+            raise
+        profile, panel, total, video = ui.detail(tree, ctx.item["author_name"])
         if not profile and not panel:
             raise LayoutUnavailable
         account = self.read_profile(profile) if include_author else None

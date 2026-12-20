@@ -112,7 +112,7 @@ def supplement(data, files):
                                   "post_title": post.get("title"), "author_name": post.get("author_name"),
                                   "author_ref": post.get("author_ref"), "sample_origin": "supplement"})
                     post["read"] = True
-            if post.get("comments_total") == 0:
+            if post.get("comments_total") == 0 or change.get("read") is True:
                 post["read"] = True
             if post.get("read"):
                 post.pop("sample_requested", None)

@@ -2,6 +2,8 @@
 
 把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。
 
+**M9 第一轮只读真机联调已完成。** 新增 `recollect`，可以按原任务中保存的作品引用补采。已实测 ESP32 长按停止、断线恢复、批次按项续跑和双平台合并。详见 [M9 操作与实测](docs/m9-device-validation.md)。
+
 **M8 支持多关键词调研、中断接续和重新导表。** 安装依赖后，双击 [12 离线多关键词调研](shortcuts/12-离线多关键词调研.cmd) 或运行 `python -m phoneflow batch --plan examples/batch.json`。合成数据演示覆盖三个关键词和两个平台，Excel 中保留每个关键词与作品的关联。详见 [M8 使用指南](docs/offline-operations.md) 和 [候选版说明](docs/release-m8.md)。
 
 **AI 自动回复暂缓。** M7 的[本地事件接口](docs/replies.md)保留兼容性测试。程序未接入模型，真机回复默认关闭。

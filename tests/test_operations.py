@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from phoneflow import archive, live, runtime, tasks
 from phoneflow.__main__ import dispatch, parse_args
-from phoneflow.device.android import Android
+from phoneflow.device.android import Android, bound_service
 from phoneflow.device.commands import Control, DeviceOffline, Scripted, StopRequested
 from phoneflow.storage import open_store
 from tools.install_skill import install
@@ -39,6 +39,23 @@ class OperationsTests(unittest.TestCase):
             phone = Android.adb("synthetic", "old", control, wireless_service="fixture")
             return runtime.execute(self.root, snapshot=snapshot, control=control,
                                    build_actions=lambda _: live.registry(phone, {}))
+
+    def test_saved_tls_name_can_recover_to_its_online_endpoint_without_config_change(self):
+        name = "fixture._adb-tls-connect._tcp"
+        self.assertEqual(bound_service(name + "."), "fixture")
+        for raw in ("usb", "new:port", "fixture._adb-tls-pairing._tcp", name + ".other"):
+            self.assertIsNone(bound_service(raw))
+        config = self.root / "demo.toml"
+        config.write_text('[device]\ndriver="adb"\nalias="lab"\nserial="' + name + '"\n', encoding="utf-8")
+        host, stale, new = Scripted(SERVICE, ONLINE), Scripted(DeviceOffline()), Scripted()
+        transports = {(): host, ("-s", name): stale, ("-s", "target:second"): new}
+        with patch("phoneflow.device.android.Process", side_effect=lambda _, *args: transports[args]), \
+                patch("phoneflow.live.Foreground") as lock:
+            result = live.execute(self.root, alias="lab", config=config, snapshot=HOME)
+        self.assertEqual((result["status"], result["recovered"]), ("completed", 1))
+        self.assertEqual(host.calls, [("mdns", "services"), ("devices",)])
+        self.assertEqual(stale.calls, new.calls)
+        lock.assert_called_once_with("fixture")
 
     def test_port_change_only_on_failure_and_counters_accumulate_on_resume(self):
         result = self.simulate(services=SERVICE + b"other _adb-tls-connect._tcp. other:port\n",
