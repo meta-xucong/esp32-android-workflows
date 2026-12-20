@@ -28,7 +28,7 @@ class Xiaohongshu(SearchList):
             "xhs.review": Action(self.review, "notes", device=True),
         }
 
-    def comment_entry(self, target, reply):
+    def comment_detail(self, target):
         tree = self.phone.layout()
         profile, panel, _, video = ui.detail(tree, target["author_name"])
         nodes = [n for n in tree.iter("node") if n.get("package") == PACKAGE and label(n)]
@@ -38,11 +38,18 @@ class Xiaohongshu(SearchList):
                    if (not video and centre(n)[1] < self.height * .85)
                    or n.get("resource-id", "").endswith("/noteContentText")):
             raise TargetUnavailable
+        return nodes, panel
+
+    def reply_rows(self, target):
+        _, panel = self.comment_detail(target)
+        self.phone.tap(*panel)
+        self.phone.pause(.8)
+        return ui.comment_targets(self.phone.layout(), target["ref"])
+
+    def comment_entry(self, target, reply):
         if reply is not None:
-            self.phone.tap(*panel)
-            self.phone.pause(.8)
-            rows = ui.comment_targets(self.phone.layout(), target["ref"])
-            return reply_target(rows, reply)
+            return reply_target(self.reply_rows(target), reply)
+        nodes, _ = self.comment_detail(target)
         return unique(centre(n) for n in nodes if label(n) in HINTS
                       and centre(n)[1] > self.height * .85 and centre(n)[0] < self.width * .5), None
 

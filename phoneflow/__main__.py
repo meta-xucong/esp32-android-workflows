@@ -67,6 +67,12 @@ def parse_args(argv):
     keepalive.add_argument("--seconds", type=int, default=7200, help="Total duration, default two hours")
     keepalive.add_argument("--interval", type=int, default=60, help="Seconds between attempts, default 60")
     input_test = commands.add_parser("input-test", help="Write, read and clear fixed samples in Settings search")
+    draft = commands.add_parser("draft-test", help="Test and clear one app editor without publishing")
+    draft.add_argument("--platform", choices=("xhs", "douyin"), required=True)
+    draft.add_argument("--kind", choices=("comment", "reply"), required=True)
+    source = draft.add_mutually_exclusive_group(required=True)
+    source.add_argument("--keyword", help="Pick a visible public post and, for replies, one visible comment")
+    source.add_argument("--target-file", type=Path, help="Address an existing target and optional comment_ref")
     info.add_argument("--config", type=Path, default=Path("config/local.toml"))
     listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
     listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
@@ -91,8 +97,8 @@ def parse_args(argv):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-    for command in (run, resume, quick, listen, batch, collect, keepalive, input_test):
-        binding = command.add_mutually_exclusive_group(required=command in (keepalive, input_test))
+    for command in (run, resume, quick, listen, batch, collect, keepalive, input_test, draft):
+        binding = command.add_mutually_exclusive_group(required=command in (keepalive, input_test, draft))
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
@@ -151,6 +157,10 @@ def dispatch(args):
     if args.command == "input-test":
         from .input_test import run
         return run(args.config, args.device)
+    if args.command == "draft-test":
+        from .draft_test import run
+        return run(args.config, args.device, platform=args.platform, kind=args.kind,
+                   keyword=args.keyword, target_file=args.target_file)
     if args.command == "recollect":
         return entry.recollect(args.work_dir, args.run_id, args.platform, args.ref,
                                screens=args.comment_screens, config=args.config, device=args.device)

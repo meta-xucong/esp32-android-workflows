@@ -10,6 +10,7 @@ import com.android.uiautomator.testrunner.UiAutomatorTestCase;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.UUID;
 
 /** One invocation writes one focused editor. No IME, clipboard, or submit action. */
 @SuppressWarnings("deprecation")
@@ -42,6 +43,37 @@ public final class FocusedInput extends UiAutomatorTestCase {
         Bundle data = new Bundle();
         data.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
         assertTrue("set", field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, data));
+    }
+
+    /** No caller-supplied text. An old helper without this method cannot perform a plain write. */
+    public void testDraft() throws Exception {
+        String app = new BufferedReader(new InputStreamReader(System.in, "UTF-8")).readLine();
+        assertTrue("app", "com.xingin.xhs".equals(app) || "com.ss.android.ugc.aweme".equals(app));
+        AccessibilityNodeInfo field = new Editor(app, false).current();
+        assertNotNull("editor", field);
+        DraftProbe.exercise(new DraftProbe.Field() {
+            private boolean current() {
+                return field.refresh() && app.contentEquals(field.getPackageName())
+                        && field.isEditable() && field.isEnabled() && field.isFocused()
+                        && !field.isPassword() && field.isVisibleToUser();
+            }
+
+            public boolean empty() {
+                return current() && FocusedInput.empty(field);
+            }
+
+            public boolean holds(String sample) {
+                return current() && !field.isShowingHintText() && field.getText() != null
+                        && sample.contentEquals(field.getText());
+            }
+
+            public void replace(String value) {
+                Bundle data = new Bundle();
+                data.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+                field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, data);
+                SystemClock.sleep(240);
+            }
+        }, "青山微风，中文测试" + UUID.randomUUID().toString().substring(0, 6));
     }
 
     public void testWrite() throws Exception {

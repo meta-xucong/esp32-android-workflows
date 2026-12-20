@@ -1,0 +1,99 @@
+"""Standalone comment / reply editor exercise. No grant, publishing action or arbitrary text."""
+
+import json
+
+from .adapters import douyin_live, xhs_live
+from .adapters.composer import open_editor, reply_target
+from .device.android import Android
+from .device.commands import BudgetExpired, CommandError, Control, DeviceOffline, StopRequested
+from .device.queue import Foreground
+from .device.text_input import DraftInUse, helper_input
+from .live import binding
+from .publishing import TargetUnavailable
+
+APPS = {"xhs": (xhs_live.Xiaohongshu, xhs_live.PACKAGE, xhs_live.HINTS),
+        "douyin": (douyin_live.Douyin, douyin_live.PACKAGE, None)}
+
+
+def _selection(platform, kind, keyword, target_file):
+    if platform not in APPS or kind not in {"comment", "reply"} or bool(keyword) == bool(target_file):
+        raise ValueError("Select a platform, an editor and one source")
+    if keyword:
+        if not keyword.strip():
+            raise ValueError("Empty search")
+        return None, None
+    spec = json.loads(target_file.read_text(encoding="utf-8-sig"))
+    target, reply = spec["target"], spec.get("comment_ref")
+    if (target.get("platform") != platform or not all(target.get(k) for k in
+            ("ref", "author_name", "title", "keyword", "search_screens"))):
+        raise TargetUnavailable
+    if kind == "reply":
+        if (not reply or not reply.get("id") or not reply.get("text")
+                or reply.get("post_ref", target["ref"]) != target["ref"]):
+            raise TargetUnavailable
+    elif reply is not None:
+        raise TargetUnavailable
+    return target, reply
+
+
+def _select_visible(app, keyword):
+    app.open_search(keyword)
+    app.read_list()
+    candidates = [(post, point) for post, point in app.visible.values()
+                  if post.get("author_name") and post.get("title")]
+    if not candidates:
+        raise TargetUnavailable
+    post, point = max(candidates, key=lambda pair: pair[0]["likes"])
+    app.phone.tap(*point)
+    app.phone.pause(.85)
+    return post
+
+
+def _reply_entry(app, target, selected):
+    rows = list(app.reply_rows(target))
+    if selected is None:
+        selected = next((row for row, name, button in rows if name and button is not None), None)
+        if selected is None:
+            raise TargetUnavailable
+    return reply_target(rows, selected)
+
+
+def run(config, alias, *, platform, kind, keyword=None, target_file=None, stop=None):
+    target, selected = _selection(platform, kind, keyword, target_file)
+    settings, serial, service = binding(config, alias)
+    adapter, package, hints = APPS[platform]
+    control = Control(run_timeout=65, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
+                      stop=stop)
+    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
+    lock = Foreground(service or serial)
+    result = {"platform": platform, "kind": kind, "draft": "untouched"}
+    if not lock.try_acquire():
+        return {**result, "status": "failed", "error": "DeviceBusy"}
+    try:
+        result["stage"] = "helper"
+        payload = helper_input(package)
+        app = adapter(phone, settings.get("apps", {}).get(platform, {}))
+        result["stage"] = "post"
+        if target is None:
+            target = _select_visible(app, keyword)
+        else:
+            app.address_post(target)
+        result["stage"] = "entry"
+        if kind == "reply":
+            point, name = _reply_entry(app, target, selected)
+        else:
+            point, name = app.comment_entry(target, None)
+        result["stage"] = "editor"
+        open_editor(phone, package, hints, point, reply=kind == "reply", name=name)
+        result.update(stage="exercise", draft="unknown")
+        phone.exercise_draft(payload)
+        # No subsequent device call, even on success. A diagnostic never submits.
+        return {**result, "status": "completed", "draft": "cleared"}
+    except DraftInUse:
+        return {**result, "status": "failed", "draft": "untouched", "error": "DraftInUse"}
+    except (KeyboardInterrupt, StopRequested, BudgetExpired, DeviceOffline) as exc:
+        return {**result, "status": "interrupted", "error": type(exc).__name__}
+    except (CommandError, TargetUnavailable, OSError, ValueError) as exc:
+        return {**result, "status": "failed", "error": type(exc).__name__}
+    finally:
+        lock.release()

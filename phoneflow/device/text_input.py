@@ -15,7 +15,9 @@ trap 'rm -f "$jar"; rmdir "$work"' EXIT
 IFS= read -r code &&
 printf %s "$code" | base64 -d > "$jar" &&
 chmod 400 "$jar" &&
-timeout 7 uiautomator runtest "$jar" -c org.phoneflow.input.FocusedInput#testWrite -s"""
+timeout 7 uiautomator runtest "$jar" -c org.phoneflow.input.FocusedInput#"""
+WRITE_COMMAND = INPUT_COMMAND + "testWrite -s"
+DRAFT_COMMAND = INPUT_COMMAND + "testDraft -s"
 
 
 class InputHelperUnavailable(CommandError):
@@ -24,6 +26,24 @@ class InputHelperUnavailable(CommandError):
 
 class EditorUnavailable(CommandError):
     """UI Automator could not write the requested editor."""
+
+
+class DraftInUse(CommandError):
+    """No test write was allowed on this field."""
+
+
+class DraftUncertain(CommandError):
+    """Do not issue other gestures after an inconclusive edit."""
+
+
+def helper_input(package):
+    if not package or not package.isascii() or not package.isprintable():
+        raise ValueError("Invalid editor package")
+    try:
+        code = base64.b64encode(HELPER.read_bytes())
+    except OSError as exc:
+        raise InputHelperUnavailable from exc
+    return code + b"\n" + package.encode("ascii") + b"\n"
 
 
 def prepare_text(phone, package, value, *, local_test=False):
@@ -35,11 +55,5 @@ def prepare_text(phone, package, value, *, local_test=False):
         if "%s" in value:
             raise ValueError("Reserved Android space escape")
         return lambda: phone.text(value)
-    if not package or not package.isascii() or not package.isprintable():
-        raise ValueError("Invalid editor package")
-    try:
-        code = base64.b64encode(HELPER.read_bytes())
-    except OSError as exc:
-        raise InputHelperUnavailable from exc
-    payload = code + b"\n" + f"{package}\n{value}\n".encode("utf-8")
+    payload = helper_input(package) + value.encode("utf-8") + b"\n"
     return lambda: phone.write_editor(payload, local_test=local_test)

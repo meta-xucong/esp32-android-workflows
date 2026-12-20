@@ -108,12 +108,22 @@ class Android:
         self.shell("input", "text", value.replace(" ", "%s"))
 
     def write_editor(self, payload, *, local_test=False):
-        from .text_input import INPUT_COMMAND, EditorUnavailable
-        command = INPUT_COMMAND + (" -e local true" if local_test else "")
+        from .text_input import WRITE_COMMAND, EditorUnavailable
+        command = WRITE_COMMAND + (" -e local true" if local_test else "")
         response = self._send(("shell", "-T", command), stdin=payload)
         # UI Automator can exit with code 0 even when the JUnit action failed.
         if b"OK (1 test)" not in response.splitlines():
             raise EditorUnavailable
+
+    def exercise_draft(self, payload):
+        from .text_input import DRAFT_COMMAND, DraftInUse, DraftUncertain
+        response = self._send(("shell", "-T", DRAFT_COMMAND), stdin=payload)
+        if b"OK (1 test)" in response.splitlines():
+            return
+        if (b"IllegalStateException: draft-in-use" in response
+                or b"AssertionFailedError: editor" in response):
+            raise DraftInUse
+        raise DraftUncertain
 
     def pause(self, seconds):
         self.control.pause(seconds)

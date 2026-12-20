@@ -1,0 +1,211 @@
+"""M9.4. Run the real navigation and editor adapters with in-memory device responses."""
+
+import io
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from phoneflow import draft_test
+from phoneflow.__main__ import main, parse_args
+from phoneflow.device.commands import CommandTimeout, Control, DeviceOffline, Scripted, StopRequested
+from phoneflow.device.queue import Foreground
+from phoneflow.device.text_input import DRAFT_COMMAND
+from phoneflow.device.views import reference
+from phoneflow.publishing import TargetUnavailable
+
+ROOT = Path(__file__).resolve().parents[1]
+OK = b"Warning: deprecated\r\n.\r\nOK (1 test)\r\n"
+SAMPLE_AUTHOR = "示例作者"
+TITLE = "湖边的清晨"
+
+
+def page(xml):
+    return ('<hierarchy><node bounds="[0,0][1000,2000]">' + xml + '</node></hierarchy>').encode()
+
+
+def results(platform):
+    if platform == "xhs":
+        body = (f'<node text="{TITLE}" bounds="[50,800][350,900]"/>'
+                f'<node text="{SAMPLE_AUTHOR}" clickable="true" bounds="[50,950][180,980]"/>'
+                '<node text="123" bounds="[360,950][450,980]"/>')
+    else:
+        body = (f'<node text="{TITLE}" resource-id="id/desc" bounds="[50,800][350,900]"/>'
+                f'<node text="{SAMPLE_AUTHOR}" bounds="[50,950][180,980]"/>'
+                '<node content-desc="喜欢123" bounds="[360,950][450,980]"/>')
+    return page('<node clickable="true" bounds="[0,350][470,990]">' + body + '</node>')
+
+
+def detail(platform):
+    package = draft_test.APPS[platform][1]
+    if platform == "xhs":
+        body = (f'<node text="{SAMPLE_AUTHOR}" bounds="[10,120][500,210]"/>'
+                f'<node text="{TITLE}" bounds="[10,850][500,960]"/>'
+                '<node text="说点什么..." bounds="[10,1800][400,1900]"/>')
+    else:
+        body = (f'<node resource-id="id/title" text="@{SAMPLE_AUTHOR}" bounds="[10,1000][500,1090]"/>'
+                f'<node resource-id="id/desc" text="{TITLE}" bounds="[10,1200][500,1300]"/>')
+    return page(body.replace('<node ', f'<node package="{package}" ') +
+                '<node clickable="true" content-desc="评论 15" bounds="[850,1700][950,1800]"/>')
+
+
+def panel(platform):
+    package = draft_test.APPS[platform][1]
+    if platform == "xhs":
+        return page('<node class="RecyclerView"><node><node clickable="true" text="示例网友"/>'
+                    '<node text="好风景"/><node text="昨天 回复" bounds="[200,900][320,980]"/>'
+                    '</node></node>')
+    return page('<node class="FrameLayout" content-desc="comment"><node resource-id="id/avatar"/>'
+                '<node resource-id="id/title" text="示例网友"/><node resource-id="id/content" text="好风景"/>'
+                '<node text="回复" clickable="true" bounds="[200,900][320,980]"/></node>'
+                f'<node class="android.widget.EditText" package="{package}" text="留个言" '
+                'clickable="true" focused="false" bounds="[10,1800][400,1900]"/>')
+
+
+def form(platform, kind, hint=None):
+    package = draft_test.APPS[platform][1]
+    if hint is None:
+        hint = "说点什么..." if kind == "comment" else "回复 @示例网友："
+    return page(f'<node package="{package}" class="android.widget.EditText" focused="true" '
+                f'text="{hint}" bounds="[50,800][900,1000]"/>'
+                f'<node package="{package}" class="android.widget.TextView" text="发送" '
+                'enabled="false" bounds="[800,1050][900,1150]"/>')
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.root / "example.toml"
+        self.config.write_text('[device]\ndriver="adb"\nalias="test"\nserial="example"\n', encoding="utf-8")
+        self.jar = self.root / "helper.jar"
+        self.jar.write_bytes(b"fake")
+        self.enterContext(patch("phoneflow.device.text_input.HELPER", self.jar))
+        self.enterContext(patch.object(Control, "pause"))
+        self.lock = Foreground("example", self.root)
+        self.enterContext(patch("phoneflow.draft_test.Foreground", return_value=self.lock))
+        self.process = self.enterContext(patch("phoneflow.device.android.Process"))
+        # The publication route is never used, even when the exercise fails.
+        for name in ("Composer.prepare", "send_point"):
+            self.enterContext(patch("phoneflow.adapters.composer." + name, side_effect=AssertionError))
+
+    def scripted(self, platform, kind, *, hint=None, ack=OK):
+        responses = [b"", results(platform), b""]
+        if platform == "douyin":
+            responses.append(b"")
+        responses.append(detail(platform))
+        if platform == "douyin" or kind == "reply":
+            responses.extend((b"", panel(platform)))
+        fake = Scripted(*responses, b"", form(platform, kind, hint), ack)
+        self.process.return_value = fake
+        return fake
+
+    def run_case(self, platform="xhs", kind="comment", **kwargs):
+        if "target_file" not in kwargs:
+            kwargs["keyword"] = "湖景"
+        record = draft_test.run(self.config, "test", platform=platform, kind=kind, **kwargs)
+        self.assertIsNone(self.lock.owner)
+        return record
+
+    def test_all_four_live_adapter_paths_stop_at_one_atomic_exercise(self):
+        for platform in draft_test.APPS:
+            for kind in ("comment", "reply"):
+                with self.subTest(platform=platform, kind=kind):
+                    fake = self.scripted(platform, kind)
+                    result = self.run_case(platform, kind)
+                    self.assertEqual(result["status"], "completed", result)
+                    self.assertEqual(result["draft"], "cleared")
+                    self.assertEqual(fake.calls[-1], ("shell", "-T", DRAFT_COMMAND))
+                    self.assertEqual(sum(bool(p) for p in fake.inputs), 1)
+                    self.assertEqual(fake.inputs[-1].splitlines(), [b"ZmFrZQ==", draft_test.APPS[platform][1].encode()])
+                    self.assertNotIn(("shell", "input tap 850 1100"), fake.calls)
+                    self.assertFalse(any("input text" in c[-1] or "KEYCODE_ENTER" in c[-1]
+                                         or "#testWrite" in c[-1] for c in fake.calls))
+                    self.assertNotIn(SAMPLE_AUTHOR, str(result))
+
+    def test_unknown_clear_or_break_never_sends_a_followup_command(self):
+        for ack in (b"FAILURES!!!", b"", b"OK (0 tests)", b"java.lang.IllegalStateException: draft-clear",
+                    b"No such test method", DeviceOffline(), StopRequested(), CommandTimeout()):
+            with self.subTest(answer=type(ack).__name__):
+                fake = self.scripted("xhs", "reply", ack=ack)
+                result = self.run_case(kind="reply")
+                self.assertNotEqual(result["status"], "completed")
+                self.assertEqual(result["draft"], "unknown")
+                self.assertEqual(fake.calls[-1], ("shell", "-T", DRAFT_COMMAND))
+                self.assertEqual(sum(bool(p) for p in fake.inputs), 1)
+
+    def test_wrong_recipient_and_existing_drafts_are_untouched(self):
+        for kind, hint in (("reply", "回复 @示例网友2："), ("comment", "私人草稿")):
+            fake = self.scripted("xhs", kind, hint=hint)
+            result = self.run_case(kind=kind)
+            self.assertEqual(result["draft"], "untouched")
+            self.assertFalse(any(fake.inputs))
+        fake = self.scripted("douyin", "reply", ack=b"java.lang.IllegalStateException: draft-in-use")
+        result = self.run_case("douyin", "reply")
+        self.assertEqual((result["draft"], result["error"]), ("untouched", "DraftInUse"))
+        self.assertEqual(fake.calls[-1], ("shell", "-T", DRAFT_COMMAND))
+
+    def test_target_file_cannot_redirect_a_reply_to_another_post_or_comment(self):
+        path = self.root / "target.json"
+        ref = reference(SAMPLE_AUTHOR, TITLE)
+        args = dict(target=dict(platform="xhs", ref=ref, author_name=SAMPLE_AUTHOR, title=TITLE,
+                                keyword="湖景", search_screens=1),
+                    comment_ref=dict(id=reference(ref, "示例网友", "好风景"), text="好风景", post_ref=ref))
+        path.write_text(json.dumps(args), encoding="utf-8")
+        self.scripted("xhs", "reply")
+        self.assertEqual(self.run_case(kind="reply", target_file=path)["draft"], "cleared")
+        args["comment_ref"]["id"] = "changed"
+        path.write_text(json.dumps(args), encoding="utf-8")
+        fake = self.scripted("xhs", "reply")
+        self.assertEqual(self.run_case(kind="reply", target_file=path)["error"], "TargetUnavailable")
+        self.assertFalse(any(fake.inputs))
+        args["comment_ref"]["post_ref"] = "wrong"
+        path.write_text(json.dumps(args), encoding="utf-8")
+        with self.assertRaises(TargetUnavailable):
+            self.run_case(kind="reply", target_file=path)
+
+    def test_busy_cancelled_or_missing_jar_never_touches_device(self):
+        fake = self.scripted("xhs", "comment")
+        with patch.object(self.lock, "try_acquire", return_value=False):
+            self.assertEqual(self.run_case()["error"], "DeviceBusy")
+        stop = Event()
+        stop.set()
+        self.assertEqual(self.run_case(stop=stop)["status"], "interrupted")
+        self.jar.unlink()
+        self.assertEqual(self.run_case()["error"], "InputHelperUnavailable")
+        self.assertFalse(fake.calls)
+
+    def test_no_cli_send_or_custom_text_options_and_no_private_output(self):
+        argv = ["draft-test", "--platform", "xhs", "--kind", "reply", "--keyword", "湖景"]
+        with redirect_stderr(io.StringIO()):
+            for args in ([], ["--configured", "--send"], ["--device", "test", "--text", "abc"],
+                         ["--configured", "--permit", "permit.json"]):
+                with self.assertRaises(SystemExit):
+                    parse_args(argv + args)
+        self.scripted("xhs", "reply")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(argv + ["--configured", "--config", str(self.config)]), 0)
+        self.assertEqual(json.loads(out.getvalue())["draft"], "cleared")
+        for private in ("湖景", "好风景", "示例网友", "example"):
+            self.assertNotIn(private, out.getvalue())
+
+
+class JavaTests(unittest.TestCase):
+    def test_on_device_algorithm_with_simulated_field(self):
+        local = ROOT / ".local/input/jdk/bin"
+        javac = shutil.which("javac", path=str(local)) or shutil.which("javac")
+        java = shutil.which("java", path=str(local)) or shutil.which("java")
+        if not (javac and java):
+            self.skipTest("optional JDK 17 unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([javac, "--release", "8", "-encoding", "UTF-8", "-d", tmp,
+                            str(ROOT / "android/input/DraftProbe.java"), str(ROOT / "tests/android/DraftProbeTest.java")],
+                           check=True, timeout=30, capture_output=True)
+            result = subprocess.run([java, "-cp", tmp, "org.phoneflow.input.DraftProbeTest"], timeout=15,
+                                    check=True, capture_output=True)
+            self.assertIn(b"10 draft state transitions passed", result.stdout)

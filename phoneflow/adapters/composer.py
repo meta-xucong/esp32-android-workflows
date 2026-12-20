@@ -47,6 +47,24 @@ def send_point(tree, package, text):
     return centre(button)
 
 
+def open_editor(phone, package, hints, point, *, reply=False, name=None):
+    """Open one addressed editor. This function neither types nor returns a submit action."""
+    phone.tap(*point)
+    phone.pause(.8)
+    form = phone.layout()
+    editor = unique(editors(form, package))
+    hint = label(editor)
+    if reply:
+        if not name or re.fullmatch(r"回复\s*@?" + re.escape(name) + r"\s*[:：]?", hint) is None:
+            raise TargetUnavailable
+    elif hints is None:
+        # Some apps randomize the hint but disable Send until the editor has text.
+        if hint.startswith("回复") or send_button(form, package, editor).get("enabled") != "false":
+            raise TargetUnavailable
+    elif hint not in hints:
+        raise TargetUnavailable
+
+
 class Composer:
     def __init__(self, app, platform, package, hints):
         self.app, self.platform, self.package = app, platform, package
@@ -74,20 +92,7 @@ class Composer:
         write = prepare_text(self.phone, self.package, text)
         self.app.address_post(target)
         point, name = self.app.comment_entry(target, reply)
-        self.phone.tap(*point)
-        self.phone.pause(.8)
-        form = self.phone.layout()
-        editor = unique(editors(form, self.package))
-        hint = label(editor)
-        if reply is None:
-            if self.hints is None:
-                # Some apps randomize the hint but disable Send until the editor has text.
-                if hint.startswith("回复") or send_button(form, self.package, editor).get("enabled") != "false":
-                    raise TargetUnavailable
-            elif hint not in self.hints:
-                raise TargetUnavailable
-        elif not name or re.fullmatch(r"回复\s*@?" + re.escape(name) + r"\s*[:：]?", hint) is None:
-            raise TargetUnavailable
+        open_editor(self.phone, self.package, self.hints, point, reply=reply is not None, name=name)
         write()
         self.phone.pause(.42)
         send = send_point(self.phone.layout(), self.package, text)

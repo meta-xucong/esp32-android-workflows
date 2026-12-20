@@ -28,7 +28,7 @@ class Douyin(SearchList):
             "douyin.author": Action(self.author, "authors", device=True),
         }
 
-    def comment_entry(self, target, reply):
+    def comment_panel(self, target):
         self.pause_video()
         detail, panel = ui.feed(self.phone.layout())
         if (not panel or detail["author_name"] != target["author_name"]
@@ -36,9 +36,15 @@ class Douyin(SearchList):
             raise TargetUnavailable
         self.phone.tap(*panel)
         self.phone.pause(.8)
-        tree = self.phone.layout()
+        return self.phone.layout()
+
+    def reply_rows(self, target):
+        return ui.comment_targets(self.comment_panel(target), target["ref"])
+
+    def comment_entry(self, target, reply):
         if reply is not None:
-            return reply_target(ui.comment_targets(tree, target["ref"]), reply)
+            return reply_target(self.reply_rows(target), reply)
+        tree = self.comment_panel(target)
         point = unique(centre(n) for n in tree.iter("node") if n.get("package") == PACKAGE
                        and n.get("class", "").endswith("EditText") and not label(n).startswith("回复")
                        and n.get("clickable") == "true" and n.get("focused") == "false"

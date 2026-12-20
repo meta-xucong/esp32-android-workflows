@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "android/input/FocusedInput.java"
+SOURCES = [ROOT / "android/input" / name for name in ("FocusedInput.java", "DraftProbe.java")]
 OUTPUT = ROOT / ".local/input/phoneflow-input.jar"
 SDK = OUTPUT.parent / "sdk-35"
 PLATFORM = ("https://android.googlesource.com/platform/prebuilts/sdk/+/"
@@ -61,7 +61,7 @@ def build(platform, java_home, compiler):
         classes.mkdir()
         subprocess.run([java("javac"), "--release", "8", "-encoding", "UTF-8",
                         "-cp", os.pathsep.join(map(str, jars)), "-d", str(classes),
-                        str(SOURCE)], check=True, timeout=60)
+                        *map(str, SOURCES)], check=True, timeout=60)
         target = Path(temp) / OUTPUT.name
         libs = [arg for jar in jars for arg in ("--lib", str(jar))]
         subprocess.run([*d8, "--min-api", "26", *libs, "--output", str(target),
