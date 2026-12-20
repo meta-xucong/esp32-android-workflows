@@ -90,6 +90,12 @@ python -m phoneflow run examples/joint-review.yaml --param posts=5
 
 [压力测试用例](../tests/test_stress.py)覆盖正常与超时批次、补采幂等性、任务取消、预算耗尽、按原编号续跑、统计文件不可写，以及真机和模拟参数分离。另有[抖音](../tests/test_douyin.py)和[小红书](../tests/test_xhs.py)的合成页面用例，包含直播和广告标识、首屏无文字、折叠回复与评论跨屏重叠。完整负载与计数口径见 [M9.7 压测说明](m97-stress.md)。
 
+## M9.8 版本交付
+
+[交付测试](../tests/test_delivery.py)包含版本查询、Skill 和快捷方式、WAL 备份、重复打包和本地文件隔离。`python tools/check_release.py` 使用合成任务验收完整命令链。`python tools/build_release.py` 从当前提交打包，另在解压目录复测。具体安装、验收结果、数据兼容性和回退步骤见 [M9.8 交付指南](release-m98.md)。
+
+[Offline 工作流](../.github/workflows/offline.yml)在 Windows 和 Ubuntu 上运行测试。集成分支推送会生成各系统的打包产物。对比两个 ZIP 的 SHA-256 时使用包内附带的校验文件，外层工作流下载包的文件名和摘要各不相同。
+
 ## 真机与发布
 
 使用机主指定的测试设备，记录应用版本、设备别名、脚本版本、操作上限与实际汇总。先做仅导航、读取与中断场景。涉及他人的提交用模拟目标完成回归。需要真实发布时仅在单独授权的目标和内容范围内执行。测试资料对外只使用合成数据。

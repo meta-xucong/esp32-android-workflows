@@ -54,6 +54,8 @@ __pycache__/
 htmlcov/
 build/
 dist/
+wheelhouse/
+*.whl
 node_modules/
 .idea/
 .vscode/
