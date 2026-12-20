@@ -4,8 +4,14 @@ from urllib.parse import quote
 
 from ..device.android import LayoutUnavailable
 from ..runner import Action
+from ..device.views import centre, label
+from ..publishing import TargetUnavailable, unique
+from .composer import Composer, reply_target, title_matches
 from .cards import SearchList
 from . import xhs_ui as ui
+
+PACKAGE = "com.xingin.xhs"
+HINTS = {"说点什么...", "说点什么…", "留下你的想法吧", "友善的人总是带着善意"}
 
 
 class Xiaohongshu(SearchList):
@@ -13,11 +19,30 @@ class Xiaohongshu(SearchList):
 
     def registry(self):
         return {
+            **Composer(self, "xhs", PACKAGE, HINTS).registry(),
             "xhs.search": Action(self.search, "items", device=True),
             "xhs.comments": Action(self.comments, device=True),
             "xhs.author": Action(self.author, "authors", device=True),
             "xhs.review": Action(self.review, "notes", device=True),
         }
+
+    def comment_entry(self, target, reply):
+        tree = self.phone.layout()
+        profile, panel, _, video = ui.detail(tree, target["author_name"])
+        nodes = [n for n in tree.iter("node") if n.get("package") == PACKAGE and label(n)]
+        if not profile or not panel or not any(label(n) == target["author_name"] for n in nodes):
+            raise TargetUnavailable
+        if not any(title_matches(target["title"], label(n)) for n in nodes
+                   if (not video and centre(n)[1] < self.height * .85)
+                   or n.get("resource-id", "").endswith("/noteContentText")):
+            raise TargetUnavailable
+        if reply is not None:
+            self.phone.tap(*panel)
+            self.phone.pause(.8)
+            rows = ui.comment_targets(self.phone.layout(), target["ref"])
+            return reply_target(rows, reply)
+        return unique(centre(n) for n in nodes if label(n) in HINTS
+                      and centre(n)[1] > self.height * .85 and centre(n)[0] < self.width * .5), None
 
     def open_search(self, keyword):
         self.visible = None

@@ -6,6 +6,9 @@ from urllib.parse import quote
 from ..device.android import LayoutUnavailable
 from ..device.commands import CommandError, CommandTimeout, DeviceOffline
 from ..runner import Action
+from ..device.views import centre, label
+from ..publishing import TargetUnavailable, unique
+from .composer import Composer, reply_target, title_matches
 from . import douyin_ui as ui
 from .cards import NoteUnavailable, SearchList
 
@@ -17,12 +20,30 @@ class Douyin(SearchList):
 
     def registry(self):
         return {
+            **Composer(self, "douyin", PACKAGE, None).registry(),
             "douyin.browse": Action(self.browse, "items", device=True, retry_safe=False),
             "douyin.search": Action(self.search, "items", device=True),
             "douyin.comments": Action(self.comments, device=True),
             "douyin.review": Action(self.review, "notes", device=True),
             "douyin.author": Action(self.author, "authors", device=True),
         }
+
+    def comment_entry(self, target, reply):
+        self.pause_video()
+        detail, panel = ui.feed(self.phone.layout())
+        if (not panel or detail["author_name"] != target["author_name"]
+                or not title_matches(target["title"], detail["title"])):
+            raise TargetUnavailable
+        self.phone.tap(*panel)
+        self.phone.pause(.8)
+        tree = self.phone.layout()
+        if reply is not None:
+            return reply_target(ui.comment_targets(tree, target["ref"]), reply)
+        point = unique(centre(n) for n in tree.iter("node") if n.get("package") == PACKAGE
+                       and n.get("class", "").endswith("EditText") and not label(n).startswith("回复")
+                       and n.get("clickable") == "true" and n.get("focused") == "false"
+                       and centre(n)[1] > self.height * .8)
+        return point, None
 
     def open_search(self, keyword):
         self.visible = None

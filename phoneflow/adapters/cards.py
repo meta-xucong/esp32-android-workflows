@@ -1,6 +1,7 @@
 """Bounded collection and re-location for scrollable two-column results."""
 
 from ..device.views import size
+from ..publishing import TargetUnavailable, unique
 
 
 class NoteUnavailable(Exception):
@@ -67,6 +68,23 @@ class SearchList:
                 break
             self.scroll(direction)
         raise NoteUnavailable
+
+    def address_post(self, target):
+        """Find a specific author and title again, never use previously saved coordinates."""
+        for attempt in range(2):
+            self.open_search(target["keyword"])
+            for screen in range(min(6, target["search_screens"])):
+                if screen:
+                    self.scroll(1)
+                tree = self.phone.layout()
+                self.width, self.height = size(tree)
+                points = [point for post, point in self.cards(tree)
+                          if all(post[k] == target[k] for k in ("ref", "author_name", "title"))]
+                if points:
+                    self.phone.tap(*unique(points))
+                    self.phone.pause(.85)
+                    return
+        raise TargetUnavailable
 
     def back(self):
         self.phone.key("BACK")

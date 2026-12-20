@@ -97,7 +97,7 @@ def public_id(root):
     return None
 
 
-def comments(root, ref):
+def comment_targets(root, ref):
     for node in root.iter("node"):
         if not node.get("class", "").endswith("FrameLayout") or not node.get("content-desc"):
             continue
@@ -108,5 +108,13 @@ def comments(root, ref):
             continue
         likes = next((metric(label(n)) for n in fields if label(n).startswith("赞")
                       and "选中" in label(n)), None)
-        yield {"platform": "douyin", "post_ref": ref, "text": text, "likes": likes,
+        row = {"platform": "douyin", "post_ref": ref, "text": text, "likes": likes,
                "id": reference(ref, author, text)}
+        buttons = [n for n in fields if label(n) == "回复" and n.get("clickable") == "true"
+                   and rid(n) not in {"content", "title"}]
+        yield row, author, buttons[0] if len(buttons) == 1 else None
+
+
+def comments(root, ref):
+    for row, _, _ in comment_targets(root, ref):
+        yield row

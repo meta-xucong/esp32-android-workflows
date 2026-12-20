@@ -63,7 +63,7 @@ def public_id(root):
     return None
 
 
-def comments(root, ref):
+def comment_targets(root, ref):
     """Use complete visible comment rows, excluding prompts and folded replies."""
     for group in root.iter("node"):
         if not group.get("class", "").endswith("RecyclerView"):
@@ -84,5 +84,12 @@ def comments(root, ref):
                 continue
             text = "\n".join(bodies)
             likes = next((number(label(n)) for n in texts[end+1:] if number(label(n)) is not None), None)
-            yield {"platform": "xhs", "post_ref": ref, "text": text, "likes": likes,
-                   "id": reference(ref, label(texts[name]), text)}
+            author = label(texts[name])
+            record = {"platform": "xhs", "post_ref": ref, "text": text, "likes": likes,
+                      "id": reference(ref, author, text)}
+            yield record, author, texts[end]
+
+
+def comments(root, ref):
+    for row, _, _ in comment_targets(root, ref):
+        yield row

@@ -1,0 +1,95 @@
+"""Compose a single explicitly addressed comment or reply. No default destination."""
+
+import re
+
+from ..device.views import centre, label, size
+from ..publishing import TargetUnavailable, unique
+from ..runner import Action
+
+
+def title_matches(title, visible):
+    def prefix(value):
+        return re.sub(r"\s+", "", value).rstrip(".…")
+    expected, actual = prefix(title), prefix(visible)
+    return bool(expected and actual and actual.startswith(expected[:12]))
+
+
+def editors(tree, package):
+    return (node for node in tree.iter("node") if node.get("package") == package
+            and node.get("class", "").endswith("EditText") and node.get("focused") == "true")
+
+
+def reply_target(rows, ref):
+    row, name, button = unique(
+        (row, name, button) for row, name, button in rows
+        if row["id"] == ref["id"] and row["text"] == ref["text"]
+    )
+    if not name or button is None:
+        raise TargetUnavailable
+    return centre(button), name
+
+
+def send_button(tree, package, editor):
+    width, _ = size(tree)
+    return unique(n for n in tree.iter("node")
+                  if n.get("package") == package and label(n) == "发送"
+                  and centre(n)[0] > .65 * width
+                  and n.get("class", "").endswith(("TextView", "Button"))
+                  and abs(centre(n)[1] - centre(editor)[1]) < width * .45)
+
+
+def send_point(tree, package, text):
+    editor = unique(editors(tree, package))
+    button = send_button(tree, package, editor)
+    if editor.get("text") != text or button.get("enabled") != "true":
+        raise TargetUnavailable
+    return centre(button)
+
+
+class Composer:
+    def __init__(self, app, platform, package, hints):
+        self.app, self.platform, self.package = app, platform, package
+        self.phone, self.hints = app.phone, hints
+
+    def registry(self):
+        return {
+            self.platform + ".comment": Action(self.comment, device=True, publish=True),
+            self.platform + ".reply": Action(self.reply, device=True, publish=True),
+        }
+
+    def comment(self, ctx, *, target, text):
+        return self.prepare(target, text, None)
+
+    def reply(self, ctx, *, target, text, comment_ref):
+        if not isinstance(comment_ref, dict) or not comment_ref.get("id") or not comment_ref.get("text"):
+            raise TargetUnavailable
+        return self.prepare(target, text, comment_ref)
+
+    def prepare(self, target, text, reply):
+        if not isinstance(target, dict) or target.get("platform") != self.platform or not all(
+            target.get(k) for k in ("ref", "author_name", "title", "keyword", "search_screens")
+        ):
+            raise TargetUnavailable
+        if (not isinstance(text, str) or not text.strip() or not text.isprintable()
+                or not text.isascii() or "%s" in text):
+            raise ValueError("Unsupported Android input text")
+        self.app.address_post(target)
+        point, name = self.app.comment_entry(target, reply)
+        self.phone.tap(*point)
+        self.phone.pause(.8)
+        form = self.phone.layout()
+        editor = unique(editors(form, self.package))
+        hint = label(editor)
+        if reply is None:
+            if self.hints is None:
+                # Some apps randomize the hint but disable Send until the editor has text.
+                if hint.startswith("回复") or send_button(form, self.package, editor).get("enabled") != "false":
+                    raise TargetUnavailable
+            elif hint not in self.hints:
+                raise TargetUnavailable
+        elif not name or re.fullmatch(r"回复\s*@?" + re.escape(name) + r"\s*[:：]?", hint) is None:
+            raise TargetUnavailable
+        self.phone.text(text)
+        self.phone.pause(.42)
+        send = send_point(self.phone.layout(), self.package, text)
+        return lambda: self.phone.tap(*send)
