@@ -2,14 +2,25 @@
 
 ## 入口与结果
 
-所有入口传入工作流名、参数和设备别名。运行器分配 `run_id`。首个版本使用本地命令，目标形式如下。可执行范围见 [进度表](roadmap.md)。
+命令行离线版可直接使用。运行器分配 `run_id`。其余入口和真实设备选择的进度见 [进度表](roadmap.md)。
 
 ```powershell
 python -m phoneflow run examples/review.yaml
 python -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.json
+python -m phoneflow resume RUN_ID
 ```
 
-标准输出是一行 JSON，包含任务编号、状态、可用的记录数、跳过和纠偏计数以及结果路径。完整数据保留在本地。正常完成退出码为 0，部分完成为 2，全局失败为 1，中断为 130。外层脚本遇到部分完成应消费现有结果，切勿整批重发。
+`run` 默认使用 [合成数据](../examples/fixtures/review.json)，也可用 `--fixture 文件路径` 指定自己的合成样例。两种命令都可用 `--work-dir 目录` 指定状态库和结果文件所在根目录，默认为当前目录。按 Ctrl+C 中断工作流后，把 `RUN_ID` 换为返回的编号，用同一目录续跑。续跑使用已保存的工作流、数据和故障快照。已完成项、已跳过项不重跑。需要重新读取新版配置时启动新任务。
+
+标准输出是一行 JSON。正常完成退出码为 0，部分完成为 2，全局失败为 1，中断为 130。外层脚本遇到部分完成应消费现有结果，切勿整批重发。故障样例输出示意如下。
+
+```json
+{"run_id":"sample","status":"partial","rows":6,"skipped":1,"recovered":1,"errors":{"TimeoutError":1},"path":"outputs/sample/review.json"}
+```
+
+`recovered` 统计第二次成功的项，`errors` 只按类别汇总已跳过项。结果文件尚未生成时 `path` 为空。输入文件无法读取、找不到运行编号等全局错误用 `error` 返回异常类别。运行编号仅在任务创建后可用。进程被强制关闭而没有打印摘要时，可以用 SQLite 打开 `.local/runs.sqlite3`，按 `created_at` 倒序查找 `runs` 表里的编号。
+
+M1 只注册 `douyin.browse`、`douyin.comments`、`xhs.search`、`xhs.comments`、`data.merge` 和 `report.json`。其他动作会记为 `unsupported_action`。离线版以单个导出步骤收尾，每个任务一个报告。当前不支持多进程同时恢复同一任务。
 
 ## Skill 约定
 

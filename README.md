@@ -2,11 +2,11 @@
 
 把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。外部 AI 只负责提供成稿。
 
-**当前阶段为 M0 工程准备。** 已提供设计、协议、合成样例和开发工具。正式运行器、设备适配器及 Skill 仍在计划中。根目录的两个硬件实验只供手动联调。各阶段的可用范围见 [开发进度](docs/roadmap.md)。
+**M1 离线版已可运行。** 命令行使用虚构数据，支持跨来源采集、去重、JSON 导出和中断续跑。真实应用适配器、常驻按键触发和 Skill 还在计划中。根目录的两个硬件实验只供手动联调。详见 [开发进度](docs/roadmap.md)。
 
 ## 一个任务如何执行
 
-以 [城市骑行调研](examples/review.yaml) 为例。浏览一批抖音作品，筛出与主题有关的内容。在小红书选出可见点赞数较高的五篇笔记。两边分别读评论，最后按来源、作品和评论编号去重。样例使用虚构数据，正常得到六条，模拟一个作品连续出错时仍可保留五条。
+以 [城市骑行调研](examples/review.yaml) 为例。浏览一批抖音作品，筛出与主题有关的内容。在小红书选出可见点赞数较高的五篇笔记。两边分别读评论，最后按来源、作品和评论编号去重。八条原始记录得到七条唯一评论，模拟一篇笔记连续出错时仍可保留六条。
 
 - 日常直接执行，不逐步验页、轮询回执或调用模型。失败后只纠偏一轮，仍失败则跳过并保留进度。
 - 平台之间通过命名动作和统一数据交接。单台手机按任务排队。页面细节保留在各自适配器中。
@@ -19,10 +19,18 @@
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe tools/check_materials.py
+.\.venv\Scripts\python.exe -m phoneflow run examples/review.yaml
 ```
 
-材料检查只读取项目样例、协议和文档链接，不连接手机、串口或 AI 服务。个人配置、运行进度和导出结果分别留在 `config/local.toml`、`.local/` 和 `outputs/`。
+执行一次只打印一行摘要。`path` 指向 `outputs/<run_id>/review.json`。中断后按原编号 [续跑](docs/integrations.md)。进度和快照保存在 `.local/runs.sqlite3`。离线版不读取个人设备设置，不连接手机、串口或 AI 服务。
+
+### 复现故障
+
+```powershell
+.\.venv\Scripts\python.exe -m phoneflow run examples/review.yaml --faults examples/fixtures/faults.json
+```
+
+这次有一项第二次读取成功，另一项跳过。预期 `status=partial`，`recovered=1`，`skipped=1`，`rows=6`，退出码 2。其余测试见 [验收计划](docs/testing.md)。
 
 ## 文档导航
 

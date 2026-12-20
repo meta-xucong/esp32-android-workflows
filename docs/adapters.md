@@ -9,6 +9,22 @@
 3. 将按钮位置、应用版本差异和备用路径留在平台目录。通用执行层只认识动作名和结果。读取一屏时同时提取所需字段，减少进程启动和反复读屏。
 4. 在工作流中引用新动作。添加一个合成成功案例、一个超时或页面变化案例，既有平台无需设备即可回归。若涉及提交，用模拟目标覆盖已提交和结果未知两种情形。
 
+## 离线版新增动作
+
+[装配入口](../phoneflow/offline.py) 返回 `dict[str, Action]`，函数接收 `ctx` 和工作流中展开的命名参数。上下文包含输出目录、当前项引用和本次尝试序号。只有离线读取和本地处理动作使用当前的失败重试逻辑。接入发布动作前需单独实现 [提交状态处理](recovery.md)。
+
+例如添加一个返回固定作品的离线动作，在该平台的模块定义函数，在 `registry` 内注册它。
+
+```python
+def sample_search(ctx, *, keyword, screens, limit):
+    return {"items": [{"ref": "sample-1", "title": keyword}][:limit]}
+
+
+actions["sample.search"] = Action(sample_search, collect="items")
+```
+
+`collect` 指定循环时展平的输出字段，默认是 `rows`。普通步骤缺少输入时会跳过。只有能处理部分数据的动作才设置 `allow_missing=True`。见 [独立来源测试](../tests/test_offline.py)。
+
 ## 三个平台的初始任务
 
 | 模块 | 第一批能力 | 可复用经验及出错处理 |

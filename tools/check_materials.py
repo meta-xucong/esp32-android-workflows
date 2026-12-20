@@ -60,6 +60,7 @@ def check_workflow():
         assert name not in fields and name != "item", name
         assert action["kind"] in {"local", "read"}, name
         assert set(action["args"]) <= step["args"].keys(), name
+        assert step["args"].keys() <= set(action["args"] + action.get("optional", [])), name
         for src, key in refs(step.get("foreach")):
             assert key in fields[src], name
         scope = fields | ({"item": {"ref"}} if "foreach" in step else {})

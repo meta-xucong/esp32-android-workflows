@@ -9,7 +9,7 @@
     "douyin.author":   {"kind": "read",       "args": ["target"],                    "outputs": ["author"]},
     "douyin.comment":  {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
     "douyin.reply":    {"kind": "publish",    "args": ["target","comment_ref","text"], "outputs": ["status"]},
-    "xhs.search":      {"kind": "read",       "args": ["keyword","screens","limit"], "outputs": ["items"]},
+    "xhs.search":      {"kind": "read",       "args": ["keyword","screens","limit"], "optional": ["sort"], "outputs": ["items"]},
     "xhs.comments":    {"kind": "read",       "args": ["target","screens"],          "outputs": ["rows"]},
     "xhs.author":      {"kind": "read",       "args": ["target"],                    "outputs": ["author"]},
     "xhs.comment":     {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
