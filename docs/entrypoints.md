@@ -84,7 +84,14 @@ python -m phoneflow listen --replay examples/serial-events.json --work-dir .loca
 ```powershell
 python -m phoneflow listen --seconds 30
 python -m phoneflow listen --configured --seconds 300
+python -m phoneflow listen --configured --seconds 300 --jobs 2
 ```
+
+`--jobs 2` 最多接收两次启动，第二个任务结束后提前释放串口。限制启动数不会屏蔽停止指令。窗口结束时若少于指定次数，`missing_starts` 报告缺少的次数，监听不会报为完整成功。默认只按监听时间限制。多任务摘要的 `recent` 保留最近八个任务的运行编号和结果，`last` 给出最后一个任务的完整摘要。多个监听窗口不能同时占用同一串口。
+
+### 独立诊断
+
+已写入支持诊断的 M6 固件时，先关闭串口监听，再运行 `python -m phoneflow board-info`。程序向配置的端口发送一行 `info`，默认等待至多 3 秒。它只读固件版本、工作流名、按键引脚和容量信息，不启动手机任务。`mapped` 表示工作流与电脑配置一致。`psram_heap_mib_floor` 是 Arduino 可分配堆容量向下取整的 MiB 数。板载 8 MiB PSRAM 时可能显示 7。不要根据这个字段判断芯片物理容量。此命令不加入日常任务。
 
 [按键固件](../firmware/PhoneFlowButton/PhoneFlowButton.ino)默认把短按映射到双平台调研。松开触发，长按约 0.85 秒请求停止最近一次短按对应的任务。启用前须先松开按钮。单按键映射由固件常量与电脑端配置共同确定。要换流程，两边使用相同的预设名称。工作流参数保留在电脑上。
 
@@ -93,7 +100,7 @@ python -m phoneflow listen --configured --seconds 300
 - 拔线不取消已启动的工作。监听器释放串口，等待已有任务结束或耗尽预算，其他命令入口仍可用。重新接入后重新启动监听。监听窗口结束只停止接收新事件，Ctrl+C 可以中断当前监听和关联任务。
 - 旧的临时内存握手不产生本协议事件。串口能打开和成功编译都不能证明实体按键已生效。
 
-## 仅编译固件
+## 编译固件
 
 [PlatformIO 配置](../firmware/platformio.ini)以 ESP32-S3-DevKitC-1 为构建目标，示例使用接地有效的 GPIO0 和原生 USB CDC。目标是构建参考，需要与实际板型、引脚和 USB 连接方式核对。编译不会替换板上的程序。以下 Windows 脚本只生成本地文件。
 
@@ -103,4 +110,8 @@ python -m venv .local/pio-venv
 .\tools\build_firmware.ps1
 ```
 
-[构建脚本](../tools/build_firmware.ps1)在运行期间临时映射一个空闲盘符，以兼容部分工具链的中文路径限制，退出时释放盘符。输出在 `.local/pio-build-s3/esp32s3/`。没有刷写、开机自启或常驻服务。现有固件需要保留时只做编译和离线重放。
+默认 `esp32s3` 按 8 MB 参考配置构建。实测 S3-N16R8 机型使用 `.\tools\build_firmware.ps1 -Environment esp32s3_n16r8`，对应 16 MB 四线闪存、八线 PSRAM 和 16 MB 分区表。两者都使用原生 USB Serial/JTAG。构建产物在 `.local/pio-build-s3/<环境名>/` 内，不可互换。
+
+[构建脚本](../tools/build_firmware.ps1)在运行期间临时映射一个空闲盘符，以兼容部分工具链的中文路径限制，退出时释放盘符。脚本不刷写固件、不设置开机自启或常驻服务。
+
+更换固件会覆盖原程序，须先得到设备所有者授权。实板联调先核对芯片、存储容量、原生 USB、引脚和现有安全设置，在本地保存两次完整读取结果经比对一致的原始镜像。写入后逐段回读，确认开发板能进入应用。原始镜像和校验信息都可能含私有数据，不能提交到仓库。若要回退，先终止监听并确认备份属于该板且校验信息一致，再按已获授权的恢复方案覆盖原设备。回退代码分支不会恢复板上程序。
