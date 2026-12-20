@@ -5,7 +5,7 @@ import subprocess
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
-from threading import Event
+from threading import Event, Thread
 from typing import Protocol
 
 
@@ -61,7 +61,17 @@ class Result:
 
 
 class Transport(Protocol):
-    def run(self, args: tuple[str, ...], control: Control) -> Result: ...
+    def run(self, args: tuple[str, ...], control: Control, *, stdin: bytes | None = None) -> Result: ...
+
+
+def _feed(stream, data):
+    # On Windows communicate(input=...) can block writing before it checks the timeout.
+    try:
+        with stream:
+            stream.write(data)
+    except OSError:
+        # An early exit or cancellation closes the pipe. The caller checks the command result.
+        pass
 
 
 class Process:
@@ -70,15 +80,18 @@ class Process:
     def __init__(self, *prefix: str):
         self.prefix = prefix
 
-    def run(self, args, control):
+    def run(self, args, control, *, stdin=None):
         start = time.monotonic()
         deadline = start + min(control.call_timeout, control.remaining())
         process = subprocess.Popen(
-            [*self.prefix, *args], stdin=subprocess.DEVNULL,
+            [*self.prefix, *args], stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         try:
+            if stdin is not None:
+                stream, process.stdin = process.stdin, None
+                Thread(target=_feed, args=(stream, stdin), daemon=True).start()
             while True:
                 left = min(control.remaining(), deadline - time.monotonic())
                 if left <= 0:
@@ -113,10 +126,12 @@ class Scripted:
     def __init__(self, *responses):
         self.responses = deque(responses)
         self.calls = []
+        self.inputs = []
 
-    def run(self, args, control):
+    def run(self, args, control, *, stdin=None):
         control.remaining()
         self.calls.append(tuple(args))
+        self.inputs.append(stdin)
         response = self.responses.popleft() if self.responses else b""
         if isinstance(response, Exception):
             raise response

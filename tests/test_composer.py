@@ -1,12 +1,20 @@
+import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
+from uuid import uuid4
 from xml.etree import ElementTree
 
-from phoneflow.adapters import douyin_ui, xhs_ui
+from phoneflow import runtime, workflows
+from phoneflow.adapters import douyin_live, douyin_ui, xhs_live, xhs_ui
 from phoneflow.adapters.composer import Composer, reply_target, title_matches
 from phoneflow.adapters.douyin_live import Douyin
 from phoneflow.adapters.xhs_live import Xiaohongshu
-from phoneflow.publishing import TargetUnavailable
+from phoneflow.device.android import Android
+from phoneflow.device.commands import CommandTimeout, Control, Scripted
+from phoneflow.publishing import Permit, TargetUnavailable
+from phoneflow.runner import Action
+from phoneflow.storage import open_store
 
 
 def screen(xml):
@@ -121,3 +129,79 @@ class ComposerTests(unittest.TestCase):
             self.assertEqual(self.phone.start.call_count, 2)
             self.assertEqual(self.phone.layout.call_count, 4)
             self.phone.tap.assert_not_called()
+
+
+class ChineseWorkflowTests(unittest.TestCase):
+    """Exercise real adapters and the submission ledger over synthetic device I/O."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.jar = self.root / "test.jar"
+        self.jar.write_bytes(b"stub")
+        self.enterContext(patch("phoneflow.device.text_input.HELPER", self.jar))
+        self.enterContext(patch.object(Control, "pause"))
+
+    def exercise(self, platform, operation, *, ack=b"OK (1 test)", authorized=True, changed=False):
+        cls, package = {"xhs": (Xiaohongshu, xhs_live.PACKAGE),
+                        "douyin": (Douyin, douyin_live.PACKAGE)}[platform]
+        text = "骑行，真好！ ESP32"
+        target = dict(ref="p", author_name="demo", title="demo work", platform=platform,
+                      keyword="demo", search_screens=2)
+        args = {"target": target, "text": text}
+        hint = "说点什么..."
+        if operation == "reply":
+            hint = "回复 @示例："
+            args["comment_ref"] = {"id": "c1", "text": "原文"}
+        form = editor(hint, package)
+        form.find(".//node[@text='发送']").set("enabled", "false")
+        filled = editor("其他文字" if changed else text, package)
+        fake = Scripted(b"", ElementTree.tostring(form, encoding="utf-8"), ack,
+                        ElementTree.tostring(filled, encoding="utf-8"), b"")
+        phone = Android(fake, Control())
+        app = cls(phone, {})
+        app.address_post = Mock()
+        app.comment_entry = Mock(return_value=((100, 200), "示例"))
+        flow = workflows.load(Path(__file__).resolve().parents[1] /
+                              f"examples/publish/{platform}-{operation}.yaml")
+        flow["steps"].append({"id": "next", "action": "other"})
+        rest = Mock(return_value={})
+        permit = Permit(str(uuid4()), f"{platform}.{operation}", args) if authorized else None
+        result = runtime.execute(self.root, snapshot={"flow": flow}, permit=permit,
+                                 control=phone.control,
+                                 build_actions=lambda _: {**app.registry(), "other": Action(rest)})
+        rest.assert_called_once()
+        with open_store(self.root) as store:
+            snapshot, steps = store.load(result["run_id"])
+            self.assertNotIn(text, str(snapshot))
+            self.assertNotIn(text, str(steps))
+        return result, fake, package
+
+    def test_both_platforms_comment_and_reply_use_one_write(self):
+        for platform in ("xhs", "douyin"):
+            for op in ("comment", "reply"):
+                with self.subTest(platform=platform, operation=op):
+                    result, fake, package = self.exercise(platform, op)
+                    self.assertEqual(result["status"], "completed")
+                    self.assertEqual(len(fake.calls), 5)
+                    self.assertEqual(fake.calls[2][:2], ("shell", "-T"))
+                    self.assertNotIn("-e local", fake.calls[2][-1])
+                    self.assertEqual(fake.inputs[2].decode().splitlines()[1:], [package, "骑行，真好！ ESP32"])
+                    self.assertEqual(fake.calls[-1], ("shell", "input tap 850 1100"))
+
+    def test_missing_consent_or_helper_causes_no_phone_traffic(self):
+        result, fake, _ = self.exercise("xhs", "comment", authorized=False)
+        self.assertEqual(result["errors"], {"not_authorized": 1})
+        self.assertFalse(fake.calls)
+        self.jar.unlink()
+        result, fake, _ = self.exercise("douyin", "reply")
+        self.assertEqual(result["errors"], {"InputHelperUnavailable": 1})
+        self.assertFalse(fake.calls)
+
+    def test_write_failure_or_changed_text_skips_submission_and_allows_other_work(self):
+        for error, options in (("CommandTimeout", {"ack": CommandTimeout()}),
+                               ("EditorUnavailable", {"ack": b"FAILURES!!!"}),
+                               ("TargetUnavailable", {"changed": True})):
+            result, fake, _ = self.exercise("xhs", "reply", **options)
+            self.assertEqual(result["errors"], {error: 1})
+            self.assertEqual(sum(bool(s) for s in fake.inputs), 1)
+            self.assertNotIn(("shell", "input tap 850 1100"), fake.calls)

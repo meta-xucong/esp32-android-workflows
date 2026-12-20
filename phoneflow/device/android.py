@@ -61,7 +61,7 @@ class Android:
         phone = cls(Process(path, "-s", serial), control, reconnect)
         return phone
 
-    def _send(self, args, *, timeout=None):
+    def _send(self, args, *, timeout=None, stdin=None):
         if self.disconnected and self.reconnect:
             self.disconnected = False
             self.control.metrics["reconnects"] += 1
@@ -75,7 +75,9 @@ class Android:
                 control = copy(control)
                 control.call_timeout = min(timeout, control.call_timeout)
             control.metrics["device_calls"] += 1
-            return self.transport.run(args, control).output
+            if stdin is None:
+                return self.transport.run(args, control).output
+            return self.transport.run(args, control, stdin=stdin).output
         except DeviceOffline:
             # Only reconnect if the runner grants a recovery attempt.
             self.disconnected = True
@@ -104,6 +106,14 @@ class Android:
 
     def text(self, value):
         self.shell("input", "text", value.replace(" ", "%s"))
+
+    def write_editor(self, payload, *, local_test=False):
+        from .text_input import INPUT_COMMAND, EditorUnavailable
+        command = INPUT_COMMAND + (" -e local true" if local_test else "")
+        response = self._send(("shell", "-T", command), stdin=payload)
+        # UI Automator can exit with code 0 even when the JUnit action failed.
+        if b"OK (1 test)" not in response.splitlines():
+            raise EditorUnavailable
 
     def pause(self, seconds):
         self.control.pause(seconds)

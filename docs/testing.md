@@ -74,6 +74,10 @@ python -m phoneflow run examples/joint-review.yaml --param posts=5
 
 [T16 定向补采](../tests/test_recollect.py)覆盖不同平台相同引用、源数据隔离、设备别名和模式边界、空屏缺口更新、重复导入。另见 [小红书详情超时与焦点切换](../tests/test_xhs.py) 和 [原无线连接名恢复](../tests/test_operations.py)。常规自动化仅使用合成数据。实际设备和模拟场景的区别见 [M9 联调记录](m9-device-validation.md)。
 
+## M9.2 和 M9.3 回归
+
+[保活测试](../tests/test_keepalive.py)覆盖前台让行、停止、时间上限、单次纠偏和服务名匹配。[输入测试](../tests/test_text_input.py)使用合成的设备返回值，另有本机子进程的标准输入与超时用例。[评论工作流](../tests/test_composer.py)在两平台各测试一次中文评论和指定回复，覆盖授权缺失、工具缺失、写入中断、文字变化和独立步骤继续。CI 不下载 SDK，不操作手机。手动实测方法见 [M9.3](m93-input.md)。
+
 ## 真机与发布
 
 使用机主指定的测试设备，记录应用版本、设备别名、脚本版本、操作上限与实际汇总。先做仅导航、读取与中断场景。涉及他人的提交用模拟目标完成回归。需要真实发布时仅在单独授权的目标和内容范围内执行。测试资料对外只使用合成数据。

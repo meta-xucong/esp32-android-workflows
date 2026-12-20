@@ -70,6 +70,6 @@ python -m phoneflow reply result sample-17 --work-dir $work
 真机接入沿用 [M5 单次授权](publishing.md)，由本地操作者或已获授权的本地程序准备。外部成稿本身没有发送权限。仅在明确获准后，才在私人配置中启用 `[reply] enabled = true`。保留原运行目录，登记和交稿都显式传入同一 `--device 设备别名` 和配置。交稿时另传 `--permit 本地授权文件`。编号、动作、目标、账号或评论引用和成稿都必须与本机授权一致。普通 M5 命令不能复用已预留的 M7 编号。
 
 - 微信需在 `[reply.wechat_targets]` 中把会话别名映射到 `apps.wechat.allowed_recipients` 中的完整显示名。账号别名须与 `apps.wechat.profile` 一致。M5 动作使用 `wechat.send`。
-- 抖音和小红书的账号别名取对应 `apps.*.profile`，默认 `main`。只使用当前登录的实例，不自动切换或鉴别实际账号。动作分别为 `douyin.reply` 和 `xhs.reply`。本地授权的 `target` 保留 `platform`、`ref`、`title`、`author_name`、`keyword` 和 `search_screens`。`comment_ref` 含 `id` 和原评论 `text`。现有 Android 评论输入只支持单行可打印 ASCII，保留序列 `%s` 除外。中文离线演示不代表真机已支持中文评论。
+- 抖音和小红书的账号别名取对应 `apps.*.profile`，默认 `main`。只使用当前登录的实例，不自动切换或鉴别实际账号。动作分别为 `douyin.reply` 和 `xhs.reply`。本地授权的 `target` 保留 `platform`、`ref`、`title`、`author_name`、`keyword` 和 `search_screens`。`comment_ref` 含 `id` 和原评论 `text`。M9.3 支持[中文输入](m93-input.md)，尚未在真实指定回复框中提交。
 
 数据库使用原有 `reply_events` 和新增的 [reply_routes](../contracts/replies-v1.sql)。后者只保存执行所需的本地地址、原评论引用与文本、模式、账号别名、动作和截止时间。上下文和成稿不写入这两张表。原始文件、数据库和本机授权仅保留在私有目录，按需清理。回退版本前取消待处理请求，保留整个进度库，避免丢失去重记录。旧版本不识别 M7 的预留编号，切勿将其用于手动补发。

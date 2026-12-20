@@ -2,6 +2,7 @@
 
 import re
 
+from ..device.text_input import prepare_text
 from ..device.views import centre, label, size
 from ..publishing import TargetUnavailable, unique
 from ..runner import Action
@@ -70,9 +71,7 @@ class Composer:
             target.get(k) for k in ("ref", "author_name", "title", "keyword", "search_screens")
         ):
             raise TargetUnavailable
-        if (not isinstance(text, str) or not text.strip() or not text.isprintable()
-                or not text.isascii() or "%s" in text):
-            raise ValueError("Unsupported Android input text")
+        write = prepare_text(self.phone, self.package, text)
         self.app.address_post(target)
         point, name = self.app.comment_entry(target, reply)
         self.phone.tap(*point)
@@ -89,7 +88,7 @@ class Composer:
                 raise TargetUnavailable
         elif not name or re.fullmatch(r"回复\s*@?" + re.escape(name) + r"\s*[:：]?", hint) is None:
             raise TargetUnavailable
-        self.phone.text(text)
+        write()
         self.phone.pause(.42)
         send = send_point(self.phone.layout(), self.package, text)
         return lambda: self.phone.tap(*send)
