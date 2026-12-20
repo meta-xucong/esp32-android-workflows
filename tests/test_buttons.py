@@ -17,6 +17,7 @@ class Wire:
     def __init__(self, chunks):
         self.chunks = iter(chunks)
         self.closed = False
+        self.writes = []
 
     @property
     def in_waiting(self):
@@ -29,6 +30,9 @@ class Wire:
 
     def close(self):
         self.closed = True
+
+    def write(self, data):
+        self.writes.append(data)
 
 
 class ButtonTests(unittest.TestCase):
@@ -65,6 +69,7 @@ class ButtonTests(unittest.TestCase):
                                             "stop_requested": 1, "unmatched": 2, "busy": 1})
         self.assertEqual(result["last"]["status"], "interrupted")
         self.assertEqual(len(self.calls), 1)
+        self.assertEqual(wire.writes, [b"busy demo-1 8 5\n"])
         reopened = buttons.Buttons(self.db, "test", START["workflow"], self.launch)
         reopened.accept(START)
         self.assertEqual(reopened.counts, {"duplicates": 1})
@@ -74,6 +79,7 @@ class ButtonTests(unittest.TestCase):
         reason = buttons.monitor(self.bridge, "fake", 2, opener=lambda _: wire)
         self.assertTrue(wire.closed)
         self.assertTrue(self.started.wait(1))
+        self.assertFalse(wire.writes)
         self.assertFalse(self.calls[0][1].is_set())
         result = entry.launch(self.root, preset="douyin_feed")
         self.assertEqual(result["status"], "completed")

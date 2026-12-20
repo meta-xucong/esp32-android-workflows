@@ -100,6 +100,10 @@ class Buttons:
                 self.counts["unmatched"] += 1
         elif busy:
             self.counts["busy"] += 1
+            if self.key[0] == boot and self.key[1] < seq:
+                # The board remembers the latest press. Restore the accepted sequence
+                # only when another start from that same boot was rejected.
+                return f"busy {boot} {seq} {self.key[1]}\n".encode("ascii")
         else:
             self.key = (boot, seq)
             self.cancel = Event()
@@ -142,7 +146,12 @@ def monitor(buttons, port, seconds, *, opener=open_port):
             except OSError:
                 return "disconnected"
             for frame in stream.feed(chunk):
-                buttons.accept(frame)
+                correction = buttons.accept(frame)
+                if correction:
+                    try:
+                        connection.write(correction)
+                    except OSError:
+                        return "disconnected"
     return "elapsed"
 
 

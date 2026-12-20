@@ -15,6 +15,7 @@ void setup() {
 }
 
 void loop() {
+  for (int i = 0; i < 64 && Serial.available(); ++i) button.receive((char)Serial.read());
   const char* event = button.sample(digitalRead(PHONEFLOW_BUTTON_PIN) == LOW, millis());
   if (event) Serial.println(event);
   delay(5);
