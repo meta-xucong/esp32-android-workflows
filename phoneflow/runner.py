@@ -45,6 +45,21 @@ def resolve(value, scope, allow_missing=False):
     return value
 
 
+def loop_items(step, scope):
+    """An absent upstream collection is different from a successful empty list."""
+    items = resolve(step["foreach"], scope)
+    if not isinstance(items, list):
+        raise KeyError("missing_input")
+    return items
+
+
+def item_ref(item):
+    ref = item["ref"]
+    if not isinstance(ref, (str, int)) or ref == "":
+        raise KeyError("missing_ref")
+    return str(ref)
+
+
 class Runner:
     def __init__(self, store: Store, run_id: str, work_dir: Path, actions: dict[str, Action],
                  saved: dict[tuple[str, str], Outcome], control: Control, foreground: Foreground,
@@ -199,8 +214,8 @@ class Runner:
         child = step["workflow"]
         loop = "foreach" in step
         try:
-            items = resolve(step["foreach"], scope) if loop else [None]
-        except KeyError:
+            items = loop_items(step, scope) if loop else [None]
+        except (KeyError, TypeError):
             self.record({**step, "action": "workflow"}, "-", Outcome("skipped", 0, error_code="missing_input"))
             return
         scope[name] = {k: [] for k in child.get("outputs", {})}
@@ -208,7 +223,7 @@ class Runner:
             if self.paused:
                 break
             try:
-                key = str(item["ref"]) if loop else "-"
+                key = item_ref(item) if loop else "-"
                 args = resolve(step.get("args", {}), {**scope, "item": item})
             except (KeyError, TypeError):
                 self.record({**step, "action": "workflow"}, f"missing:{position}",
@@ -230,8 +245,8 @@ class Runner:
                 scope[name] = result
             return
         try:
-            items = resolve(step["foreach"], scope)
-        except KeyError:
+            items = loop_items(step, scope)
+        except (KeyError, TypeError):
             self.record(step, "-", Outcome("skipped", 0, error_code="missing_input"))
             return
 
@@ -242,16 +257,25 @@ class Runner:
             if self.control.stop.is_set():
                 raise StopRequested
             try:
-                key = item["ref"]
+                key = item_ref(item)
             except (KeyError, TypeError):
                 self.record(step, f"missing:{position}", Outcome("skipped", 0, error_code="missing_ref"))
                 continue
             output = self.perform(step, action, {**scope, "item": item}, key)
-            if output is not None:
-                if action.publish:
+            if action.publish:
+                if output is not None:
                     collected.append(output[field])
-                else:
-                    collected.extend(output[field])
+                continue
+            saved = self.results[step["id"], key]
+            if saved.status not in {"completed", "provisional"}:
+                continue
+            try:
+                values = output[field]
+                if not isinstance(values, list):
+                    raise TypeError
+                collected.extend(values)
+            except (KeyError, TypeError):
+                self.record(step, key, Outcome("skipped", saved.attempts, error_code="missing_output"))
 
     def summary(self, status=None):
         outcomes = self.results.values()
