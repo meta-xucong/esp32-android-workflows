@@ -197,15 +197,18 @@ class Runner:
         errors = Counter(r.error_code for r in outcomes if r.error_code and r.status != "running")
         if self.paused:
             status = "interrupted"
+        unread = sum(r.output.get("unread", 0) for r in outcomes if r.output)
         report = next((r.output for r in reversed(self.results.values())
                        if r.output and "path" in r.output), {})
         return {
             "run_id": self.run_id,
-            "status": status or ("partial" if errors else "completed"),
+            "status": status or ("partial" if errors or unread else "completed"),
             "rows": report.get("count", 0),
             **{key: report[key] for key in ("comments", "gaps", "html", "posts", "by_platform") if key in report},
             **({"visited": sum(r.output.get("visited", 0) for r in outcomes if r.output)}
                if any(r.output and "visited" in r.output for r in outcomes) else {}),
+            **({"unread": unread}
+               if any(r.output and "unread" in r.output for r in outcomes) else {}),
             "skipped": sum(r.status == "skipped" for r in outcomes),
             **({"reason": self.paused} if self.paused else {}),
             **({"unknown": sum(r.status == "unknown" for r in outcomes)}

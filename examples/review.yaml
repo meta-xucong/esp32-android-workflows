@@ -5,7 +5,7 @@ params: { keyword: 城市骑行, videos: 20, posts: 5 }
 steps:
   - id: videos
     action: douyin.browse
-    args: { count: "$params.videos", match: "$params.keyword" }
+    args: { count: "$params.videos", match: "$params.keyword", comment_screens: 3 }
   - id: dy_comments
     foreach: "$videos.items"
     action: douyin.comments

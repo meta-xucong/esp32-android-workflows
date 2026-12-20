@@ -5,6 +5,7 @@ from pathlib import Path
 
 from . import local, runtime
 from .adapters import wechat
+from .adapters.douyin_live import Douyin
 from .adapters.xhs_live import Xiaohongshu
 from .device.android import Android
 from .device.commands import Control
@@ -33,6 +34,7 @@ def registry(phone, apps):
     return {
         **local.registry(),
         **wechat.registry(phone, apps.get("wechat", {})),
+        **Douyin(phone, apps.get("douyin", {})).registry(),
         **Xiaohongshu(phone, apps.get("xhs", {})).registry(),
         "android.settings": Action(settings, device=True),
         "android.home": Action(home, device=True),

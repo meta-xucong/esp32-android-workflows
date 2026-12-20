@@ -10,6 +10,7 @@ def browse(ctx, *, posts, count, match="", dwell_ms=1000, seconds=0, comment_scr
             for post in seen if match and match.casefold() in post["title"].casefold()
         ],
         "visited": len(seen),
+        "unread": 0,
     }
 
 

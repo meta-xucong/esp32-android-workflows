@@ -4,19 +4,12 @@ from urllib.parse import quote
 
 from ..device.android import LayoutUnavailable
 from ..runner import Action
+from .cards import SearchList
 from . import xhs_ui as ui
 
 
-class NoteUnavailable(Exception):
-    pass
-
-
-class Xiaohongshu:
-    def __init__(self, phone, settings):
-        self.phone = phone
-        self.settings = settings
-        self.visible = None
-        self.position = 0
+class Xiaohongshu(SearchList):
+    cards = staticmethod(ui.cards)
 
     def registry(self):
         return {
@@ -32,62 +25,6 @@ class Xiaohongshu:
         url = "xhsdiscover://search/result?keyword=" + quote(keyword, safe="")
         self.phone.start("-a", "android.intent.action.VIEW", "-d", url, "-p", "com.xingin.xhs")
         self.phone.pause(self.settings.get("search_wait_s", 1.6))
-
-    def read_list(self):
-        tree = self.phone.layout()
-        self.width, self.height = ui.size(tree)
-        self.visible = {card["ref"]: (card, point) for card, point in ui.cards(tree)}
-
-    def scroll(self, direction):
-        start, end = (0.82, 0.36) if direction > 0 else (0.36, 0.82)
-        x = int(self.width * 0.66)
-        self.visible = None
-        self.phone.swipe(x, self.height * start, x, self.height * end, 540)
-        self.position += direction
-        self.phone.pause(0.65)
-
-    def search(self, ctx, *, keyword, screens, limit, sort="likes"):
-        self.open_search(keyword)
-        found = {}
-        for index in range(screens):
-            if index:
-                self.scroll(1)
-            self.read_list()
-            for ref, (post, _) in self.visible.items():
-                found[ref] = {**post, "screen": self.position, "keyword": keyword,
-                              "search_screens": screens}
-        posts = list(found.values())
-        if sort == "likes":
-            posts.sort(key=lambda p: p["likes"], reverse=True)
-        selected = [dict(p, rank=i) for i, p in enumerate(posts[:limit], 1)]
-        # Visit nearby notes together, while preserving the actual popularity rank.
-        return {"items": selected, "visits": sorted(selected, key=lambda p: -p["screen"])}
-
-    def open_note(self, ctx, target):
-        post = ctx.item
-        if not post or post["ref"] != target:
-            raise NoteUnavailable
-        if not self.position or ctx.attempt > 1:
-            self.open_search(post["keyword"])
-        # On the way back prefer the closest page. On recovery start at the top.
-        direction = 1 if self.position <= post["screen"] else -1
-        for _ in range(post["search_screens"]):
-            if self.visible is None:
-                self.read_list()
-            if target in self.visible:
-                _, point = self.visible[target]
-                self.visible = None
-                self.phone.tap(*point)
-                self.phone.pause(0.8)
-                return ui.detail(self.phone.layout(), post["author_name"])
-            if not 1 <= self.position + direction <= post["search_screens"]:
-                break
-            self.scroll(direction)
-        raise NoteUnavailable
-
-    def back(self):
-        self.phone.key("BACK")
-        self.phone.pause(0.55)
 
     def read_profile(self, point):
         if point is None:
@@ -126,7 +63,8 @@ class Xiaohongshu:
         return list(records.values())
 
     def collect(self, ctx, target, screens, include_author):
-        profile, panel, total, video = self.open_note(ctx, target)
+        self.select(ctx, target)
+        profile, panel, total, video = ui.detail(self.phone.layout(), ctx.item["author_name"])
         if not profile and not panel:
             raise LayoutUnavailable
         account = self.read_profile(profile) if include_author else None
