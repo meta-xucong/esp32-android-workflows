@@ -4,7 +4,7 @@ import time
 from urllib.parse import quote
 
 from ..device.android import LayoutUnavailable
-from ..device.commands import CommandTimeout
+from ..device.commands import CommandError, CommandTimeout, DeviceOffline
 from ..runner import Action
 from . import douyin_ui as ui
 from .cards import NoteUnavailable, SearchList
@@ -39,14 +39,22 @@ class Douyin(SearchList):
     def read_feed(self, end):
         # Touching a live preview can enter the stream. Send a media key rather
         # than tapping whatever the recommendation feed happens to contain.
-        for attempt in range(2):
-            self.phone.key("MEDIA_PAUSE")
-            self.phone.pause(0.45)
+        self.phone.key("MEDIA_PAUSE")
+        self.phone.pause(0.45)
+        try:
+            return ui.feed(self.phone.layout(timeout=5))
+        except (LayoutUnavailable, CommandTimeout):
+            if time.monotonic() >= end or not self.settings.get("ocr_on_error", True):
+                raise
             try:
-                return ui.feed(self.phone.layout())
-            except (LayoutUnavailable, CommandTimeout):
-                if attempt or time.monotonic() >= end:
-                    raise
+                post = ui.caption(self.phone.recover_text(PACKAGE, (0, 0.62, 0.82, 0.31)))
+            except DeviceOffline:
+                raise
+            except (OSError, ValueError, RuntimeError, CommandError):
+                post = None
+            if not post:
+                raise LayoutUnavailable
+            return post, None
 
     def open_feed(self):
         self.visible, self.position = None, 0

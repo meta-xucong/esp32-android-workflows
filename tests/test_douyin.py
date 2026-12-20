@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from phoneflow.adapters.douyin_live import Douyin
+from phoneflow.adapters.douyin_ui import caption
 from phoneflow.device.android import Android
 from phoneflow.device.commands import Control, Scripted
 
@@ -55,11 +56,30 @@ class FeedTests(unittest.TestCase):
 
     def test_unreadable_video_has_only_one_recovery_and_no_replayed_swipe(self):
         app, trace = session()
+        app.phone.recover_text = Mock(return_value=[])
         result = app.browse(None, count=1, match="demo")
         self.assertEqual(result["unread"], 1)
-        self.assertEqual(sum("uiautomator" in a[-1] for a in trace.calls), 2)
+        self.assertEqual(sum("uiautomator" in a[-1] for a in trace.calls), 1)
+        app.phone.recover_text.assert_called_once()
         self.assertFalse(any("swipe" in a[-1] for a in trace.calls))
         self.assertFalse(any("tap" in a[-1] for a in trace.calls))
+
+    def test_ocr_cannot_invent_buttons_or_interpret_live_chat_as_a_title(self):
+        self.assertIsNone(caption(["直播间", "一条发言"]))
+        app, trace = session()
+        app.phone.recover_text = Mock(return_value=["@样例作者", "城市骑行", "相关搜索"])
+        result = app.browse(None, count=1, match="骑行")
+        self.assertEqual(result["items"][0]["title"], "城市骑行")
+        self.assertEqual(result["items"][0]["source"], "ocr")
+        self.assertFalse(any("tap" in c[-1] for c in trace.calls))
+
+    def test_disabled_fallback_does_not_capture_a_screen(self):
+        app, trace = session()
+        app.settings["ocr_on_error"] = False
+        result = app.browse(None, count=1, match="ride")
+        self.assertEqual(result["unread"], 1)
+        self.assertEqual(len(trace.calls), 3)
+        self.assertFalse(any("screencap" in c for c in trace.calls))
 
 
 def page(parts):

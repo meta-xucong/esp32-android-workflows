@@ -2,6 +2,7 @@
 
 import re
 import shlex
+from copy import copy
 from xml.etree import ElementTree
 
 from .commands import CommandError, Control, DeviceOffline, Process, Transport
@@ -28,7 +29,7 @@ class Android:
 
         return cls(Process(path, "-s", serial), control, reconnect)
 
-    def _send(self, args):
+    def _send(self, args, *, timeout=None):
         if self.disconnected and self.reconnect:
             self.disconnected = False
             try:
@@ -36,7 +37,11 @@ class Android:
             except CommandError as exc:
                 raise DeviceOffline from exc
         try:
-            return self.transport.run(args, self.control).output
+            control = self.control
+            if timeout is not None:
+                control = copy(control)
+                control.call_timeout = min(timeout, control.call_timeout)
+            return self.transport.run(args, control).output
         except DeviceOffline:
             # Only reconnect if the runner grants a recovery attempt.
             self.disconnected = True
@@ -69,10 +74,10 @@ class Android:
     def pause(self, seconds):
         self.control.pause(seconds)
 
-    def layout(self):
+    def layout(self, *, timeout=None):
         """Read one screen for content extraction. Never persist a raw view tree."""
         # /dev/tty needs an explicit pseudo-terminal even when adb has no stdin.
-        data = self._send(("shell", "-tt", "uiautomator dump /dev/tty"))
+        data = self._send(("shell", "-tt", "uiautomator dump /dev/tty"), timeout=timeout)
         start = data.find(b"<hierarchy")
         end = data.rfind(b"</hierarchy>")
         if start < 0 or end < start:
@@ -81,3 +86,16 @@ class Android:
             return ElementTree.fromstring(data[start:end + len(b"</hierarchy>")])
         except ElementTree.ParseError as exc:
             raise LayoutUnavailable from exc
+
+    def recover_text(self, package, region):
+        """One local fallback after an unreadable tree. Keep pixels in memory only."""
+        try:
+            from .windows_ocr import recognize
+        except ImportError:
+            return []
+        windows = self.shell("dumpsys", "window")
+        focus = next((line for line in windows.splitlines() if b"mCurrentFocus=" in line), b"")
+        if package.encode() + b"/" not in focus:
+            return []
+        png = self._send(("exec-out", "screencap", "-p"))
+        return recognize(png, region, min(4, self.control.remaining()))

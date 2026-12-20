@@ -71,6 +71,24 @@ def profile_link(root):
                  and label(n).startswith("@") and n.get("clickable") == "true"), None)
 
 
+def caption(lines):
+    """Do not infer clickable controls, counters or account IDs from OCR."""
+    for i, line in enumerate(lines):
+        if not line.startswith(("@", "＠")):
+            continue
+        author = line[1:].split("·", 1)[0].strip()
+        parts = []
+        for part in lines[i + 1:i + 5]:
+            if part.startswith(("相关搜索", "作者声明", "首页", "合集", "听抖音")):
+                break
+            parts.append(part)
+        title = "".join(parts).strip()
+        if title and author:
+            return {"platform": "douyin", "ref": reference(author, title), "title": title,
+                    "author_name": author, "kind": "video", "source": "ocr"}
+    return None
+
+
 def public_id(root):
     for node in root.iter("node"):
         match = re.search(r"抖音号\s*[:：]\s*([A-Za-z0-9_.-]+)", label(node))

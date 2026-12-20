@@ -24,6 +24,7 @@ screens = 4
 browse_limit = 20
 launch_wait_s = 1.8
 search_wait_s = 1.8
+ocr_on_error = true
 # Adjust only for your local display if needed.
 pause_point = [450, 760]
 swipe = [500, 1450, 500, 480]

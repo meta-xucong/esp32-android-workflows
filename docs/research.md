@@ -28,6 +28,12 @@ python -m phoneflow resume RUN_ID --device lab
 - 刷推荐流后视频可能重新排序。需要读取命中项评论时用 `douyin.browse` 的 `comment_screens` 参数在当前作品内采集，`douyin.comments` 复用已保存的内容。需要指定主题的稳定样本时，使用搜索流程。
 - `apps.douyin.browse_limit` 限制单次推荐流数量。配置模板里的 `pause_point` 和 `swipe` 仅为示例，可按手机竖屏布局在本机调整。搜索页按当前可见卡片取标题和作者，评论入口只使用有明确评论标记的控件。页面改版、广告、直播、无文字评论和折叠回复会影响覆盖率。
 
+### Windows 可选的标题识别
+
+在安装简体中文 OCR 的 Windows 电脑上，可以在虚拟环境运行 `python -m pip install -r requirements-windows-ocr.txt`。它只用于指定 `match` 的推荐流。Android 读取超时或没有返回可用的界面树时，程序在抖音仍是前台的情况下取一帧到内存，仅识别左下方的标题区域。图片不写入磁盘，不发送到云端。设置本地 `apps.douyin.ocr_on_error = false` 可关闭这一功能。
+
+识别出的作品标记为 `source=ocr`。该结果只供标题筛选，不能据此推测按钮位置、账号或评论数。没有可靠的标题或评论入口就标为未读，跳过并保留已有结果。单个推荐位置可能是直播或广告。纯浏览和常规搜索均不使用截图识别。
+
 ## 合并与 Excel
 
 `data.research` 接收每个平台的作品列表与已读数据。按平台、作品引用和评论引用去重。缺失引用的独立评论保留。同名博主与相同文案可能发生误合并。本地引用只用于本次采集关联。`report.xlsx` 也可以直接接收 `data.merge` 产生的 `rows`。
