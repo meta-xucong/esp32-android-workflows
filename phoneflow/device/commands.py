@@ -44,8 +44,13 @@ class Control:
         return left
 
     def pause(self, seconds):
-        self.stop.wait(min(seconds, self.remaining()))
-        self.remaining()
+        until = time.monotonic() + seconds
+        while True:
+            budget = self.remaining()
+            left = until - time.monotonic()
+            if left <= 0:
+                return
+            self.stop.wait(min(left, budget))
 
 
 @dataclass(frozen=True)

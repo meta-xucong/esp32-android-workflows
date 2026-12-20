@@ -1,10 +1,11 @@
-"""Sequential v1 runner for read-only and local actions."""
+"""Sequential workflows with bounded recovery and per-item checkpoints."""
 
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .device.commands import BudgetExpired, Control, DeviceOffline, StopRequested
 from .storage import Outcome, Store
 
 
@@ -13,6 +14,7 @@ class Context:
     output_dir: Path
     item_key: str
     attempt: int
+    control: Control
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,9 @@ class Action:
     execute: Callable[..., dict]
     collect: str = "rows"
     allow_missing: bool = False
+    device: bool = False
+    retry_safe: bool = True
+    finalize: bool = False
 
 
 def resolve(value, scope, allow_missing=False):
@@ -38,21 +43,26 @@ def resolve(value, scope, allow_missing=False):
 
 class Runner:
     def __init__(self, store: Store, run_id: str, work_dir: Path, actions: dict[str, Action],
-                 saved: dict[tuple[str, str], Outcome]):
+                 saved: dict[tuple[str, str], Outcome], control: Control):
         self.store = store
         self.run_id = run_id
         self.output_dir = work_dir / "outputs" / run_id
         self.actions = actions
         self.results = saved
+        self.control = control
+        self.paused = None
 
     def record(self, step, key, result):
+        if self.paused and result.status in {"completed", "skipped"}:
+            # A partial report must be rebuilt after the remaining items arrive.
+            result = Outcome("provisional", result.attempts, result.output, result.error_code)
         self.store.save(self.run_id, step, key, result)
         self.results[step["id"], key] = result
         return result.output
 
     def perform(self, step, action, scope, key="-"):
         previous = self.results.get((step["id"], key))
-        if previous and previous.status != "running":
+        if previous and previous.status in {"completed", "skipped", "unknown"}:
             return previous.output
         try:
             args = resolve(step.get("args", {}), scope, action.allow_missing)
@@ -60,14 +70,29 @@ class Runner:
             return self.record(step, key, Outcome("skipped", 0, error_code="missing_input"))
 
         # Persist a failed first attempt so resuming cannot reset the retry budget.
-        consumed = previous.attempts if previous else 0
-        for attempt in range(consumed + 1, 3):
-            ctx = Context(self.output_dir, key, attempt)
+        consumed = previous.attempts if previous and previous.status == "running" else 0
+        limit = 2 if action.retry_safe else 1
+        for attempt in range(consumed + 1, limit + 1):
+            ctx = Context(self.output_dir, key, attempt, self.control)
+            if self.control.stop.is_set():
+                raise StopRequested
+            if not action.finalize:
+                self.control.remaining()
+            if not action.retry_safe:
+                # A process crash after dispatch cannot cause a second gesture.
+                self.record(step, key, Outcome("unknown", attempt, error_code="interrupted_action"))
             try:
                 output = action.execute(ctx, **args)
+            except (StopRequested, BudgetExpired):
+                raise
             except Exception as exc:
-                # Only this action is isolated. Never turn a storage failure into a retry.
-                status = "running" if attempt == 1 else "skipped"
+                if attempt < limit:
+                    status = "running"
+                elif isinstance(exc, DeviceOffline):
+                    self.record(step, key, Outcome("deferred", attempt, error_code="DeviceOffline"))
+                    raise
+                else:
+                    status = "skipped" if action.retry_safe else "unknown"
                 self.record(step, key, Outcome(status, attempt, error_code=type(exc).__name__))
             else:
                 return self.record(step, key, Outcome("completed", attempt, output))
@@ -76,44 +101,64 @@ class Runner:
     def run(self, flow):
         scope = {"params": flow.get("params", {})}
         for step in flow["steps"]:
+            if self.control.stop.is_set():
+                raise StopRequested
             name = step["id"]
             action = self.actions.get(step["action"])
             if action is None:
                 self.record(step, "-", Outcome("skipped", 0, error_code="unsupported_action"))
                 continue
-            if "foreach" not in step:
-                result = self.perform(step, action, scope)
-                if result is not None:
-                    scope[name] = result
+            if self.paused and not action.finalize:
                 continue
             try:
-                items = resolve(step["foreach"], scope)
-            except KeyError:
-                self.record(step, "-", Outcome("skipped", 0, error_code="missing_input"))
-                continue
+                if not action.finalize:
+                    self.control.remaining()
+                self.run_step(step, action, scope)
+            except (DeviceOffline, BudgetExpired) as exc:
+                self.paused = type(exc).__name__
 
-            collected = []
-            for position, item in enumerate(items):
-                try:
-                    key = item["ref"]
-                except (KeyError, TypeError):
-                    self.record(step, f"missing:{position}", Outcome("skipped", 0, error_code="missing_ref"))
-                    continue
-                output = self.perform(step, action, {**scope, "item": item}, key)
-                if output is not None:
-                    collected.extend(output[action.collect])
-            scope[name] = {action.collect: collected}
+    def run_step(self, step, action, scope):
+        name = step["id"]
+        if "foreach" not in step:
+            result = self.perform(step, action, scope)
+            if result is not None:
+                scope[name] = result
+            return
+        try:
+            items = resolve(step["foreach"], scope)
+        except KeyError:
+            self.record(step, "-", Outcome("skipped", 0, error_code="missing_input"))
+            return
+
+        collected = []
+        scope[name] = {action.collect: collected}
+        for position, item in enumerate(items):
+            if self.control.stop.is_set():
+                raise StopRequested
+            try:
+                key = item["ref"]
+            except (KeyError, TypeError):
+                self.record(step, f"missing:{position}", Outcome("skipped", 0, error_code="missing_ref"))
+                continue
+            output = self.perform(step, action, {**scope, "item": item}, key)
+            if output is not None:
+                collected.extend(output[action.collect])
 
     def summary(self, status=None):
         outcomes = self.results.values()
-        errors = Counter(r.error_code for r in outcomes if r.status == "skipped")
+        errors = Counter(r.error_code for r in outcomes if r.error_code and r.status != "running")
+        if self.paused:
+            status = "interrupted"
         report = next((r.output for r in reversed(self.results.values())
                        if r.output and "path" in r.output), {})
         return {
             "run_id": self.run_id,
             "status": status or ("partial" if errors else "completed"),
             "rows": report.get("count", 0),
-            "skipped": sum(errors.values()),
+            "skipped": sum(r.status == "skipped" for r in outcomes),
+            **({"reason": self.paused} if self.paused else {}),
+            **({"unknown": sum(r.status == "unknown" for r in outcomes)}
+               if any(r.status == "unknown" for r in outcomes) else {}),
             "recovered": sum(r.status == "completed" and r.attempts > 1 for r in outcomes),
             "errors": dict(errors),
             "path": report.get("path"),

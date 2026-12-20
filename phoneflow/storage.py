@@ -43,8 +43,9 @@ class Store:
         with self.db:
             self.db.execute(
                 """INSERT INTO runs(run_id, workflow, device, status, snapshot, created_at, updated_at)
-                   VALUES (?, ?, 'mock', 'running', ?, ?, ?)""",
-                (run_id, snapshot["flow"]["name"], json.dumps(snapshot), now, now),
+                   VALUES (?, ?, ?, 'running', ?, ?, ?)""",
+                (run_id, snapshot["flow"]["name"], snapshot.get("device", "mock"),
+                 json.dumps(snapshot), now, now),
             )
         return run_id
 

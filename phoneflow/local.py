@@ -2,6 +2,15 @@
 
 import json
 
+from .runner import Action
+
+
+def registry():
+    return {
+        "data.merge": Action(merge, allow_missing=True, finalize=True),
+        "report.json": Action(report_json, finalize=True),
+    }
+
 
 def merge(ctx, *, sources):
     rows, seen = [], set()
