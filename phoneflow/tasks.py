@@ -114,6 +114,19 @@ def status(work_dir, run_id=None, active=False):
 def stop(work_dir, run_id=None):
     with open_store(work_dir) as store:
         rows = list(records(store, work_dir, run_id, active=True))
+        owner = run_id or (rows[0][0]["run_id"] if len(rows) == 1 else None)
+        if owner:
+            with store.db:
+                now = timestamp()
+                cancelled = store.db.execute(
+                    """UPDATE reply_events SET status='cancelled', updated_at=?
+                       WHERE run_id=? AND status IN ('pending','preparing')
+                       AND EXISTS (SELECT 1 FROM reply_routes
+                                   WHERE request_id=reply_events.request_id AND expires_at>?)""",
+                    (now, owner, now),
+                ).rowcount
+            if cancelled and not rows:
+                return {"status": "cancelled", "run_id": owner, "replies_cancelled": cancelled}
         if len(rows) != 1:
             return {"status": "not_running" if not rows else "ambiguous", "active": len(rows)}
         info, generation = rows[0]

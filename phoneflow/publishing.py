@@ -15,6 +15,7 @@ class Permit:
     request_id: str
     action: str
     args: dict
+    reply: bool = False
 
     @classmethod
     def load(cls, path):

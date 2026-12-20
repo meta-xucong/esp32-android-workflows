@@ -38,6 +38,22 @@ def parse_args(argv):
     listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
     listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
     listen.add_argument("--jobs", type=int, default=0, help="Leave after N accepted starts have finished")
+    reply = commands.add_parser("reply", help="Local external-draft exchange")
+    operations = reply.add_subparsers(dest="operation", required=True)
+    operations.add_parser("demo", help="Replay the bundled example in an isolated offline workspace")
+    request = operations.add_parser("request", help="Bind a local request to a source run")
+    request.add_argument("run_id")
+    request.add_argument("--ttl", type=int, default=300, help="Lifetime in seconds")
+    ready = operations.add_parser("ready", help="Consume one completed draft")
+    ready.add_argument("--permit", type=Path, help="Required local M5 grant for ADB")
+    for command in (request, ready):
+        command.add_argument("event", type=Path, help="UTF-8 JSON file containing one v1 event")
+        command.add_argument("--device", help="Original ADB alias for explicitly enabled replies")
+        command.add_argument("--config", type=Path, default=Path("config/local.toml"))
+    result = operations.add_parser("result", help="Get a summary or final reply.result")
+    cancel = operations.add_parser("cancel", help="Withdraw one outstanding request")
+    for command in (result, cancel):
+        command.add_argument("request_id")
     for command in (run, quick):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
@@ -47,12 +63,24 @@ def parse_args(argv):
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
-    for command in (run, resume, quick, listen, status, stop):
+    for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel):
         command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
 
 
 def dispatch(args):
+    if args.command == "reply":
+        from . import replies
+        if args.operation == "demo":
+            return replies.demo()
+        if args.operation in {"cancel", "result"}:
+            return replies.result(args.work_dir, args.request_id, cancel=args.operation == "cancel")
+        event = json.loads(args.event.read_text(encoding="utf-8-sig"))
+        if args.operation == "request":
+            return replies.request(args.work_dir, args.run_id, event, ttl=args.ttl,
+                                   device=args.device, config=args.config)
+        permit = Permit.load(args.permit) if args.permit else None
+        return replies.ready(args.work_dir, event, device=args.device, config=args.config, permit=permit)
     if args.command == "presets":
         return {"status": "ok", "presets": list(entry.PRESETS)}
     if args.command == "board-info":
@@ -90,6 +118,8 @@ def main(argv=None):
     except Exception as exc:
         result = {"status": "failed", "error": type(exc).__name__}
     print(json.dumps(result, separators=(",", ":")))
+    if args.command == "reply" and result["status"] in {"skipped", "unknown"}:
+        return 2
     if args.command == "status" and "run_id" in result:
         return 0
     return EXIT_CODES.get(result["status"], 0)

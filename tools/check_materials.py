@@ -111,9 +111,10 @@ def check_interfaces():
         db.executescript(read("contracts/store-v1.sql"))
         db.executescript(read("contracts/publish-v1.sql"))
         db.executescript(read("contracts/control-v1.sql"))
+        db.executescript(read("contracts/replies-v1.sql"))
         assert db.execute("PRAGMA user_version").fetchone() == (1,)
         tables = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-        assert {"runs", "steps", "reply_events", "dispatches", "run_control", "button_events"} <= {
+        assert {"runs", "steps", "reply_events", "reply_routes", "dispatches", "run_control", "button_events"} <= {
             row[0] for row in tables}
 
 

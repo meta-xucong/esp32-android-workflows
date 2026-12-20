@@ -33,6 +33,7 @@ def open_store(work_dir: Path):
             db.executescript(SCHEMA.read_text(encoding="utf-8"))
         db.executescript(SCHEMA.with_name("publish-v1.sql").read_text(encoding="utf-8"))
         db.executescript(SCHEMA.with_name("control-v1.sql").read_text(encoding="utf-8"))
+        db.executescript(SCHEMA.with_name("replies-v1.sql").read_text(encoding="utf-8"))
         yield Store(db)
 
 
@@ -66,7 +67,7 @@ class Store:
         }
         return json.loads(row[0]), saved
 
-    def save(self, run_id: str, step: dict, item_key: str, result: Outcome):
+    def save(self, run_id: str, step: dict, item_key: str, result: Outcome, *, reply_id=None):
         output = json.dumps(result.output) if result.output is not None else None
         with self.db:
             self.db.execute(
@@ -80,20 +81,39 @@ class Store:
                 (run_id, step["id"], item_key, step["action"], result.status,
                  result.attempts, output, result.error_code),
             )
+            if reply_id and result.status in {"submitted", "simulated"}:
+                self.db.execute(
+                    """UPDATE reply_events SET status=?, updated_at=?
+                       WHERE request_id=? AND status='unknown'""",
+                    (result.status, timestamp(), reply_id),
+                )
 
-    def dispatched(self, mode, request_id):
-        return self.db.execute(
-            "SELECT 1 FROM dispatches WHERE mode=? AND request_id=?", (mode, request_id)
-        ).fetchone() is not None
+    def dispatched(self, mode, request_id, *, include_reserved=False):
+        sql = "SELECT 1 FROM dispatches WHERE mode=:mode AND request_id=:rid"
+        if include_reserved:
+            sql += " UNION ALL SELECT 1 FROM reply_routes WHERE mode=:mode AND request_id=:rid"
+        return self.db.execute(sql, {"mode": mode, "rid": request_id}).fetchone() is not None
 
-    def claim(self, mode, request_id, run_id, step, item_key):
+    def claim(self, mode, request_id, run_id, step, item_key, *, reply=False):
         """Atomically reserve both the request and this run's final gesture."""
         with self.db:
-            changed = self.db.execute(
-                "INSERT OR IGNORE INTO dispatches VALUES (?,?,?)", (mode, request_id, run_id)
-            ).rowcount
-            if not changed:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.dispatched(mode, request_id, include_reserved=not reply):
                 return False
+            # A cancellation before this transaction wins. From here on, neither
+            # an expired callback nor an ordinary resume can repeat the gesture.
+            if reply:
+                now = timestamp()
+                changed = self.db.execute(
+                    """UPDATE reply_events SET status='unknown', updated_at=?
+                       WHERE request_id=? AND status='preparing' AND request_id IN
+                       (SELECT request_id FROM reply_routes WHERE request_id=? AND mode=?
+                        AND action=? AND expires_at>?)""",
+                    (now, request_id, request_id, mode, step["action"], now),
+                ).rowcount
+                if not changed:
+                    return False
+            self.db.execute("INSERT INTO dispatches VALUES (?,?,?)", (mode, request_id, run_id))
             self.db.execute(
                 """INSERT INTO steps(run_id,step_id,item_key,action,status,attempts,error_code)
                    VALUES (?,?,?,?,'unknown',1,'interrupted_submission')""",

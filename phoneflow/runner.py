@@ -63,7 +63,8 @@ class Runner:
         if self.paused and result.status in {"completed", "skipped"}:
             # A partial report must be rebuilt after the remaining items arrive.
             result = Outcome("provisional", result.attempts, result.output, result.error_code)
-        self.store.save(self.run_id, step, key, result)
+        reply_id = self.permit.request_id if self.permit and self.permit.reply else None
+        self.store.save(self.run_id, step, key, result, reply_id=reply_id)
         self.results[step["id"], key] = result
         return result.output
 
@@ -126,7 +127,7 @@ class Runner:
             return skip("not_authorized")
         if action.device:
             self.foreground.acquire(self.control)
-        if self.store.dispatched(self.mode, permit.request_id):
+        if self.store.dispatched(self.mode, permit.request_id, include_reserved=not permit.reply):
             return self.reuse_or_skip(step, key)
         ctx = Context(self.output_dir, key, 1, self.control, scope.get("item"))
         try:
@@ -138,7 +139,8 @@ class Runner:
         except Exception as exc:
             return skip(type(exc).__name__, 1)
         self.control.remaining()
-        if not self.store.claim(self.mode, permit.request_id, self.run_id, step, key):
+        if not self.store.claim(self.mode, permit.request_id, self.run_id, step, key,
+                                reply=permit.reply):
             return self.reuse_or_skip(step, key)
         self.results[step["id"], key] = Outcome("unknown", 1, error_code="interrupted_submission")
         try:

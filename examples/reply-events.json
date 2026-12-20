@@ -1,5 +1,5 @@
 [
-  {"v":1,"event":"reply.requested","request_id":"sample-17","platform":"xhs","account_ref":"demo","target_ref":"xhs-01","comment_ref":"c1","context":"样例路线有多长？"},
-  {"v":1,"event":"reply.ready","request_id":"sample-17","text":"示例路线全长约三公里。"},
+  {"v":1,"event":"reply.requested","request_id":"sample-17","platform":"xhs","account_ref":"demo","target_ref":"xhs-01","comment_ref":"c1","context":"反光背心很实用。"},
+  {"v":1,"event":"reply.ready","request_id":"sample-17","text":"谢谢，祝你骑行愉快！"},
   {"v":1,"event":"reply.result","request_id":"sample-17","status":"submitted"}
 ]

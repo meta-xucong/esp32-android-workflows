@@ -42,3 +42,7 @@ workflow = "cross_platform_review"
 # posts = 2
 [reply]
 enabled = false
+# Optional private aliases, used only with a matching local M5 permit.
+# [reply.wechat_targets]
+# demo_chat = "Demo Contact"
+# For other apps set profile inside the corresponding [apps.*] section.
