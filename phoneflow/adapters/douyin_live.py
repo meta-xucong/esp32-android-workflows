@@ -138,12 +138,17 @@ class Douyin(SearchList):
                 x = int(self.width * 0.54)
                 self.phone.swipe(x, self.height * 0.82, x, self.height * 0.50, 600)
                 self.phone.pause(0.65)
-            tree = self.phone.layout()
+            tree = self.read_panel()
             self.width, self.height = ui.size(tree)
             before = len(records)
             for row in ui.comments(tree, post["ref"]):
-                records.setdefault(row["id"], {**row, "author_name": post.get("author_name"),
-                                              "post_title": post.get("title")})
+                if row["id"] in records:
+                    self.phone.control.metrics["comment_overlap"] += 1
+                    continue
+                records[row["id"]] = {**row, "author_name": post.get("author_name"),
+                                      "post_title": post.get("title")}
+            if page == 0 and not records and post.get("comments_total"):
+                continue
             if before == len(records) or (post.get("comments_total")
                                            and len(records) >= post["comments_total"]):
                 break

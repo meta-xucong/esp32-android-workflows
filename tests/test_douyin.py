@@ -87,6 +87,19 @@ def page(parts):
 
 
 class SearchTests(unittest.TestCase):
+    def test_folded_only_first_screen_uses_at_most_one_more_requested_screen(self):
+        folded = page('<node text="展开3条回复" clickable="true"/>')
+        readable = page("""<node class="android.widget.FrameLayout" content-desc="demo">
+            <node resource-id="app:id/avatar"/><node resource-id="app:id/title" text="a"/>
+            <node resource-id="app:id/content" text="body"/></node>""")
+        for screens, total, next_page, count, swipes in ((5, 8, folded, 0, 1), (2, 8, readable, 1, 1),
+                                                         (1, 8, readable, 0, 0), (4, None, readable, 0, 0)):
+            app, trace = session(b"", folded, b"", next_page)
+            rows = app.read_comments({"ref": "a", "comments_total": total}, (901, 990), screens)
+            self.assertEqual(len(rows), count)
+            self.assertEqual(sum("swipe" in c[-1] for c in trace.calls), swipes)
+            self.assertEqual([c[-1] for c in trace.calls if "tap" in c[-1]], ["input tap 901 990"])
+
     def test_search_and_read_collects_only_real_text_rows(self):
         card = """
         <node clickable="true" bounds="[10,420][480,1200]">
@@ -109,7 +122,9 @@ class SearchTests(unittest.TestCase):
         <node text="展开3条回复"/>
         """)
         profile = page('<node text="抖音号：001demo"/>')
-        app, trace = session(b"", page(card + card.replace("A city ride", "广告")),
+        stream = card.replace("A city ride", "stream").replace("<node text=\"demo\"",
+                    '<node content-desc="正在直播"/><node text="demo"')
+        app, trace = session(b"", page(card + card.replace("A city ride", "广告") + stream),
                              b"", b"", detail, b"", profile, b"", b"", comments, b"", comments)
         results = app.search(None, keyword="骑行", screens=1, limit=5)
         self.assertEqual(len(results["items"]), 1)
@@ -119,6 +134,10 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(post["author_ref"], "001demo")
         self.assertEqual(post["comments_total"], 52)
         self.assertEqual(len(post["comments"]), 1)
+        self.assertEqual(app.phone.control.metrics["comment_overlap"], 1)
+        self.assertEqual(app.phone.control.metrics["folded_labels"], 2)
+        self.assertEqual(app.phone.control.metrics["ad_badges"], 1)
+        self.assertEqual(app.phone.control.metrics["live_badges"], 1)
         self.assertEqual(post["comments"][0]["likes"], 37)
         self.assertIn(("shell", "input tap 915 1100"), trace.calls)
         self.assertNotIn(("shell", "input tap 915 870"), trace.calls)

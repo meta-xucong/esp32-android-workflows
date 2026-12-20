@@ -1,7 +1,24 @@
 """Bounded collection and re-location for scrollable two-column results."""
 
-from ..device.views import size
+import re
+
+from ..device.views import label, size
 from ..publishing import TargetUnavailable, unique
+
+
+BADGES = {"广告": "ad", "赞助": "ad", "直播": "live", "直播中": "live", "正在直播": "live"}
+FOLDED = re.compile(r"(?:展开|查看)\s*(?:更多|剩余)?\s*(?:\d+\s*条?)?\s*回复")
+
+
+def excluded_card(container, counters):
+    for node in container.iter("node"):
+        for field in ("text", "content-desc"):
+            kind = BADGES.get(node.get(field, "").strip())
+            if kind:
+                if counters is not None:
+                    counters[kind + "_badges"] += 1
+                return True
+    return False
 
 
 class NoteUnavailable(Exception):
@@ -20,7 +37,17 @@ class SearchList:
     def read_list(self):
         tree = self.phone.layout()
         self.width, self.height = size(tree)
-        self.visible = {card["ref"]: (card, point) for card, point in self.cards(tree)}
+        self.visible = {card["ref"]: (card, point)
+                        for card, point in self.cards(tree, counters=self.phone.control.metrics)}
+
+    def read_panel(self):
+        tree = self.phone.layout()
+        metrics = self.phone.control.metrics
+        metrics["comment_screens"] += 1
+        for node in tree.iter("node"):
+            if FOLDED.fullmatch(label(node)):
+                metrics["folded_labels"] += 1
+        return tree
 
     def scroll(self, direction):
         start, end = (0.82, 0.36) if direction > 0 else (0.36, 0.82)

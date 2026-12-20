@@ -85,16 +85,21 @@ def stats(work_dir, run_id=None):
         if not target:
             raise LookupError
         rid = target[0]["run_id"]
-        counters = Counter(dict.fromkeys(("device_calls", "host_calls", "layout_reads",
-                                         "screenshots", "reconnects", "retries"), 0))
-        elapsed = invocations = 0
-        for duration, raw in store.db.execute(
-                "SELECT elapsed_ms,counters FROM run_stats WHERE run_id=?", (rid,)):
-            elapsed += duration
-            invocations += 1
-            counters.update(json.loads(raw))
+        elapsed, invocations, counters = totals(store.db, rid)
         return {"status": "completed", "run_id": rid, "invocations": invocations,
                 **({"elapsed_ms": elapsed, **counters} if invocations else {})}
+
+
+def totals(db, rid):
+    counters = Counter(dict.fromkeys(("device_calls", "host_calls", "layout_reads",
+                                     "screenshots", "reconnects", "retries"), 0))
+    elapsed = invocations = 0
+    for duration, raw in db.execute(
+            "SELECT elapsed_ms,counters FROM run_stats WHERE run_id=?", (rid,)):
+        elapsed += duration
+        invocations += 1
+        counters.update(json.loads(raw))
+    return elapsed, invocations, counters
 
 
 def records(store, work_dir, run_id=None, active=False):

@@ -16,7 +16,8 @@ def browse(ctx, *, posts, count, match="", dwell_ms=1000, seconds=0, comment_scr
 
 def search(ctx, *, posts, keyword, screens, limit):
     matches = [item for item in posts if item.get("screen", 1) <= screens
-               and keyword.casefold() in item["title"].casefold() and not item.get("ad")]
+               and keyword.casefold() in item["title"].casefold()
+               and not item.get("ad") and item.get("kind") != "live"]
     matches.sort(key=lambda item: item.get("likes", 0), reverse=True)
     items = [{k: v for k, v in item.items() if k != "comments"} for item in matches[:limit]]
     return {"items": items, "visits": items}

@@ -42,6 +42,18 @@ def session(*responses):
 
 
 class SearchTests(unittest.TestCase):
+    def test_skip_promoted_and_live_badges_in_text_or_description(self):
+        posts = [card("A", "8")]
+        for badge in ("广告", "赞助", "直播", "直播中", "正在直播"):
+            posts.append(card("B", "200", True).replace("广告", badge))
+            posts.append(card("C", "220", True).replace('text="广告"', f'content-desc="{badge}"'))
+        app, trace = session(b"", screen(*posts))
+        found = app.search(None, keyword="a", screens=1, limit=10)
+        self.assertEqual([p["title"] for p in found["items"]], ["A"])
+        self.assertEqual(app.phone.control.metrics["ad_badges"], 4)
+        self.assertEqual(app.phone.control.metrics["live_badges"], 6)
+        self.assertEqual(len(trace.calls), 2)
+
     def test_bounded_search_deduplicates_excludes_ads_and_ranks(self):
         app, trace = session(b"",
             screen(card("A", "1.2万"), card("B", "2"), card("sponsor", "4万", ad=True)), b"",

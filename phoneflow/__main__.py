@@ -34,6 +34,13 @@ def parse_args(argv):
         batch.add_argument("--" + option, type=int)
     batch.add_argument("--fixture", type=Path)
     batch.add_argument("--faults", type=Path)
+    stress = commands.add_parser("stress", help="Measure read-only research. Synthetic by default")
+    stress.add_argument("--keyword", action="append", dest="keywords", help="Required for ADB")
+    stress.add_argument("--topics", type=int, help="Synthetic keyword count (default 8)")
+    stress.add_argument("--comments", type=int, help="Synthetic comments per post (default 50)")
+    stress.add_argument("--inject-faults", action="store_true", help="Offline timeouts in two parts")
+    for option, default in (("posts", 2), ("screens", 2), ("comment-screens", 2), ("seconds", 180)):
+        stress.add_argument("--" + option, type=int, default=default)
     commands.add_parser("presets", help="List available shortcuts")
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
     resume.add_argument("run_id")
@@ -98,13 +105,13 @@ def parse_args(argv):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-    for command in (run, resume, quick, listen, batch, collect, keepalive, input_test, draft):
+    for command in (run, resume, quick, listen, batch, stress, collect, keepalive, input_test, draft):
         binding = command.add_mutually_exclusive_group(required=command in (keepalive, input_test, draft))
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
     for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel,
-                    history, export, gaps, batch, stats, collect):
+                    history, export, gaps, batch, stress, stats, collect):
         command.add_argument("--work-dir", type=Path, default=Path("."))
     return parser.parse_args(argv)
 
@@ -165,6 +172,11 @@ def dispatch(args):
     if args.command == "recollect":
         return entry.recollect(args.work_dir, args.run_id, args.platform, args.ref,
                                screens=args.comment_screens, config=args.config, device=args.device)
+    if args.command == "stress":
+        from .stress import start
+        return start(args.work_dir, keywords=args.keywords, topics=args.topics, comments=args.comments,
+                     posts=args.posts, screens=args.screens, comment_screens=args.comment_screens,
+                     seconds=args.seconds, faults=args.inject_faults, device=args.device, config=args.config)
     if args.command == "batch":
         plan = json.loads(args.plan.read_text(encoding="utf-8-sig")) if args.plan else {}
         for field in ("keywords", "platforms", "posts", "screens", "comment_screens", "seconds"):
@@ -194,7 +206,7 @@ def main(argv=None):
         result = {"status": "interrupted"}
     except Exception as exc:
         result = {"status": "failed", "error": type(exc).__name__}
-    if args.command in {"batch", "resume"} and "parts" in result:
+    if args.command in {"batch", "resume", "stress"} and "parts" in result:
         parts = result.pop("parts")
         result["part_count"] = len(parts)
         result["parts_completed"] = sum(p["status"] == "completed" for p in parts)

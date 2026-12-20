@@ -20,6 +20,7 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             recover_device=None):
     control = control or Control()
     start, previous = time.monotonic(), control.metrics.copy()
+    cpu_start = time.process_time()
     foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
     identity = run_id or uuid4().hex
     with tasks.ownership(work_dir, identity), open_store(work_dir) as store:
@@ -43,8 +44,13 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
         elif part is not None:
             raise ValueError("Expected a batch")
         with tasks.managed(store, run_id, control):
+            runner = None
             try:
-                runner = Runner(store, run_id, work_dir, build_actions(snapshot), saved, control,
+                actions = build_actions(snapshot)
+                if "stress" in snapshot:
+                    from . import stress
+                    actions = {k: a for k, a in actions.items() if k in stress.ACTIONS and not a.publish}
+                runner = Runner(store, run_id, work_dir, actions, saved, control,
                                 foreground, permit=permit, mode=mode, recover_device=recover_device)
                 try:
                     if "batch" in snapshot:
@@ -61,5 +67,14 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                 result["parts"] = tasks.parts(store.db, run_id)
                 if result["status"] == "completed" and any(p["status"] != "completed" for p in result["parts"]):
                     result["status"] = "partial"
-            tasks.complete(store, result, round((time.monotonic() - start) * 1000), control.metrics - previous)
+            elapsed = round((time.monotonic() - start) * 1000)
+            counters = control.metrics - previous
+            if "stress" in snapshot and runner is not None:
+                counters["cpu_ms"] = round((time.process_time() - cpu_start) * 1000)
+                try:
+                    result["stress"] = stress.save(runner, snapshot, result, elapsed, counters)
+                except Exception as exc:
+                    # A locked or unwritable diagnostics file cannot invalidate saved reads.
+                    result["stress"] = {"error": type(exc).__name__}
+            tasks.complete(store, result, elapsed, counters)
         return result

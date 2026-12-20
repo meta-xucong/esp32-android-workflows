@@ -3,9 +3,10 @@
 import re
 
 from ..device.views import bounds, centre, label, number, reference, size
+from .cards import excluded_card
 
 
-def cards(root):
+def cards(root, *, counters=None):
     width, height = size(root)
     for node in root.iter("node"):
         if node.get("clickable") != "true" or len(node) == 0:
@@ -13,9 +14,9 @@ def cards(root):
         x, y, right, bottom = bounds(node)
         if not 0.36 * width < right - x < 0.59 * width or bottom - y < 0.10 * height:
             continue
-        fields = [n for n in node.iter("node") if n.get("text", "").strip()]
-        if any(label(n) in {"广告", "赞助"} for n in fields):
+        if excluded_card(node, counters):
             continue
+        fields = [n for n in node.iter("node") if n.get("text", "").strip()]
         author_index = next((i for i, n in enumerate(fields)
                              if n.get("clickable") == "true"), None)
         if not author_index:

@@ -104,6 +104,9 @@ def run(runner, snapshot, selected):
     control.deadline = min(control.deadline, time.monotonic() + spec["seconds"])
     parent = control.stop
     states = {p["id"]: p["status"] for p in tasks.parts(db, rid)}
+    # A stopped resume must not report the previous invocation's totals as current.
+    for name in ("combined", "report"):
+        runner.results.pop((name, "-"), None)
     try:
         for part in spec["parts"]:
             key = part["id"]
@@ -115,11 +118,13 @@ def run(runner, snapshot, selected):
                 db.execute("UPDATE batch_parts SET status='running' WHERE run_id=? AND part=?", (rid, key))
             control.stop = PartStop(parent, db, rid, key)
             state = "interrupted"
+            started = time.perf_counter_ns()
             try:
                 runner.run_steps(spec["templates"][part["platform"]], key + "/", part["params"])
                 if not runner.paused:
-                    errors = any(outcome.error_code for (step_id, _), outcome in runner.results.items()
-                                 if step_id.startswith(key + "/"))
+                    # Include earlier attempts on resume without scanning all prior groups.
+                    errors = db.execute("""SELECT 1 FROM steps WHERE run_id=? AND step_id GLOB ?
+                                           AND error_code IS NOT NULL LIMIT 1""", (rid, key + "/*")).fetchone()
                     state = "partial" if errors else "completed"
             except StopRequested:
                 if parent.is_set() or not control.stop.stopped:
@@ -127,11 +132,11 @@ def run(runner, snapshot, selected):
             finally:
                 control.stop = parent
                 runner.foreground.release()
+                if "stress" in snapshot:
+                    control.metrics[key + "_us"] += (time.perf_counter_ns() - started) // 1000
                 with db:
                     db.execute("UPDATE batch_parts SET status=? WHERE run_id=? AND part=?", (state, rid, key))
         # Only the pure aggregation and output steps are rebuilt on resume.
-        for name in ("combined", "report"):
-            runner.results.pop((name, "-"), None)
         values = groups(spec, tasks.parts(db, rid), runner.results)
         runner.run_steps(snapshot["flow"], params={"groups": values})
     finally:

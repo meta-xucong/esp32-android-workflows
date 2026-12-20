@@ -68,16 +68,20 @@ class Store:
         row = self.db.execute("SELECT snapshot FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise LookupError("No saved run")
+        return json.loads(row[0]), self.outcomes(run_id)
+
+    def outcomes(self, run_id, *, parts_only=False):
+        # Batch re-exports only need source records, not the duplicate combined payload.
+        where = " AND instr(step_id, '/') > 0" if parts_only else ""
         results = self.db.execute(
             """SELECT step_id, item_key, status, attempts, output, error_code
-               FROM steps WHERE run_id = ?""",
+               FROM steps WHERE run_id = ?""" + where,
             (run_id,),
         )
-        saved = {
+        return {
             (step, key): Outcome(status, attempts, json.loads(output) if output else None, error)
             for step, key, status, attempts, output, error in results
         }
-        return json.loads(row[0]), saved
 
     def save(self, run_id: str, step: dict, item_key: str, result: Outcome, *, reply_id=None):
         output = json.dumps(result.output) if result.output is not None else None

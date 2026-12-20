@@ -3,6 +3,7 @@
 import re
 
 from ..device.views import bounds, centre, label, number, reference, size
+from .cards import excluded_card
 
 
 def rid(node):
@@ -14,7 +15,7 @@ def metric(value):
     return number(match[0]) if match else None
 
 
-def cards(root):
+def cards(root, *, counters=None):
     width, height = size(root)
     for container in root.iter("node"):
         if container.get("clickable") != "true" or not len(container):
@@ -22,9 +23,9 @@ def cards(root):
         x, y, right, bottom = bounds(container)
         if not 0.35 * width < right - x < 0.60 * width or bottom - y < height * 0.08:
             continue
-        fields = [n for n in container.iter("node") if label(n)]
-        if any(label(n) in {"广告", "直播中", "赞助"} for n in fields):
+        if excluded_card(container, counters):
             continue
+        fields = [n for n in container.iter("node") if label(n)]
         title = next((n for n in fields if rid(n) == "desc"), None)
         likes = next((n for n in fields if "喜欢" in n.get("content-desc", "")), None)
         if title is None or likes is None:

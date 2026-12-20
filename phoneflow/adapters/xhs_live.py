@@ -104,9 +104,11 @@ class Xiaohongshu(SearchList):
                 end = 0.51 if video else 0.32
                 self.phone.swipe(x, self.height * 0.82, x, self.height * end, 600)
                 self.phone.pause(0.6)
-            tree = self.phone.layout()
+            tree = self.read_panel()
             before = len(records)
             for row in ui.comments(tree, post["ref"]):
+                if row["id"] in records:
+                    self.phone.control.metrics["comment_overlap"] += 1
                 records.setdefault(row["id"], row)
             # An image-only first screen can precede readable comments. Spend at
             # most one more of the requested screens without tapping the panel again.

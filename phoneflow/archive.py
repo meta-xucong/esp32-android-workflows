@@ -100,20 +100,20 @@ def snapshot(work_dir, run_id):
     with open_store(work_dir) as store:
         db = store.db
         db.execute("BEGIN")
-        row = db.execute("SELECT snapshot FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        row = db.execute("""SELECT json_extract(snapshot,'$.flow'), json_extract(snapshot,'$.batch')
+                            FROM runs WHERE run_id=?""", (run_id,)).fetchone()
         if row is None:
             raise LookupError("No saved run")
-        snapshot_data = json.loads(row[0])
-        flow = snapshot_data["flow"]
+        flow = json.loads(row[0])
         state = next(tasks.records(store, work_dir, run_id))[0]["status"]
         steps = db.execute(
             """SELECT action,item_key,output FROM steps WHERE run_id=? AND status='completed'
                AND output IS NOT NULL ORDER BY rowid""", (run_id,))
         keyword = flow.get("params", {}).get("keyword", "")
-        if "batch" in snapshot_data:
+        if row[1] is not None:
             from .batch import groups
-            _, saved = store.load(run_id)
-            inputs = groups(snapshot_data["batch"], tasks.parts(db, run_id), saved)
+            saved = store.outcomes(run_id, parts_only=True)
+            inputs = groups(json.loads(row[1]), tasks.parts(db, run_id), saved)
             data, flat = local.research(None, groups=inputs), []
         else:
             data, flat = _observations(((a, k, json.loads(s)) for a, k, s in steps), keyword)
