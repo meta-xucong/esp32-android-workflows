@@ -63,6 +63,9 @@ def parse_args(argv):
     stop.add_argument("--part", help="Stop a running or queued batch part")
     listen = commands.add_parser("listen", help="Handle bounded button events or replay a fixture")
     info = commands.add_parser("board-info", help="Query the M6 board without starting a phone task")
+    keepalive = commands.add_parser("keepalive", help="Send bounded, idle-only ADB traffic without screen input")
+    keepalive.add_argument("--seconds", type=int, default=7200, help="Total duration, default two hours")
+    keepalive.add_argument("--interval", type=int, default=60, help="Seconds between attempts, default 60")
     info.add_argument("--config", type=Path, default=Path("config/local.toml"))
     listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
     listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
@@ -87,8 +90,8 @@ def parse_args(argv):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-    for command in (run, resume, quick, listen, batch, collect):
-        binding = command.add_mutually_exclusive_group()
+    for command in (run, resume, quick, listen, batch, collect, keepalive):
+        binding = command.add_mutually_exclusive_group(required=command is keepalive)
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
@@ -141,6 +144,9 @@ def dispatch(args):
         args.device = local["device"]["alias"]
         if not args.device:
             raise ValueError("Missing device alias")
+    if args.command == "keepalive":
+        from .keepalive import run
+        return run(args.config, args.device, seconds=args.seconds, interval=args.interval)
     if args.command == "recollect":
         return entry.recollect(args.work_dir, args.run_id, args.platform, args.ref,
                                screens=args.comment_screens, config=args.config, device=args.device)

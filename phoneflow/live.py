@@ -42,18 +42,23 @@ def registry(phone, apps):
     }
 
 
-def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None):
+def binding(config, alias):
     settings = tomllib.loads(config.read_text(encoding="utf-8"))
     device = settings.get("device", {})
     if (device.get("driver") != "adb" or alias != device.get("alias")
             or not device.get("serial")):
         raise DeviceNotConfigured
+    serial = device["serial"]
+    service = device.get("wireless_service") or bound_service(serial)
+    return settings, serial, service
+
+
+def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None):
+    settings, serial, service = binding(config, alias)
     limits = settings.get("execution", {})
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
-    serial = device["serial"]
-    service = device.get("wireless_service") or bound_service(serial)
-    phone = Android.adb(device.get("adb_path", "adb"), serial, control, wireless_service=service)
+    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, mode="adb", alias=alias,
         build_actions=lambda _: registry(phone, settings.get("apps", {})),
