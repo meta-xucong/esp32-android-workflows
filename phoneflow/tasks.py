@@ -82,7 +82,8 @@ def records(store, work_dir, run_id=None, active=False):
         sql += " WHERE r.run_id=?"
     elif active:
         sql += " WHERE r.status='running'"
-    sql += " ORDER BY r.created_at DESC"
+    # Two processes can insert on the same system clock tick.
+    sql += " ORDER BY r.created_at DESC, r.rowid DESC"
     if not active:
         sql += " LIMIT 1"
     for rid, workflow, status, generation, stop, summary in store.db.execute(

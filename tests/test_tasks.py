@@ -107,3 +107,10 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(tasks.status(self.root, rid)["status"], "interrupted")
         self.assertEqual(tasks.stop(self.root)["status"], "not_running")
         self.assertEqual(entry.launch(self.root, run_id=rid)["status"], "completed")
+
+    def test_same_clock_tick_returns_last_inserted_task(self):
+        with patch("phoneflow.storage.timestamp", return_value="same"), open_store(self.root) as store:
+            snapshot = {"flow": {"name": "sample", "steps": []}, "fixture": {}}
+            store.create(snapshot, "older")
+            store.create(snapshot, "newer")
+        self.assertEqual(tasks.status(self.root)["run_id"], "newer")
