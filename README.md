@@ -2,7 +2,9 @@
 
 把一次手机操作请求交给电脑，在本地连续执行，最后返回一条摘要和结果文件。目标平台为微信、小红书和抖音。手机操作通过 ADB 实现，ESP32 可以作为独立的实体按键入口。
 
-**M9.3 中文输入已完成系统搜索框实测。** 在一台 Android 15 手机上支持中文、标点、中英混排和单个表情。小红书、抖音的评论和指定回复已通过模拟回归。运行 `python -m phoneflow input-test --configured` 可独立复测，不会发布内容。详见 [M9.3 构建与测试](docs/m93-input.md)。
+**M9.5 已在小红书与抖音的普通评论框和指定回复框完成[中文草稿实测](docs/draft-test.md)。** 每个输入框各两次写入、读回、清空，未发布。M9.4 的 `draft-test` 独立于发布流程。升级后先重建输入组件。
+
+**M9.3 中文输入已完成系统搜索框实测。** 在一台 Android 15 手机上支持中文、标点、中英混排和单个表情。运行 `python -m phoneflow input-test --configured` 可独立复测，不会发布内容。详见 [M9.3 构建与测试](docs/m93-input.md)。
 
 **M9 第一轮只读真机联调已完成。** 新增 `recollect`，可以按原任务中保存的作品引用补采。已实测 ESP32 长按停止、断线恢复、批次按项续跑和双平台合并。详见 [M9 操作与实测](docs/m9-device-validation.md)。
 
@@ -12,7 +14,7 @@
 
 **M6 已接入本地 Skill、Windows 快捷方式和 ESP32 串口事件。** 在一块 ESP32-S3 N16R8 和一台 Android 手机上实测了按键启动、长按停止、再次启动及双平台导表。双击[离线演示](shortcuts/00-离线演示.cmd)可用合成数据生成 Excel。也可以在项目虚拟环境运行 `python tools/install_skill.py` 安装技能。入口与按键使用方法见 [M6 指南](docs/entrypoints.md)。
 
-普通命令默认离线。`--configured`、`--device` 或标注为手机操作的快捷方式会使用本机 ADB 配置。消息和评论需要单独的 [M5 本地请求](docs/publishing.md)。微信分享和作品评论已在一台手机上提交，指定回复只做了离线测试。各阶段范围见[开发计划](docs/roadmap.md)。
+普通命令默认离线。`--configured`、`--device` 或标注为手机操作的快捷方式会使用本机 ADB 配置。消息和评论需要单独的 [M5 本地请求](docs/publishing.md)。微信分享和数字短评已有真机提交记录，指定回复只在真机上测试到清空草稿。各阶段范围见[开发计划](docs/roadmap.md)。
 
 ## 一次命令导出两平台样本
 

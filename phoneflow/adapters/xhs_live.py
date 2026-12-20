@@ -5,7 +5,7 @@ from urllib.parse import quote
 from ..device.android import LayoutUnavailable
 from ..device.commands import CommandTimeout
 from ..runner import Action
-from ..device.views import centre, label
+from ..device.views import bounds, centre, label
 from ..publishing import TargetUnavailable, unique
 from .composer import Composer, reply_target, title_matches
 from .cards import SearchList
@@ -29,16 +29,34 @@ class Xiaohongshu(SearchList):
         }
 
     def comment_detail(self, target):
+        return self._comment_detail(target, draft=False, reveal=False)
+
+    def _comment_detail(self, target, *, draft, reveal):
         tree = self.phone.layout()
         profile, panel, _, video = ui.detail(tree, target["author_name"])
         nodes = [n for n in tree.iter("node") if n.get("package") == PACKAGE and label(n)]
         if not profile or not panel or not any(label(n) == target["author_name"] for n in nodes):
             raise TargetUnavailable
-        if not any(title_matches(target["title"], label(n)) for n in nodes
-                   if (not video and centre(n)[1] < self.height * .85)
-                   or n.get("resource-id", "").endswith("/noteContentText")):
-            raise TargetUnavailable
-        return nodes, panel
+        if any(title_matches(target["title"], label(n)) for n in nodes
+               if (not video and centre(n)[1] < self.height * .85)
+               or n.get("resource-id", "").endswith("/noteContentText")):
+            return nodes, panel
+        if draft and not video:
+            # A card may concatenate a short headline and the first sentence.
+            blocks = [n for n in nodes if n.get("text") and bounds(n)[1] < self.height * .9]
+            for head, body in zip(blocks, blocks[1:]):
+                x, _, _, bottom = bounds(head)
+                left, top, _, _ = bounds(body)
+                if (abs(x - left) <= self.width * .04 and 0 <= top - bottom < self.height * .09
+                        and title_matches(target["title"], label(head) + label(body))):
+                    return nodes, panel
+            if reveal:
+                # Only after a matching author's photo has hidden the caption.
+                self.phone.swipe(self.width * .51, self.height * .72,
+                                 self.width * .51, self.height * .37, 520)
+                self.phone.pause(.65)
+                return self._comment_detail(target, draft=True, reveal=False)
+        raise TargetUnavailable
 
     def reply_rows(self, target):
         _, panel = self.comment_detail(target)
@@ -135,3 +153,10 @@ class Xiaohongshu(SearchList):
         note = self.collect(ctx, target, 0, True)
         author = {"name": note["author_name"], "author_ref": note["author_ref"]}
         return {"author": author, "authors": [author]}
+
+
+class DraftNotes(Xiaohongshu):
+    """Extra caption handling is limited to the non-publishing diagnostic."""
+
+    def comment_detail(self, target):
+        return self._comment_detail(target, draft=True, reveal=True)

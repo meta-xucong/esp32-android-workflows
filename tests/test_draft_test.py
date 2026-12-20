@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 from phoneflow import draft_test
 from phoneflow.__main__ import main, parse_args
+from phoneflow.adapters.xhs_live import DraftNotes, Xiaohongshu
+from phoneflow.device.android import Android
 from phoneflow.device.commands import CommandTimeout, Control, DeviceOffline, Scripted, StopRequested
 from phoneflow.device.queue import Foreground
 from phoneflow.device.text_input import DRAFT_COMMAND
@@ -67,14 +69,14 @@ def panel(platform):
                 'clickable="true" focused="false" bounds="[10,1800][400,1900]"/>')
 
 
-def form(platform, kind, hint=None):
+def form(platform, kind, hint=None, enabled=False):
     package = draft_test.APPS[platform][1]
     if hint is None:
         hint = "说点什么..." if kind == "comment" else "回复 @示例网友："
     return page(f'<node package="{package}" class="android.widget.EditText" focused="true" '
                 f'text="{hint}" bounds="[50,800][900,1000]"/>'
                 f'<node package="{package}" class="android.widget.TextView" text="发送" '
-                'enabled="false" bounds="[800,1050][900,1150]"/>')
+                f'enabled="{str(enabled).lower()}" bounds="[800,1050][900,1150]"/>')
 
 
 class DraftTests(unittest.TestCase):
@@ -93,14 +95,14 @@ class DraftTests(unittest.TestCase):
         for name in ("Composer.prepare", "send_point"):
             self.enterContext(patch("phoneflow.adapters.composer." + name, side_effect=AssertionError))
 
-    def scripted(self, platform, kind, *, hint=None, ack=OK):
+    def scripted(self, platform, kind, *, hint=None, ack=OK, enabled=False):
         responses = [b"", results(platform), b""]
         if platform == "douyin":
             responses.append(b"")
         responses.append(detail(platform))
         if platform == "douyin" or kind == "reply":
             responses.extend((b"", panel(platform)))
-        fake = Scripted(*responses, b"", form(platform, kind, hint), ack)
+        fake = Scripted(*responses, b"", form(platform, kind, hint, enabled), ack)
         self.process.return_value = fake
         return fake
 
@@ -140,7 +142,7 @@ class DraftTests(unittest.TestCase):
 
     def test_wrong_recipient_and_existing_drafts_are_untouched(self):
         for kind, hint in (("reply", "回复 @示例网友2："), ("comment", "私人草稿")):
-            fake = self.scripted("xhs", kind, hint=hint)
+            fake = self.scripted("xhs", kind, hint=hint, enabled=True)
             result = self.run_case(kind=kind)
             self.assertEqual(result["draft"], "untouched")
             self.assertFalse(any(fake.inputs))
@@ -148,6 +150,34 @@ class DraftTests(unittest.TestCase):
         result = self.run_case("douyin", "reply")
         self.assertEqual((result["draft"], result["error"]), ("untouched", "DraftInUse"))
         self.assertEqual(fake.calls[-1], ("shell", "-T", DRAFT_COMMAND))
+
+    def test_rotating_xhs_hint_and_disabled_send_still_respect_android_draft_check(self):
+        self.scripted("xhs", "comment", hint="变化的评论框提示语")
+        self.assertEqual(self.run_case()["draft"], "cleared")
+        self.scripted("xhs", "comment", hint="私人草稿", ack=b"IllegalStateException: draft-in-use")
+        self.assertEqual(self.run_case()["draft"], "untouched")
+        self.scripted("xhs", "comment", hint="回复 @其他人：")
+        self.assertEqual(self.run_case()["stage"], "editor")
+
+    def test_photo_caption_recovery_is_bounded_and_diagnostic_only(self):
+        target = {"author_name": SAMPLE_AUTHOR, "title": TITLE + " 映着群山倒影的湖面"}
+        hidden = detail("xhs").replace(TITLE.encode(), b"")
+        body = '<node package="com.xingin.xhs" text="映着群山倒影的湖面" bounds="[10,970][500,1200]"/>'
+        split = detail("xhs").replace(b'<node package="com.xingin.xhs" text="' + "说点".encode(),
+                                      body.encode() + b'<node package="com.xingin.xhs" text="' + "说点".encode())
+        for cls, reads, success in ((DraftNotes, [hidden, b"", split], True),
+                                    (DraftNotes, [hidden, b"", hidden], False),
+                                    (DraftNotes, [split], True), (Xiaohongshu, [split], False)):
+            fake = Scripted(*reads)
+            app = cls(Android(fake, Control()), {})
+            app.width, app.height = 1000, 2000
+            if success:
+                self.assertEqual(app.comment_entry(target, None), ((205, 1850), None))
+            else:
+                with self.assertRaises(TargetUnavailable):
+                    app.comment_entry(target, None)
+            self.assertEqual(len(fake.calls), len(reads))
+            self.assertLessEqual(sum("input swipe" in op[-1] for op in fake.calls), 1)
 
     def test_target_file_cannot_redirect_a_reply_to_another_post_or_comment(self):
         path = self.root / "target.json"

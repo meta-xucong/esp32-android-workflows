@@ -11,8 +11,8 @@ from .device.text_input import DraftInUse, helper_input
 from .live import binding
 from .publishing import TargetUnavailable
 
-APPS = {"xhs": (xhs_live.Xiaohongshu, xhs_live.PACKAGE, xhs_live.HINTS),
-        "douyin": (douyin_live.Douyin, douyin_live.PACKAGE, None)}
+APPS = {"xhs": (xhs_live.DraftNotes, xhs_live.PACKAGE),
+        "douyin": (douyin_live.Douyin, douyin_live.PACKAGE)}
 
 
 def _selection(platform, kind, keyword, target_file):
@@ -61,7 +61,7 @@ def _reply_entry(app, target, selected):
 def run(config, alias, *, platform, kind, keyword=None, target_file=None, stop=None):
     target, selected = _selection(platform, kind, keyword, target_file)
     settings, serial, service = binding(config, alias)
-    adapter, package, hints = APPS[platform]
+    adapter, package = APPS[platform]
     control = Control(run_timeout=65, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
                       stop=stop)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
@@ -84,7 +84,9 @@ def run(config, alias, *, platform, kind, keyword=None, target_file=None, stop=N
         else:
             point, name = app.comment_entry(target, None)
         result["stage"] = "editor"
-        open_editor(phone, package, hints, point, reply=kind == "reply", name=name)
+        # Both apps rotate the focused editor's placeholder. Require an inactive Send
+        # control for a top-level draft. Android then distinguishes a hint from text.
+        open_editor(phone, package, None, point, reply=kind == "reply", name=name)
         result.update(stage="exercise", draft="unknown")
         phone.exercise_draft(payload)
         # No subsequent device call, even on success. A diagnostic never submits.

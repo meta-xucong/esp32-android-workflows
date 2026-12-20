@@ -42,6 +42,8 @@ python -m phoneflow run examples/publish/xhs-comment.yaml --device lab --permit 
 
 两平台已有数字短评的真机提交记录。M9.3 为评论和指定回复加入了[中文输入组件](m93-input.md)，已在系统设置搜索框上实测。单行可打印 ASCII 仍使用 Android `input text`，保留序列 `%s` 除外。输入法可能重新组合文字。编辑内容不同或已有草稿时不提交。微信通过原分享入口传递文字。
 
+测试输入和清空时使用 [M9.4 独立草稿入口](draft-test.md)。它不接受授权文件，不生成提交动作。本文下面的提交状态只适用于发布工作流。
+
 ## 如何解释执行结果
 
 | 摘要 | 含义 |
