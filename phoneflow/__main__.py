@@ -4,9 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-import yaml
-
-from . import live, offline
+from . import live, offline, workflows
 
 DEFAULT_FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "fixtures" / "review.json"
 EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130}
@@ -37,7 +35,7 @@ def main(argv=None):
     try:
         snapshot = None
         if args.command == "run":
-            snapshot = {"flow": yaml.safe_load(args.workflow.read_text(encoding="utf-8"))}
+            snapshot = {"flow": workflows.load(args.workflow)}
             for assignment in args.param:
                 name, value = assignment.split("=", 1)
                 params = snapshot["flow"]["params"]

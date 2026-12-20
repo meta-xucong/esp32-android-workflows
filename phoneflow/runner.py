@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from .device.commands import BudgetExpired, Control, DeviceOffline, StopRequested
 from .device.queue import Foreground
@@ -109,11 +110,17 @@ class Runner:
         finally:
             self.foreground.release()
 
-    def run_steps(self, flow):
-        scope = {"params": flow.get("params", {})}
-        for step in flow["steps"]:
+    def run_steps(self, flow, prefix="", params=None):
+        scope = {"params": {**flow.get("params", {}), **(params or {})}}
+        for spec in flow["steps"]:
             if self.control.stop.is_set():
                 raise StopRequested
+            name = spec["id"]
+            step = {**spec, "id": prefix + name}
+            if "workflow" in step:
+                if not self.paused:
+                    self.run_child(step, name, scope)
+                continue
             action = self.actions.get(step["action"])
             if action is None:
                 self.record(step, "-", Outcome("skipped", 0, error_code="unsupported_action"))
@@ -125,13 +132,41 @@ class Runner:
             try:
                 if not action.finalize:
                     self.control.remaining()
-                self.run_step(step, action, scope)
+                self.run_step(step, name, action, scope)
             except (DeviceOffline, BudgetExpired) as exc:
                 self.foreground.release()
                 self.paused = type(exc).__name__
+        return resolve(flow.get("outputs", {}), scope, allow_missing=True)
 
-    def run_step(self, step, action, scope):
-        name = step["id"]
+    def run_child(self, step, name, scope):
+        child = step["workflow"]
+        loop = "foreach" in step
+        try:
+            items = resolve(step["foreach"], scope) if loop else [None]
+        except KeyError:
+            self.record({**step, "action": "workflow"}, "-", Outcome("skipped", 0, error_code="missing_input"))
+            return
+        scope[name] = {k: [] for k in child.get("outputs", {})}
+        for position, item in enumerate(items):
+            if self.paused:
+                break
+            try:
+                key = str(item["ref"]) if loop else "-"
+                args = resolve(step.get("args", {}), {**scope, "item": item})
+            except (KeyError, TypeError):
+                self.record({**step, "action": "workflow"}, f"missing:{position}",
+                            Outcome("skipped", 0, error_code="missing_input"))
+                continue
+            part = "[" + quote(key, safe="") + "]" if loop else ""
+            outputs = self.run_steps(child, step["id"] + part + "/", args)
+            if not loop:
+                scope[name] = outputs
+            else:
+                for field, value in outputs.items():
+                    if value is not None:
+                        scope[name][field].extend(value if isinstance(value, list) else [value])
+
+    def run_step(self, step, name, action, scope):
         if "foreach" not in step:
             result = self.perform(step, action, scope)
             if result is not None:
