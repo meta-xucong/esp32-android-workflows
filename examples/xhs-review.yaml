@@ -11,4 +11,4 @@ steps:
     args: { target: "$item.ref", screens: "$params.comment_screens" }
   - id: report
     action: report.notes
-    args: { items: "$posts.items", notes: "$reviews.notes" }
+    args: { items: "$posts.items", notes: "$reviews.notes", limit: "$params.posts" }

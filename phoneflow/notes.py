@@ -22,7 +22,7 @@ li::marker{font-variant-numeric:tabular-nums;color:#738883}
 """
 
 GAPS = {
-    "author_id_unavailable": "主页未读取到公开小红书号",
+    "author_id_unavailable": "主页未读取到公开账号",
     "not_read": "本篇未完成读取",
     "no_visible_text": "本次未采到可见评论文字",
 }
@@ -54,6 +54,10 @@ def render(notes):
         if note.get("gaps"):
             parts.append("<em>" + "，".join(text(GAPS.get(g, g)) for g in note["gaps"]) + "</em>")
         if rows:
-            parts.append("<ol>" + "".join(f"<li>{text(row['text'])}</li>" for row in rows) + "</ol>")
+            parts.append("<ol>")
+            for row in rows:
+                source = "<small>补采　</small>" if row.get("sample_origin") == "supplement" else ""
+                parts.append(f"<li>{source}{text(row['text'])}</li>")
+            parts.append("</ol>")
         parts.append("</details></section>")
     return "".join(parts) + "</body></html>"

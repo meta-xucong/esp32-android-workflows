@@ -2,6 +2,7 @@
 
 import json
 
+from . import quality
 from .notes import render
 from .runner import Action
 
@@ -17,16 +18,7 @@ def registry():
 
 
 def merge(ctx, *, sources):
-    rows, seen = [], set()
-    for source in sources:
-        for row in source or []:
-            if row.get("id") not in (None, ""):
-                key = (row["platform"], row["post_ref"], row["id"])
-                if key in seen:
-                    continue
-                seen.add(key)
-            rows.append(row)
-    return {"rows": rows}
+    return {"rows": list(quality.unique_rows(row for source in sources for row in source or []))}
 
 
 def research(ctx, *, groups):
@@ -63,23 +55,16 @@ def report_json(ctx, *, rows):
     return {"path": str(path), "count": len(rows)}
 
 
-def report_notes(ctx, *, items, notes):
-    by_ref = {n["ref"]: n for n in notes or []}
-    results = []
-    for item in items or []:
-        note = by_ref.get(item["ref"])
-        if note is None:
-            results.append({**item, "comments": [], "gaps": ["not_read"]})
-            continue
-        gaps = []
-        if not note.get("author_ref"):
-            gaps.append("author_id_unavailable")
-        if not note["comments"] and note["comments_total"] != 0:
-            gaps.append("no_visible_text")
-        results.append({**note, "gaps": gaps})
+def report_notes(ctx, *, items, notes, limit=None):
+    source = next((n["platform"] for n in (notes or items or []) if n.get("platform")), "xhs")
+    data = research(ctx, groups=[{"platform": source, "items": items, "notes": notes}])
+    return write_notes(ctx, data, limit)
+
+
+def write_notes(ctx, data, limit=None):
+    results = quality.notes(data)
     result = report_json(ctx, rows=results)
-    result["comments"] = sum(len(n["comments"]) for n in results)
-    result["gaps"] = sum(bool(n["gaps"]) for n in results)
+    result.update(quality.metrics(results, data["platforms"], limit))
     view = ctx.output_dir / "review.html"
     try:
         temp = view.with_suffix(".html.tmp")

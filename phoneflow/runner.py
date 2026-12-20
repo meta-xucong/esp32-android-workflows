@@ -290,7 +290,9 @@ class Runner:
             "run_id": self.run_id,
             "status": status or ("partial" if errors or unread else "completed"),
             "rows": report.get("count", 0),
-            **{key: report[key] for key in ("comments", "gaps", "html", "posts", "by_platform") if key in report},
+            **{key: report[key] for key in ("comments", "gaps", "html", "posts", "by_platform",
+                                           "posts_by_platform", "requested", "gap_counts", "zero_comments",
+                                           "empty_sources") if key in report},
             **({"visited": sum(r.output.get("visited", 0) for r in outcomes if r.output)}
                if any(r.output and "visited" in r.output for r in outcomes) else {}),
             **({"unread": unread}

@@ -9,6 +9,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from . import quality
+
 NAMES = {"douyin": "抖音", "xhs": "小红书"}
 TEAL, NAVY = "11695F", "19334A"
 
@@ -63,20 +65,22 @@ def sheet(book, name, title, hint, columns, records, *, freeze="B5"):
     return ws
 
 
-def export(ctx, *, rows, items=None, platforms=None, keyword=""):
-    rows = rows or []
+def export(ctx, *, rows, items=None, platforms=None, keyword="", limit=None):
+    rows = list(quality.unique_rows(rows or []))
     posts = {(p["platform"], p["ref"]): p for p in (items or [])}
     counts = Counter()
     for row in rows:
         key = row["platform"], row["post_ref"]
-        posts.setdefault(key, {"title": row.get("post_title"), "author_name": row.get("author_name"),
+        posts.setdefault(key, {"platform": key[0], "ref": key[1],
+                               "title": row.get("post_title"), "author_name": row.get("author_name"),
                                "author_ref": row.get("author_ref")})
         counts[key] += 1
-    totals = {p: 0 for p in platforms or []}
-    notes, detail, gaps = [], [], 0
+    records = quality.notes({"items": posts.values(), "rows": rows})
+    stats = quality.metrics(records, platforms or [], limit)
+    totals, gaps = stats["by_platform"], stats["gaps"]
+    notes, detail = [], []
     for (source, ref), post in posts.items():
         sampled = counts[source, ref]
-        totals[source] = totals.get(source, 0) + sampled
         total = post.get("comments_total")
         if post.get("read") is False:
             state = "未完成读取"
@@ -84,8 +88,11 @@ def export(ctx, *, rows, items=None, platforms=None, keyword=""):
             state = "未见文字" if total != 0 else "页面显示零评论"
         else:
             state = "已抽样"
-        gaps += int(state in {"未完成读取", "未见文字"})
         account = post.get("author_ref")
+        if post.get("read") is not False and not account:
+            state += " · 缺公开账号"
+        if post.get("author_origin") == "supplement":
+            state += " · 账号补采"
         notes.append((NAMES.get(source, source), post.get("title"), post.get("author_name"),
                       str(account) if account is not None else None, post.get("likes"),
                       total, sampled, state, str(ref)))
@@ -94,21 +101,23 @@ def export(ctx, *, rows, items=None, platforms=None, keyword=""):
         post = posts[source, ref]
         detail.append((NAMES.get(source, source), row.get("text"), row.get("likes"),
                        post.get("author_name"), post.get("title"), str(ref),
-                       str(row["id"]) if row.get("id") is not None else None))
+                       str(row["id"]) if row.get("id") is not None else None,
+                       "补采" if row.get("sample_origin") == "supplement" else "首轮"))
 
     summary = []
     for platform, count in totals.items():
         selected = [ref for p, ref in posts if p == platform]
         sampled = sum(bool(counts[platform, ref]) for ref in selected)
         summary.append((NAMES.get(platform, platform), len(selected), sampled, count,
-                        len(selected) - sampled, "已选取作品" if selected else "无可用作品"))
+                        len(selected) - sampled, "已选取作品" if selected else "无可用作品",
+                        stats.get("requested", {}).get(platform)))
     book = Workbook()
     book.remove(book.active)
     title = f"{keyword} · 公开评论抽样" if keyword else "公开评论抽样"
     overview = sheet(book, "采集概览", title,
                      f"选取 {len(posts)} 篇作品    /    采集 {len(rows)} 条可见文字    /    {gaps} 篇存在读取缺口",
                      [("来源", 16), ("选取作品", 16), ("有文字的作品", 19), ("采集评论", 16),
-                      ("无文字的作品", 19), ("采集状态", 22)], summary)
+                      ("无文字的作品", 19), ("采集状态", 22), ("请求上限", 15)], summary)
     foot = len(summary) + 7
     for i, line in enumerate((
             "阅读说明    按来源、作品及评论引用去重。样本只覆盖指定屏数，不能代表平台整体观点。",
@@ -124,11 +133,11 @@ def export(ctx, *, rows, items=None, platforms=None, keyword=""):
            ("页面评论数", 16), ("采集条数", 14), ("采集情况", 22), ("作品引用", 28)], notes)
     sheet(book, "评论原文", f"评论原文 · {len(rows)} 条", "按来源或作品筛选。评论内容是公开页面展示的原文，未经事实核实。",
           [("来源", 13), ("评论文字", 72), ("评论获赞", 14), ("作品博主", 24),
-           ("作品标题", 42), ("作品引用", 27), ("评论引用", 27)], detail)
+           ("作品标题", 42), ("作品引用", 27), ("评论引用", 27), ("采样轮次", 14)], detail)
 
     ctx.output_dir.mkdir(parents=True, exist_ok=True)
     path = ctx.output_dir / "review.xlsx"
     temp = path.with_suffix(".tmp.xlsx")
     book.save(temp)
     temp.replace(path)
-    return {"path": str(path), "count": len(rows), "posts": len(posts), "by_platform": totals, "gaps": gaps}
+    return {"path": str(path), "count": len(rows), **stats}

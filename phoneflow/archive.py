@@ -2,12 +2,11 @@
 
 import json
 import sqlite3
-from collections import defaultdict
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
-from . import local, tasks
+from . import local, quality, tasks
 from .storage import open_store
 
 
@@ -105,14 +104,25 @@ def snapshot(work_dir, run_id):
                     data["platforms"].append(group["platform"])
     style = ("xlsx" if "report.xlsx" in actions else "notes" if "report.notes" in actions
              else "rows" if "data.merge" in actions else "items" if "report.json" in actions else "xlsx")
-    return {"source_status": state, "data": data, "keyword": keyword, "style": style, "flat": flat}
+    return {"source_status": state, "data": data, "keyword": keyword, "style": style, "flat": flat,
+            "limit": flow.get("params", {}).get("posts")}
 
 
-def as_notes(data):
-    grouped = defaultdict(list)
-    for row in data["rows"]:
-        grouped[row["platform"], row["post_ref"]].append(row)
-    return [{**p, "comments": grouped[p["platform"], p["ref"]]} for p in data["items"]]
+def gaps(work_dir, run_id):
+    try:
+        saved = snapshot(work_dir, run_id)
+        data = saved["data"]
+        notes = quality.notes(data)
+        missing = [{"platform": n["platform"], "ref": n["ref"], "gaps": n["gaps"]}
+                   for n in notes if n["gaps"]]
+        folder = version_dir(work_dir, run_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "gaps.json"
+        path.write_text(json.dumps(missing, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"status": "completed", "run_id": run_id, "path": str(path),
+                **quality.metrics(notes, data["platforms"], saved["limit"])}
+    except (OSError, LookupError, NoObservations, sqlite3.Error) as exc:
+        return {"status": "failed", "run_id": run_id, "error": type(exc).__name__}
 
 
 def version_dir(work_dir, run_id):
@@ -127,22 +137,24 @@ def write(ctx, saved, fmt):
     if fmt == "auto":
         fmt = "xlsx" if style == "xlsx" else "json"
     if fmt == "xlsx":
-        return local.report_excel(ctx, **data, keyword=saved["keyword"])
+        return local.report_excel(ctx, **data, keyword=saved["keyword"], limit=saved["limit"])
     if fmt == "html" or style == "notes":
-        notes = as_notes(data)
-        report = local.report_notes(ctx, items=notes, notes=[n for n in notes if n.get("read")])
+        report = local.write_notes(ctx, data, saved["limit"])
         if fmt == "html":
             if not report.get("html"):
                 raise OSError("HTML export failed")
             report["json"], report["path"] = report["path"], report["html"]
         return report
-    rows = saved["flat"] if style == "items" else data["rows"] if style == "rows" else as_notes(data)
+    rows = saved["flat"] if style == "items" else data["rows"] if style == "rows" else quality.notes(data)
     return local.report_json(ctx, rows=rows)
 
 
-def export(work_dir, run_id, *, fmt="auto"):
+def export(work_dir, run_id, *, fmt="auto", supplements=()):
     try:
         saved = snapshot(work_dir, run_id)
+        added = quality.supplement(saved["data"], supplements) if supplements else {}
+        if supplements and saved["style"] == "items":
+            saved["style"] = "notes"
         for attempt in range(2):
             try:
                 ctx = SimpleNamespace(output_dir=version_dir(work_dir, run_id))
@@ -154,9 +166,9 @@ def export(work_dir, run_id, *, fmt="auto"):
     except (OSError, LookupError, NoObservations, sqlite3.Error) as exc:
         return {"status": "failed", "run_id": run_id, "error": type(exc).__name__}
     data = saved["data"]
-    partial = saved["source_status"] != "completed" or report.get("gaps")
+    stats = quality.metrics(quality.notes(data), data["platforms"], saved["limit"])
+    partial = saved["source_status"] != "completed" or stats["gaps"] or added.get("unmatched")
     return {"status": "partial" if partial else "completed", "source_status": saved["source_status"],
-            "run_id": run_id, "posts": len(data["items"]), "comments": len(data["rows"]),
-            "empty_sources": [p for p in data["platforms"] if not any(i["platform"] == p for i in data["items"])],
+            "run_id": run_id, **stats, **added,
             "saved_posts": sum(bool(p.get("read")) for p in data["items"]),
             "rows": report.pop("count"), **report}

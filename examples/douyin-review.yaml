@@ -17,6 +17,7 @@ steps:
   - id: report
     action: report.xlsx
     args:
+      limit: "$params.posts"
       keyword: "$params.keyword"
       rows: "$combined.rows"
       items: "$combined.items"
