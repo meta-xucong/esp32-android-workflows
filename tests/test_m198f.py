@@ -32,6 +32,8 @@ class Sequence(OfflineCase):
         self.assertEqual(b["position"],3)
         c=self.step(reply=self.batch(b))
         self.assertEqual(c["action"],"draft")
+        self.assertNotIn("shared_reply_style",a["settings"])
+        self.assertEqual(c["settings"]["shared_reply_style"],b["settings"]["shared_reply_style"])
         self.assertIsNone(self.step(reply={"id":c["id"],"revision":c["revision"],
                                           "items":[{"number":1,"text":"哪一段有点颠？"}]}))
         self.assertEqual([r.get("drafts") for r in self.data["parts"]],[None,0,1])

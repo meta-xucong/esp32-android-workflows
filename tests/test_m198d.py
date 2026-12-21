@@ -9,6 +9,22 @@ class Preferences(TaskCase):
     def call(self, op, **obj):
         return execute(self.work,op,obj)
 
+    def test_reply_style_is_shared_not_a_profile_edit(self):
+        self.call("remember", name="甲", style="沉稳", use_by_default=True)
+        self.call("remember", name="乙", style="俏皮")
+        expected = records.SHARED_REPLY_STYLE
+        for phrase in ("能短就短", "半角空格", "双引号", "能吐槽就吐槽", "不灌鸡汤"):
+            self.assertIn(phrase, expected)
+        for options, style in (({}, "沉稳"), ({"profile":"乙"}, "俏皮"),
+                               ({"profile":None}, None), ({"this_time":{"style":"正式"}}, "正式")):
+            self.make(policy="draft", **options)
+            settings = self.read("session")["settings"]
+            self.assertEqual(settings.get("style"), style)
+            self.assertEqual(settings["shared_reply_style"], expected)
+        self.make(policy="discover")
+        self.assertNotIn("shared_reply_style", self.read()["settings"])
+        self.assertTrue(all("shared_reply_style" not in p for p in self.call("profiles")["profiles"]))
+
     def test_default_and_one_off_changes_are_separate(self):
         saved=self.call("remember", persona="户外爱好者", style="口语", avoid="不留联系方式", rules="先听需求")
         self.assertTrue(saved["default"])

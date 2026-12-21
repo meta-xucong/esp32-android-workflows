@@ -26,6 +26,17 @@ class Rewrite(TaskCase):
         self.assertEqual(self.read("items", state="kept")["items"][0]["draft"], "可以说说哪一段吗？")
         self.assertEqual(self.read("items", state="drafted")["items"][0]["draft"], "别的草稿")
 
+    def test_rewrite_keeps_shared_voice_and_restores_manual_punctuation(self):
+        self.start()
+        manual = '我说“收到”，请保留 "OK"。'
+        self.edit("keep", text=manual)
+        self.edit("rewrite", text="短一点")
+        request = self.read("session")
+        self.assertIn("能吐槽就吐槽", request["settings"]["shared_reply_style"])
+        self.submit("draft", [{"number":6,"text":"收到 这下真收到了"}])
+        self.edit("restore")
+        self.assertEqual(self.read("items",state="kept")["items"][0]["draft"], manual)
+
     def test_missing_facts_keep_feedback_and_old_draft(self):
         self.start()
         self.edit("rewrite", text="补充时间和地点")

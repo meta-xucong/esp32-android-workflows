@@ -30,6 +30,7 @@ decide 和 draft 每次 1 至 40 项。事务按任务版本互斥，过期版�
 
 - create 的 by_author=true 仅适用于评论。保留各批中同一可识别账号最相关的评论，其他记为 repeated。作者键限定设备来源和账号范围，用平台和可见账号生成，不使用昵称。only_new 同时按已知作者排除历史已处理项。authors.unknown 以条计。缺少身份时不推断人数。
 - 指定 profile 名称选人设，省略使用明确设置的常用人设，显式 null 跳过。本次 this_time 可覆盖 persona 和 style，补充 rules 和 avoid，不能改 memory。review 增加 rewrite 与 restore。前者传 text 指明改写要求，只重新打开指定的草稿，后者回退到上一次改写前的版本。details 为这条的历次补充，不进入长期偏好。
+- 新建 policy=draft 任务时，settings.shared_reply_style 保存[所有人设共用的回复规则](../../AGENTS.md#所有人设共用的回复规则)。它与个人 style 分开，切换人设或显式传 profile=null 时仍适用。用户的本次明确要求优先。拟稿方负责执行，存储层不批量替换标点，不修改历史记录。仅筛选的任务不附带这项写作偏好。
 - [多项任务](../../phoneflow/assistant/sequence.py)创建时确定资料来源和偏好，实际轮到某项时才读取正文。可选 depends_on 指向序号更小的一项，从 1 开始，仅当该项已有选中结果或草稿时启动，不传递正文和权限。每个子任务仍按自己的范围选取。每轮只返回一个 current，current 为空即结束当前处理。parts 是逐项结果，多个任务读同一报告时不重复报总人数。失败一轮后只纠偏一次，连续无进展时暂停该项，继续其他独立任务。手动暂停和整组暂停分开。整组取消不删除现有草稿。
 - 助手库通过 user_version 增量建表。旧表保持原结构，新增 draft_edits、default_profile、sequences 和 sequence_parts。私有的补充、临时要求、旧稿和编排信息只存在本机。创建任务和把它关联到当前组在同一写事务中完成。没有定时器、后台进程或外发权限。
 

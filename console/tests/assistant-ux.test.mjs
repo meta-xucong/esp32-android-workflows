@@ -88,3 +88,18 @@ test("草稿只有本机处理，带原文且转义外部内容",()=>{
     assert.doesNotMatch(render(ReviewItem,{item,editable:false}),/<button/);
     assert.match(render(ReviewItem,{item:{...item,state:"hold",draft:null},editable:true}),/补充信息/);
 });
+test("找不到原评论时说明缺了什么，不把回复当成独立留言",()=>{
+    const row = content => render(ReviewItem,{item:{platform:"xhs",state:"skip",
+        content:{text:"刚试过",...content}},editable:false});
+    for (const parent of [undefined,{}, {text:"  "}]) {
+        const html=row({depth:1,parent});
+        assert.match(html,/没读到原评论/);
+        assert.match(html,/刚试过/);
+        assert.doesNotMatch(html,/回复的是|<button/);
+    }
+    assert.doesNotMatch(row({depth:0}),/没读到原评论|回复的是/);
+    assert.doesNotMatch(row({}),/没读到原评论|回复的是/);
+    const linked=row({depth:1,parent:{text:"你骑过吗？"}});
+    assert.match(linked,/回复的是.*你骑过吗/);
+    assert.doesNotMatch(linked,/没读到原评论/);
+});

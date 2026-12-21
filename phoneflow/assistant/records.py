@@ -11,6 +11,13 @@ from . import history, sources
 SCHEMA = sources.ROOT / "contracts/assistant-v1.sql"
 PROFILE_FIELDS = {"persona", "style", "rules", "memory", "avoid"}
 BATCH_SIZE = 40
+# A writing preference shared by all personas, separate from the user's profile.
+SHARED_REPLY_STYLE = (
+    "能短就短，省掉套话。停顿优先用一个半角空格代替逗号和句号，句尾通常不加句号。"
+    "中英文双引号换成空格，词前后各一个，合并连续空格，首尾不留空格。"
+    "不管用什么人设，能吐槽就吐槽，顺着原话开玩笑，不端着、不说教、不灌鸡汤。"
+    "对方真难受时别硬逗。本次明确的写法优先。"
+)
 
 
 class StaleRevision(Exception):
@@ -124,6 +131,8 @@ def task_settings(db, obj):
             settings[key] = text(obj[key])
     if obj.get("by_author"):
         settings["by_author"] = True
+    if obj.get("policy") == "draft":
+        settings["shared_reply_style"] = SHARED_REPLY_STYLE
     return settings
 
 

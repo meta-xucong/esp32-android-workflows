@@ -52,13 +52,15 @@ export function ReviewItem({ item, editable, busy, change }) {
         if (editing) editor.current?.scrollIntoView({block:"nearest"});
     },[editing]);
     const content = item.content;
+    const parentText = content.parent?.text?.trim();
     const held = item.state === "hold";
     const decide = (choice, extra={}) => change("review",{number:item.number,choice,...extra});
     const label = held ? "补充这条需要的信息" : "修改草稿";
     return <article className="helper-item">
         <div className="helper-row"><small>{platform[item.platform] || item.platform} · {content.post_title || content.title || "作品"}</small>
             <strong>{itemLabels[item.state]}</strong></div>
-        {content.parent && <small>这条评论回复的是　{content.parent.text}</small>}
+        {parentText ? <small>这条评论回复的是　{parentText}</small> :
+            content.depth > 0 && <small>这是对另一条评论的回复，没读到原评论。</small>}
         {content.text && <p>{content.commenter_name && <b>{content.commenter_name}　</b>}{content.text}</p>}
         {item.reason && item.reason !== item.question && <p className="helper-why">
             {["chosen","drafted","kept","selected"].includes(item.state) && <b>为什么选这条　</b>}{item.reason}</p>}
