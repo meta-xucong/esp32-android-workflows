@@ -421,7 +421,7 @@ export function App() {
                 <Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }} />
             ) : view === "assistant" ? (
                 !cfg.assistant ? <Empty title="更新控制台后可以查看助手任务" /> :
-                    available ? <Assistant notify={notify} /> : null
+                    available ? <Assistant /> : null
             ) : view === "boards" ? (
                 <Boards {...{ cfg, go, notify }} />
             ) : (

@@ -4,11 +4,16 @@ import json
 import sys
 from pathlib import Path
 
-from . import records, sources
+from . import records, reports, sources
 
 OPERATIONS = (
     "capabilities",
+    "reports",
+    "session",
+    "sequence",
+    "sequences",
     "profiles",
+    "remember",
     "save-profile",
     "delete-profile",
     "create",
@@ -61,7 +66,8 @@ def page(work, db, task, obj, *, pending=False, panel=False):
     state = {"discover": "new", "draft": "selected"}.get(task["phase"]) if pending else obj.get("state")
     clause = "AND state=?" if state else ""
     rows = db.execute(
-        f"""SELECT * FROM items WHERE job=? AND number>? {clause}
+        f"""SELECT i.*,e.request,e.old_draft,e.details FROM items i
+            LEFT JOIN draft_edits e USING(job,number) WHERE job=? AND number>? {clause}
                           ORDER BY number LIMIT ?""",
         (task["id"], after, *((state,) if state else ()), limit + 1),
     ).fetchall()
@@ -78,8 +84,18 @@ def page(work, db, task, obj, *, pending=False, panel=False):
         if not (private and panel):
             item.update({k: row[k] for k in ("reason", "priority", "draft", "question") if row[k] is not None})
             item["content"] = originals.get(row["origin_key"]) if private else json.loads(row["context"])
+            if item["content"] is not None:
+                author = item["content"].pop("_author", None)
+                if task["settings"].get("by_author"):
+                    item["known_author"] = bool(author)
             if item["content"] is None:
                 item["source_missing"] = True
+            if row["details"]:
+                item["details"] = json.loads(row["details"])
+            if row["old_draft"] and row["state"] != "dismissed":
+                item["can_restore"] = True
+                if row["request"] and row["state"] in ("selected", "hold"):
+                    item["rewrite"] = row["request"]
             previous = db.execute(
                 """SELECT state FROM items WHERE origin_key=? AND job!=?
                                      AND state IN ('kept','dismissed','chosen') ORDER BY rowid DESC LIMIT 1""",
@@ -125,8 +141,20 @@ def execute(work, operation, payload):
     if operation == "capabilities":
         records.fields(payload, ())
         data = sources.capabilities()
-    elif operation in {"profiles", "save-profile", "delete-profile"}:
+    elif operation in {"profiles", "save-profile", "delete-profile", "remember"}:
         data = records.preferences(work, operation, payload)
+    elif operation in {"sequence", "sequences"}:
+        from . import sequence
+
+        data = sequence.recent(work, payload) if operation == "sequences" else sequence.turn(work, payload)
+    elif operation == "session":
+        from .session import turn
+
+        data = turn(work, payload)
+    elif operation == "reports":
+        data = reports.find(work, payload)
+    elif operation == "create" and isinstance(payload, dict) and "recent" in payload:
+        data = reports.create_recent(work, payload)
     elif operation == "create":
         data = records.create(work, payload)
     elif operation in {"decide", "draft"}:

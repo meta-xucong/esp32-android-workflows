@@ -43,3 +43,35 @@ CREATE TABLE IF NOT EXISTS events (
     recorded TEXT NOT NULL,
     PRIMARY KEY(job,revision)
 );
+CREATE TABLE IF NOT EXISTS draft_edits (
+    job TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    request TEXT,
+    old_draft TEXT,
+    old_state TEXT,
+    details TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY(job,number),
+    FOREIGN KEY(job,number) REFERENCES items(job,number) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS default_profile (
+    slot INTEGER PRIMARY KEY CHECK(slot=1),
+    name TEXT NOT NULL REFERENCES profiles(name) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS sequences (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'active',
+    created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sequence_parts (
+    list_id TEXT NOT NULL REFERENCES sequences(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    dependency INTEGER,
+    request TEXT,
+    job TEXT UNIQUE REFERENCES jobs(id),
+    issue TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    paused_here INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(list_id,position)
+);
+PRAGMA user_version=4;

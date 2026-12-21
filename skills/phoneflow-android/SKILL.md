@@ -7,7 +7,7 @@ description: 用 PhoneFlow 操作已配置的 Android 手机，搜索微信联�
 
 用当前 Skill 目录中的 `scripts/phone.py`，从任何目录都可以运行。下方 `PHONE` 表示 `python "此技能的绝对路径/scripts/phone.py"`。将用户参数作为独立命令行参数传入，读取最后一行 JSON。仅在用户要求操作手机时使用 `--configured`，读取预设省略该开关会运行离线样例。
 
-**按目标找内容、根据人设拟稿或管理偏好** 时先读 [智能任务协议](references/assistant.md)。用 `PHONE assistant` 处理本机资料，由当前会话按批判断。它不会请求手机、启动模型或发布内容。
+**用上次搜的内容、按目标找内容、根据人设拟稿、改写、记住偏好或一次安排几件事** 时先读 [智能任务协议](references/assistant.md)。当前会话处理选择和写作。单项用 `PHONE assistant session`，多项公开资料任务用 `PHONE assistant sequence`。说“用上次搜的”可直接按搜索词找到原结果，不要求用户找编号。它不会请求手机、启动模型或发布内容。
 
 | 用户目标 | 命令 |
 | --- | --- |

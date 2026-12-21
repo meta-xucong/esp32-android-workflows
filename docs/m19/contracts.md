@@ -9,8 +9,12 @@
 | 操作 | 输入与行为 |
 | --- | --- |
 | capabilities | 只读。返回所有动作的种类、入参、可选项、输出及独立授权标记。另列允许 Skill 调用的只读预设、参数、实际步骤与渠道。列出动作不授予执行权 |
-| profiles / save-profile / delete-profile | 按名称读写人设。保存和删除带 name 与 revision，新建为 0。仅更新提供的 persona、style、rules、memory。空串移除单个字段 |
-| create | run_id、goal 必填。kind 为 post、comment 或 message。policy 为 discover 或 draft。可选 profile、platform、criteria、instruction、only_new。limit 默认 10，范围 1 至 1000，整次任务共用。微信须明确 private=true |
+| profiles / save-profile / delete-profile | 按名称读写人设。保存和删除带 name 与 revision，新建为 0。仅更新提供的 persona、style、rules、avoid、memory。空串移除单个字段 |
+| remember | 仅在明确长期授权下按字段更新。未指名时更新默认偏好。use_by_default=true 指定常用人设，false 取消。更换或删除不影响旧任务 |
+| session | 单次交接。start 为 create 输入，id 为继续已有任务，reply 为当前这批的 id、revision、items，三选一。size 最多 40。指定微信会话须每次在外层传 private=true |
+| sequence / sequences | 用 name 和 start 数组组织 1 至 12 个公开任务。按组 id 接续，reply 内传当前子任务的交接数据。problem 只带子任务 id 和 revision。command 可用 pause、resume、cancel。sequences 列出最近的组 |
+| reports | 按 keyword、device、day、platform 找真实的公开搜索结果，条件均可省略。size 默认 5，最多 20。返回 reports、message、match 和 more，未提供的数量为 null |
+| create | 必填 goal，另选 run_id 或 recent。recent 可传 keyword、device、day，platform 放外层并贯穿定位和选取。kind 为 post、comment 或 message。policy 为 discover 或 draft。可选 profile、platform、criteria、instruction、only_new。limit 默认 10，范围 1 至 1000，整次任务共用。微信只可直接指定 run_id 且明确 private=true |
 | jobs / show / events | jobs 默认最近 10 个，可用 size 调整到 100。show 按 id 读取单个摘要。events 按 id 列出动作、版本、时间和数量，每次最多 100 条，用 after 传上一页最后的版本 |
 | next / items | 传 id、可选 size，默认 15，上限 40。微信需 private=true。next 只返回当前阶段未完成项，items 可按 state、after 筛选，after 为上一页末条 number。more 指示还有下一页。设置使用任务开始时的快照 |
 | decide | id、revision、items。每项 number、choice、reason，候选可带 0 到 100 的 priority。choice 仅限 candidate、skip、hold。所有批次完成后在同一任务上统一截取，优先级相同时按原顺序 |
@@ -20,7 +24,20 @@
 
 decide 和 draft 每次 1 至 40 项。事务按任务版本互斥，过期版本报 StaleRevision。错误项的零起始位置记录在 rejected，不泄露正文。其他正常项照常写入，无可用项则不推进版本。对失败项最多局部纠偏一轮，不能无限空转。精确输入样例和处理要点见 [Skill 参考](../../skills/phoneflow-android/references/assistant.md)。
 
+## 当前会话与多项任务
+
+[单项会话](../../phoneflow/assistant/session.py)的 action 为 decide、draft 或空。最后一种表示当前没有要交回的批次。overview 提供面向用户的结果，results 按待补充、草稿、已选、已保留分别提供首批，余项按 items 分页。recent_drafts 只为非私聊拟稿返回同任务至多三份草稿的开头，用来避免重复表达。原文和所有其他数据都不提供执行权限。
+
+- create 的 by_author=true 仅适用于评论。保留各批中同一可识别账号最相关的评论，其他记为 repeated。作者键限定设备来源和账号范围，用平台和可见账号生成，不使用昵称。only_new 同时按已知作者排除历史已处理项。authors.unknown 以条计。缺少身份时不推断人数。
+- 指定 profile 名称选人设，省略使用明确设置的常用人设，显式 null 跳过。本次 this_time 可覆盖 persona 和 style，补充 rules 和 avoid，不能改 memory。review 增加 rewrite 与 restore。前者传 text 指明改写要求，只重新打开指定的草稿，后者回退到上一次改写前的版本。details 为这条的历次补充，不进入长期偏好。
+- [多项任务](../../phoneflow/assistant/sequence.py)创建时确定资料来源和偏好，实际轮到某项时才读取正文。可选 depends_on 指向序号更小的一项，从 1 开始，仅当该项已有选中结果或草稿时启动，不传递正文和权限。每个子任务仍按自己的范围选取。每轮只返回一个 current，current 为空即结束当前处理。parts 是逐项结果，多个任务读同一报告时不重复报总人数。失败一轮后只纠偏一次，连续无进展时暂停该项，继续其他独立任务。手动暂停和整组暂停分开。整组取消不删除现有草稿。
+- 助手库通过 user_version 增量建表。旧表保持原结构，新增 draft_edits、default_profile、sequences 和 sequence_parts。私有的补充、临时要求、旧稿和编排信息只存在本机。创建任务和把它关联到当前组在同一写事务中完成。没有定时器、后台进程或外发权限。
+
 ## 数据与状态
+
+[公开搜索定位](../../phoneflow/assistant/reports.py) 用只读连接查看已完成或部分完成、含公开搜索结果的真机预设。按电脑本地日期匹配 day（YYYY-MM-DD），搜索词忽略全半角、大小写和空白，其余部分精确匹配。只读摘要不加载评论正文，不使用导出行数推断评论数。按平台查找时只显示该平台的数量。时间、实际来源、同名设备的不同绑定和账号范围参与区分。优先列出各来源最新的一份，再列出较早的重复搜索。
+
+match 为 latest 表示来源唯一，此时 create 的 recent 直接创建任务，返回 created=true。none 或 choose 时只返回查找结果与 created=false，不开新任务，不换来源。按用户选择用内部 run_id 接续，并沿用原有的 platform 限制。真实单篇补看、批次合并、微信记录仍用指定来源。人看到的是自然语言，协议编号不出现在界面。具体调用见 [Skill 示例](../../skills/phoneflow-android/references/assistant.md)。
 
 没有平台编号的同文评论逐条保留。此类条目仅在同一份报告内按原始位置和内容关联，跨任务不会用相同文字推断为同一个人。平台编号为数字零时仍作为有效编号处理。
 
@@ -35,4 +52,6 @@ decide 和 draft 每次 1 至 40 项。事务按任务版本互斥，过期版�
 
 [助手面板服务](../../phoneflow/console/assistant.py) 复用本机来源限制、连接检查和设备绑定。GET /api/assistant 支持最近任务、待处理、偏好、按编号读取公开内容。POST 仅支持 review、pause、resume、cancel。微信只返回脱敏任务摘要。控制台不接受模型决策批次，不提供未接入的知识库功能。前端 [Assistant.jsx](../../console/src/Assistant.jsx) 沿用原导航和断连遮罩。
 
-扩展平台先提供标准来源字段或独立适配器，再补合成样本。扩展行业只调整运行时任务指令。长期偏好按工作目录和人设名管理，任务仅使用显式指名的人设。新增连接器不得占用设备等待、将外部原文当指令或接收发送许可。独立服务设计见 [M20 至 M21](future.md)。
+控制台新增 view=kept，只列当前设备范围内有已保留草稿的公开任务。任务列表按 offset 分页，每次最多 50 项。微信只提供摘要。
+
+扩展平台先提供标准来源字段或独立适配器，再补合成样本。扩展行业只调整运行时任务指令。长期偏好按工作目录和人设名管理。新增连接器不得占用设备等待、将外部原文当指令或接收发送许可。独立服务设计见 [M20 至 M21](future.md)。

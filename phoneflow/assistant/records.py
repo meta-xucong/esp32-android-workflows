@@ -9,7 +9,7 @@ from ..storage import timestamp
 from . import history, sources
 
 SCHEMA = sources.ROOT / "contracts/assistant-v1.sql"
-PROFILE_FIELDS = {"persona", "style", "rules", "memory"}
+PROFILE_FIELDS = {"persona", "style", "rules", "memory", "avoid"}
 BATCH_SIZE = 40
 
 
@@ -45,7 +45,7 @@ def database(work, *, write=False):
     with closing(sqlite3.connect(folder / "assistant.sqlite3", timeout=3)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone():
+        if db.execute("PRAGMA user_version").fetchone()[0] < 4:
             with db:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA.read_text(encoding="utf-8"))
         with db:
@@ -60,26 +60,38 @@ def profile(db, name):
     return {"name": name, "revision": row["revision"], **json.loads(row["body"])}
 
 
+def default_name(db):
+    row = db.execute("SELECT name FROM default_profile WHERE slot=1").fetchone()
+    return row[0] if row else None
+
+
 def preferences(work, op, obj):
     if op == "profiles":
         fields(obj, ())
         with database(work) as db:
-            return {
-                "profiles": [profile(db, r[0]) for r in db.execute("SELECT name FROM profiles ORDER BY name")]
-            }
-    fields(obj, {"name", "revision"}, PROFILE_FIELDS if op == "save-profile" else ())
-    name = text(obj["name"], 80)
-    revision = number(obj["revision"], 2**31, 0)
+            selected = default_name(db)
+            names = db.execute("SELECT name FROM profiles ORDER BY name IS ? DESC,name", (selected,))
+            return {"profiles": [{**profile(db, name), "default": name == selected} for (name,) in names]}
+    editable = PROFILE_FIELDS | {"use_by_default"}
+    if op == "remember":
+        fields(obj, (), editable | {"name"})
+    else:
+        fields(obj, {"name", "revision"}, editable if op == "save-profile" else ())
     with database(work, write=True) as db:
+        name = text(obj.get("name", default_name(db) or "我的偏好"), 80)
         old = db.execute("SELECT revision,body FROM profiles WHERE name=?", (name,)).fetchone()
-        if (old["revision"] if old else 0) != revision:
+        revision = old["revision"] if old else 0
+        if op != "remember" and number(obj["revision"], 2**31, 0) != revision:
             raise StaleRevision
         if op == "delete-profile":
             if not old:
                 raise LookupError
             db.execute("DELETE FROM profiles WHERE name=?", (name,))
             return {"removed": True}
-        if not PROFILE_FIELDS.intersection(obj):
+        if not PROFILE_FIELDS.intersection(obj) and not (old and "use_by_default" in obj):
+            raise ValueError
+        default = obj.get("use_by_default", True if "name" not in obj else None)
+        if "use_by_default" in obj and type(default) is not bool:
             raise ValueError
         body = json.loads(old["body"]) if old else {}
         for key in PROFILE_FIELDS.intersection(obj):
@@ -87,8 +99,32 @@ def preferences(work, op, obj):
                 body.pop(key, None)
             else:
                 body[key] = text(obj[key])
-        db.execute("INSERT OR REPLACE INTO profiles VALUES (?,?,?)", (name, revision + 1, pack(body)))
-        return {"name": name, "revision": revision + 1}
+        db.execute("""INSERT INTO profiles VALUES (?,?,?) ON CONFLICT(name) DO UPDATE
+                      SET revision=excluded.revision,body=excluded.body""", (name, revision + 1, pack(body)))
+        if default is True:
+            db.execute("INSERT OR REPLACE INTO default_profile VALUES(1,?)", (name,))
+        elif default is False:
+            db.execute("DELETE FROM default_profile WHERE name=?", (name,))
+        return {"name": name, "revision": revision + 1, "default": default_name(db) == name}
+
+
+def task_settings(db, obj):
+    # Explicit null means 'do not use my usual profile this time'.
+    name = obj["profile"] if "profile" in obj else default_name(db)
+    settings = profile(db, text(name, 80)) if name is not None else {}
+    temporary = obj.get("this_time", {})
+    fields(temporary, (), PROFILE_FIELDS - {"memory"})
+    for key, value in temporary.items():
+        value = text(value)
+        if key in ("avoid", "rules") and settings.get(key):
+            value = settings[key] + "\n" + value
+        settings[key] = value
+    for key in ("criteria", "instruction"):
+        if key in obj:
+            settings[key] = text(obj[key])
+    if obj.get("by_author"):
+        settings["by_author"] = True
+    return settings
 
 
 def job(db, job_id):
@@ -103,13 +139,25 @@ def summary(db, job_id):
     counts = dict(db.execute("SELECT state,count(*) FROM items WHERE job=? GROUP BY state", (job_id,)))
     platforms = dict(db.execute("SELECT platform,count(*) FROM items WHERE job=? GROUP BY platform", (job_id,)))
     source = task["source"]
+    selection = {}
+    if task["settings"].get("by_author"):
+        known, unknown = db.execute(
+            """SELECT count(DISTINCT json_extract(context,'$._author')),
+                      count(*) - count(json_extract(context,'$._author')) FROM items WHERE job=?
+               AND (state IN ('chosen','selected','drafted','kept') OR (state='hold' AND priority IS NOT NULL))""",
+            (job_id,),
+        ).fetchone()
+        selection = {"authors": {"known": known, "unknown": unknown}}
     return {
+        **selection,
         **{k: task[k] for k in ("id", "goal", "kind", "policy", "phase", "revision", "max_targets", "updated")},
         "paused": bool(task["paused"]),
         "device": source["device"],
         "mode": source["mode"],
         "run_id": source["run_id"],
         "source_status": source["source_status"],
+        "searched_at": source.get("created_at") if task["kind"] != "message" else None,
+        "keyword": source.get("keyword") if task["kind"] != "message" else None,
         "profile": task["settings"].get("name"),
         "counts": counts,
         "platforms": platforms,
@@ -118,22 +166,25 @@ def summary(db, job_id):
     }
 
 
-def create(work, obj):
-    fields(
-        obj,
-        {"run_id", "goal"},
-        {"kind", "policy", "limit", "platform", "private", "profile", "criteria", "instruction", "only_new"},
-    )
+OPTIONS = {"kind", "policy", "limit", "platform", "private", "profile", "criteria", "instruction",
+           "only_new", "by_author", "this_time"}
+
+
+def create(work, obj, *, part=None, frozen=None):
+    fields(obj, {"run_id", "goal"}, OPTIONS)
     goal = text(obj["goal"], 600)
     kind, policy = obj.get("kind", "comment"), obj.get("policy", "discover")
     if kind not in ("post", "comment", "message") or policy not in ("discover", "draft"):
         raise ValueError
     cap = number(obj.get("limit", 10), 1000)
     src = sources.describe(work, text(obj["run_id"], 128))
+    if kind != "message" and src["workflow"].startswith("wechat_"):
+        raise PermissionError
     platform = text(obj["platform"], 48) if "platform" in obj else None
     items = list(sources.observations(work, src, kind, private=obj.get("private"), platform=platform))
     only_new = obj.get("only_new", False)
-    if type(only_new) is not bool:
+    by_author = obj.get("by_author", False)
+    if type(only_new) is not bool or type(by_author) is not bool or (by_author and kind != "comment"):
         raise ValueError
     protected = history.protected_replies(work, src) if kind == "comment" else {}
 
@@ -147,10 +198,7 @@ def create(work, obj):
 
     task_id, now = uuid4().hex, timestamp()
     with database(work, write=True) as db:
-        settings = profile(db, text(obj["profile"], 80)) if "profile" in obj else {}
-        for key in ("criteria", "instruction"):
-            if key in obj:
-                settings[key] = text(obj[key])
+        settings = task_settings(db, obj) if frozen is None else frozen
         db.execute(
             """INSERT INTO jobs(id,source,goal,kind,policy,settings,max_targets,phase,created,updated)
                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -171,11 +219,21 @@ def create(work, obj):
         db.executemany(
             "INSERT INTO items(job,number,origin_key,platform,context,state) VALUES(?,?,?,?,?,?)", stored()
         )
-        history.reserve_previous(db, task_id, only_new)
+        history.reserve_previous(db, task_id, only_new, by_author=by_author)
         if (
             items
             and not db.execute("SELECT 1 FROM items WHERE job=? AND state='new' LIMIT 1", (task_id,)).fetchone()
         ):
             db.execute("UPDATE jobs SET phase='done' WHERE id=?", (task_id,))
         db.execute("INSERT INTO events VALUES(?,1,'create',?,?)", (task_id, len(items), now))
+        if part is not None:
+            # Adoption and creation are one transaction, even if two windows continue together.
+            linked = db.execute(
+                """UPDATE sequence_parts SET job=?,request=NULL WHERE list_id=? AND position=?
+                   AND job IS NULL AND issue IS NULL AND EXISTS
+                   (SELECT 1 FROM sequences WHERE id=list_id AND state='active')""",
+                (task_id, *part),
+            )
+            if not linked.rowcount:
+                raise StaleRevision
         return summary(db, task_id)

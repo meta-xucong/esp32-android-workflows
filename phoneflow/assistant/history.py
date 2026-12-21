@@ -19,7 +19,7 @@ def protected_replies(work, source):
         return {(p, str(target), str(cid)): status for p, target, cid, status in rows}
 
 
-def reserve_previous(db, job_id, only_new):
+def reserve_previous(db, job_id, only_new, *, by_author=False):
     if only_new:
         db.execute(
             """UPDATE items AS i SET state='seen' WHERE job=? AND state='new' AND EXISTS (
@@ -27,6 +27,14 @@ def reserve_previous(db, job_id, only_new):
                        AND h.state IN ('kept','dismissed','chosen'))""",
             (job_id,),
         )
+        if by_author:
+            db.execute(
+                """UPDATE items SET state='seen' WHERE job=? AND state='new'
+                   AND json_extract(context,'$._author') IN (
+                       SELECT json_extract(context,'$._author') FROM items
+                       WHERE job!=? AND state IN ('kept','dismissed','chosen'))""",
+                (job_id, job_id),
+            )
 
 
 def log(db, job_id, after=0):

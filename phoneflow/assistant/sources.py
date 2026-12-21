@@ -50,11 +50,11 @@ def fingerprint(*values):
 def describe(work, run_id):
     with open_store(work) as store:
         record = store.db.execute(
-            "SELECT status, device, workflow, snapshot FROM runs WHERE run_id=?", (run_id,)
+            "SELECT status, device, workflow, snapshot, created_at FROM runs WHERE run_id=?", (run_id,)
         ).fetchone()
         if not record:
             raise LookupError
-        status, device, workflow, raw = record
+        status, device, workflow, raw, created = record
         spec = json.loads(raw)
         if status not in ("completed", "partial") or "permit_digest" in spec:
             raise PermissionError
@@ -63,6 +63,8 @@ def describe(work, run_id):
             raise PermissionError
         return {
             "run_id": run_id,
+            "created_at": created,
+            "keyword": spec["flow"].get("params", {}).get("keyword") if not workflow.startswith("wechat_") else None,
             "device": device,
             "mode": mode,
             "source_status": status,
@@ -99,6 +101,7 @@ def public_rows(data, kind):
     if kind != "comment":
         raise ValueError
     parents = {(r["platform"], r["post_ref"], r.get("id")): r for r in data["rows"]}
+    posts = {(p["platform"], p["ref"]): p for p in data.get("items", []) if p.get("ref")}
     for row in data["rows"]:
         if not row.get("text"):
             continue
@@ -110,6 +113,7 @@ def public_rows(data, kind):
             "author_name",
             "id",
             "commenter_name",
+            "commenter_ref",
             "text",
             "likes",
             "thread_ref",
@@ -117,7 +121,13 @@ def public_rows(data, kind):
             "reply_to",
             "parent_id",
         )
-        if row.get("parent_id"):
+        post = posts.get((row["platform"], row["post_ref"]), {})
+        if post.get("title") and not context.get("post_title"):
+            context["post_title"] = post["title"]
+        excerpt = post.get("description") or post.get("text")
+        if isinstance(excerpt, str) and excerpt.strip():
+            context["post_excerpt"] = excerpt.strip()[:360]
+        if row.get("parent_id") not in (None, ""):
             parent = parents.get((row["platform"], row["post_ref"], row["parent_id"]))
             if parent:
                 context["parent"] = _fields(parent, "commenter_name", "text")
@@ -177,6 +187,11 @@ def observations(work, source, kind, *, private=False, platform=None):
         profiles = source["profiles"]
         fallback = source["run_id"] if profiles is None and source["mode"] == "adb" else "main"
         account = source["account"] or (profiles or {}).get(row["platform"], fallback)
+        if kind == "comment":
+            # Keep an opaque, source-scoped key only. A nickname is not an account.
+            author = row.pop("commenter_ref", None)
+            if type(author) in (str, int) and str(author).strip():
+                row["_author"] = fingerprint(source["origin"], account, row["platform"], str(author).strip())
         key = fingerprint(source["origin"], account, kind, identity)
         if key not in seen:
             seen.add(key)

@@ -36,10 +36,28 @@ def draft(db, task, item):
             if knowledge.Disconnected().lookup(query).status == "unavailable":
                 question = "缺少已确认的资料。" + question
     return db.execute(
-        """UPDATE items SET state=?,draft=?,question=?
+        """UPDATE items SET state=CASE WHEN ?='declined' AND draft IS NOT NULL THEN 'drafted' ELSE ? END,
+                         draft=coalesce(?,draft),question=?
                          WHERE job=? AND number=? AND state='selected'""",
-        (state, body, question, task["id"], item["number"]),
+        (state, state, body, question, task["id"], item["number"]),
     ).rowcount
+
+
+def group_authors(db, key):
+    # Keep the most relevant comment across all batches. Never replace an earlier decision.
+    rows = db.execute(
+        """SELECT number,state,json_extract(context,'$._author') AS author FROM items
+           WHERE job=? AND priority IS NOT NULL AND state NOT IN ('reserve','repeated','dismissed','declined')
+           ORDER BY state='candidate',priority DESC,number""", (key,)
+    )
+    seen, duplicates = set(), []
+    for number, state, author in rows:
+        if not author:
+            continue
+        if state == "candidate" and author in seen:
+            duplicates.append((key, number))
+        seen.add(author)
+    db.executemany("UPDATE items SET state='repeated' WHERE job=? AND number=?", duplicates)
 
 
 def advance(db, task):
@@ -53,9 +71,11 @@ def advance(db, task):
     if task["phase"] == "discover":
         # Apply the requested ceiling once over the entire source. Ties keep observation order.
         target = "selected" if task["policy"] == "draft" else "chosen"
+        if task["settings"].get("by_author"):
+            group_authors(db, key)
         used = db.execute(
             """SELECT count(*) FROM items WHERE job=? AND priority IS NOT NULL
-                             AND state NOT IN ('candidate','reserve','skip','dismissed','declined')""",
+                             AND state NOT IN ('candidate','reserve','repeated','skip','dismissed','declined')""",
             (key,),
         ).fetchone()[0]
         db.execute(
@@ -121,12 +141,31 @@ def apply(work, operation, payload):
 def review(db, task, payload):
     key = task["id"]
     number = records.number(payload["number"], 2**31)
-    row = db.execute("SELECT state,priority FROM items WHERE job=? AND number=?", (key, number)).fetchone()
+    row = db.execute("SELECT state,priority,draft FROM items WHERE job=? AND number=?", (key, number)).fetchone()
     if not row or task["paused"] or task["phase"] in ("cancelled", "empty"):
         raise records.StaleRevision
     choice, state = payload["choice"], row["state"]
     if choice == "dismiss" and state in ("drafted", "hold", "chosen", "kept"):
+        db.execute("DELETE FROM draft_edits WHERE job=? AND number=?", (key, number))
         db.execute("UPDATE items SET state='dismissed',draft=NULL WHERE job=? AND number=?", (key, number))
+    elif choice == "rewrite" and state in ("drafted", "kept") and task["policy"] == "draft":
+        note = records.text(payload.get("text"))
+        db.execute(
+            """INSERT INTO draft_edits(job,number,request,old_draft,old_state) VALUES (?,?,?,?,?)
+               ON CONFLICT(job,number) DO UPDATE SET request=excluded.request,
+               old_draft=excluded.old_draft,old_state=excluded.old_state""",
+            (key, number, note, row["draft"], state),
+        )
+        db.execute("UPDATE items SET state='selected',question=NULL WHERE job=? AND number=?", (key, number))
+    elif choice == "restore" and state in ("drafted", "kept", "selected", "hold"):
+        edit = db.execute("SELECT old_draft,old_state FROM draft_edits WHERE job=? AND number=?",
+                          (key, number)).fetchone()
+        if not edit or not edit["old_draft"]:
+            raise ValueError
+        db.execute("UPDATE items SET state=?,draft=?,question=NULL WHERE job=? AND number=?",
+                   (edit["old_state"], edit["old_draft"], key, number))
+        db.execute("UPDATE draft_edits SET request=NULL,old_draft=NULL,old_state=NULL WHERE job=? AND number=?",
+                   (key, number))
     elif choice == "keep" and state == "drafted" and task["policy"] == "draft":
         db.execute(
             "UPDATE items SET state='kept',draft=coalesce(?,draft) WHERE job=? AND number=?",
@@ -134,10 +173,16 @@ def review(db, task, payload):
         )
     elif choice == "clarify" and state == "hold":
         # Return only this item to its original phase. The answer is local to this task.
+        detail = records.text(payload.get("text"))
+        db.execute(
+            """INSERT INTO draft_edits(job,number,details) VALUES (?,?,json_array(?))
+               ON CONFLICT(job,number) DO UPDATE SET details=json_insert(details,'$[#]',?)""",
+            (key, number, detail, detail),
+        )
         phase, next_state = ("discover", "new") if row["priority"] is None else ("draft", "selected")
         db.execute(
             "UPDATE items SET state=?,question=? WHERE job=? AND number=?",
-            (next_state, "用户补充：" + records.text(payload["text"]), key, number),
+            (next_state, "用户补充：" + detail, key, number),
         )
         return "discover" if task["phase"] == "discover" else phase
     else:

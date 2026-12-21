@@ -29,14 +29,17 @@ def panel(app, query):
     allowed = origins(app)
     with records.database(app.work) as db:
         if "id" not in query:
-            attention = query.get("view") == "attention"
+            view = query.get("view")
             rows = db.execute(
                 """SELECT id FROM jobs WHERE json_extract(source,'$.mode')='adb'
                                AND json_extract(source,'$.origin') IN (SELECT value FROM json_each(?))
                                AND (?=0 OR (paused=0 AND phase!='cancelled' AND EXISTS (
                                  SELECT 1 FROM items WHERE items.job=jobs.id AND state IN ('hold','drafted'))))
-                               ORDER BY updated DESC LIMIT 51""",
-                (records.pack(sorted(allowed)), attention),
+                               AND (?=0 OR (kind!='message' AND EXISTS (
+                                 SELECT 1 FROM items WHERE items.job=jobs.id AND state='kept')))
+                               ORDER BY updated DESC,rowid DESC LIMIT 51 OFFSET ?""",
+                (records.pack(sorted(allowed)), view == "attention", view == "kept",
+                 max(0, int(query.get("offset", 0)))),
             ).fetchall()
             return {"jobs": [public_summary(db, r[0]) for r in rows[:50]], "more": len(rows) > 50}
         task = records.job(db, query["id"])
