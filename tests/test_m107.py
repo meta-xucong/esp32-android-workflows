@@ -1,6 +1,8 @@
 """Bounded exercises of the offline soak harness, never hours of sleeps in CI."""
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,3 +37,25 @@ class SoakTests(unittest.TestCase):
         samples[-1]["threads"] = 30
         with self.assertRaises(RuntimeError):
             soak.trend(samples, 28800)
+
+    def test_child_recognizes_same_directory_but_rejects_another_or_nonempty_one(self):
+        self.root.mkdir()
+        other = self.root.parent / "separate"
+        other.mkdir()
+        cwd = self.root
+        if sys.platform == "win32":
+            import ctypes
+            alias = ctypes.create_unicode_buffer(32768)
+            if ctypes.windll.kernel32.GetShortPathNameW(str(self.root), alias, len(alias)):
+                cwd = Path(alias.value)
+
+        def probe(path):
+            return subprocess.run(
+                [sys.executable, str(Path(soak.__file__).resolve()), "--child", str(path)],
+                cwd=cwd, capture_output=True, timeout=20,
+            ).returncode
+
+        self.assertEqual(probe(other), 2)
+        self.assertFalse(any(other.iterdir()))
+        self.assertEqual(probe(cwd), 73)
+        self.assertEqual(probe(cwd), 2)

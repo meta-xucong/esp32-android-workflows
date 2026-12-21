@@ -249,7 +249,8 @@ if __name__ == "__main__":
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        if args.child.resolve() != Path.cwd() or any(args.child.iterdir()):
+        # Windows runners may spell the same temp directory with a short (8.3) path.
+        if not args.child.samefile(Path.cwd()) or any(args.child.iterdir()):
             parser.error("Expected a fresh temporary child directory")
         dummy_publication(args.child)
         sys.exit(1)
