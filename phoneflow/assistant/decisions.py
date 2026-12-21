@@ -1,15 +1,18 @@
 """Apply provider decisions as data. No industry heuristics, evaluation of code or dispatch."""
 
 from ..storage import timestamp
-from . import knowledge, records
+from . import knowledge, records, selection
 
 
 def decide(db, task, item):
-    records.fields(item, {"number", "choice", "reason"}, {"priority"})
+    records.fields(item, {"number", "choice", "reason"}, {"priority", "basis"})
     choice = records.text(item["choice"], 16)
     reason = records.text(item["reason"], 600)
     if choice not in {"candidate", "skip", "hold"}:
         raise ValueError
+    if choice == "candidate" and task["settings"].get("targeting", {}).get("direct_only"):
+        if item.get("basis") != "direct":
+            choice, reason = "skip", "这次只选本人明确说过的内容，这条依据不足。"
     priority = records.number(item.get("priority", 0), 100, 0) if choice == "candidate" else None
     return db.execute(
         """UPDATE items SET state=?,reason=?,priority=?,question=?
@@ -43,23 +46,6 @@ def draft(db, task, item):
     ).rowcount
 
 
-def group_authors(db, key):
-    # Keep the most relevant comment across all batches. Never replace an earlier decision.
-    rows = db.execute(
-        """SELECT number,state,json_extract(context,'$._author') AS author FROM items
-           WHERE job=? AND priority IS NOT NULL AND state NOT IN ('reserve','repeated','dismissed','declined')
-           ORDER BY state='candidate',priority DESC,number""", (key,)
-    )
-    seen, duplicates = set(), []
-    for number, state, author in rows:
-        if not author:
-            continue
-        if state == "candidate" and author in seen:
-            duplicates.append((key, number))
-        seen.add(author)
-    db.executemany("UPDATE items SET state='repeated' WHERE job=? AND number=?", duplicates)
-
-
 def advance(db, task):
     key = task["id"]
 
@@ -71,20 +57,7 @@ def advance(db, task):
     if task["phase"] == "discover":
         # Apply the requested ceiling once over the entire source. Ties keep observation order.
         target = "selected" if task["policy"] == "draft" else "chosen"
-        if task["settings"].get("by_author"):
-            group_authors(db, key)
-        used = db.execute(
-            """SELECT count(*) FROM items WHERE job=? AND priority IS NOT NULL
-                             AND state NOT IN ('candidate','reserve','repeated','skip','dismissed','declined')""",
-            (key,),
-        ).fetchone()[0]
-        db.execute(
-            """UPDATE items SET state=? WHERE job=? AND number IN (
-                       SELECT number FROM items WHERE job=? AND state='candidate'
-                       ORDER BY priority DESC, number LIMIT ?)""",
-            (target, key, key, max(0, task["max_targets"] - used)),
-        )
-        db.execute("UPDATE items SET state='reserve' WHERE job=? AND state='candidate'", (key,))
+        selection.rank(db, task, target)
     if has("selected"):
         return "draft"
     return "review" if has("hold") or has("drafted") else "done"

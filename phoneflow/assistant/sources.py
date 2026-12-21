@@ -7,6 +7,7 @@ from pathlib import Path
 from .. import archive, workflows
 from ..catalog import PRESETS, presets_for
 from ..storage import open_store
+from . import discussion
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -100,7 +101,7 @@ def public_rows(data, kind):
         return
     if kind != "comment":
         raise ValueError
-    parents = {(r["platform"], r["post_ref"], r.get("id")): r for r in data["rows"]}
+    parents = discussion.index(data["rows"])
     posts = {(p["platform"], p["ref"]): p for p in data.get("items", []) if p.get("ref")}
     for row in data["rows"]:
         if not row.get("text"):
@@ -127,10 +128,7 @@ def public_rows(data, kind):
         excerpt = post.get("description") or post.get("text")
         if isinstance(excerpt, str) and excerpt.strip():
             context["post_excerpt"] = excerpt.strip()[:360]
-        if row.get("parent_id") not in (None, ""):
-            parent = parents.get((row["platform"], row["post_ref"], row["parent_id"]))
-            if parent:
-                context["parent"] = _fields(parent, "commenter_name", "text")
+        context.update(discussion.context(row, parents))
         yield context
 
 
@@ -160,6 +158,12 @@ def messages(work, run_id):
                 }
 
 
+def account_for(source, platform):
+    # Old real reports without a recorded account must stay run-local.
+    fallback = source["run_id"] if source["mode"] == "adb" else "main"
+    return source.get("account") or (source.get("profiles") or {}).get(platform) or fallback
+
+
 def observations(work, source, kind, *, private=False, platform=None):
     if kind == "message":
         if private is not True or source["workflow"] != "wechat_recent":
@@ -180,13 +184,12 @@ def observations(work, source, kind, *, private=False, platform=None):
             # Match quality.unique_rows: two unnumbered observations can have identical text.
             # Derive their ordinal before applying the platform filter, never across reports.
             ref = row.get("id")
-            if not isinstance(ref, (int, str)) or not str(ref).strip():
-                ref = [source["run_id"], position, row]
+            if not discussion.reference(ref):
+                # New presentation fields must not change previous unnumbered observation keys.
+                original = {k: v for k, v in row.items() if k not in ("earlier", "context_issue")}
+                ref = [source["run_id"], position, original]
             identity = [row["platform"], row["post_ref"], ref]
-        # Older real reports do not identify the signed-in profile. Keep their history run-local.
-        profiles = source["profiles"]
-        fallback = source["run_id"] if profiles is None and source["mode"] == "adb" else "main"
-        account = source["account"] or (profiles or {}).get(row["platform"], fallback)
+        account = account_for(source, row["platform"])
         if kind == "comment":
             # Keep an opaque, source-scoped key only. A nickname is not an account.
             author = row.pop("commenter_ref", None)

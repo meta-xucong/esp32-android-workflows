@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE INDEX IF NOT EXISTS task_step ON items(job,state,number);
 CREATE INDEX IF NOT EXISTS old_targets ON items(origin_key,state);
+CREATE INDEX IF NOT EXISTS old_authors ON items(json_extract(context,'$._author'),state)
+    WHERE json_extract(context,'$._author') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS events (
     job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL,
@@ -74,4 +76,4 @@ CREATE TABLE IF NOT EXISTS sequence_parts (
     paused_here INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(list_id,position)
 );
-PRAGMA user_version=4;
+PRAGMA user_version=5;

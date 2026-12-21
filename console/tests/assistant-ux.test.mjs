@@ -103,3 +103,22 @@ test("找不到原评论时说明缺了什么，不把回复当成独立留言",
     assert.match(linked,/回复的是.*你骑过吗/);
     assert.doesNotMatch(linked,/没读到原评论/);
 });
+test("更早的讨论默认收起，缺口、直接上文和原话分开",()=>{
+    const content={text:"我的评论",parent:{text:"刚才的话"},post_excerpt:"帖子摘要",context_issue:"missing",
+        earlier:[{commenter_name:"<b>路人",text:"最初的问题",truncated:true},{text:"中间的回复"}]};
+    const html=render(ReviewItem,{item:{platform:"douyin",state:"chosen",content}});
+    assert.match(html,/<details class="helper-why"><summary>看看前面聊了什么/);
+    assert.match(html,/帖子摘要.*&lt;b&gt;路人.*最初的问题….*中间的回复.*更早的对话不完整.*刚才的话.*我的评论/);
+    assert.doesNotMatch(html,/missing|context_issue|<details open|<button/);
+});
+test("以前写过的草稿和提交后没收到结果分开说明",()=>{
+    const renderPast=previous_reply=>render(ReviewItem,{item:{state:"seen",platform:"xhs",
+        previous:"drafted",content:{text:"提问",previous_reply}}});
+    assert.match(renderPast(),/写过草稿/);
+    assert.doesNotMatch(renderPast(),/送达|提交/);
+    assert.match(renderPast("unknown"),/不会自动重发/);
+    assert.match(renderPast("submitted"),/是否送达还不确定/);
+    const post=render(ReviewItem,{item:{state:"seen",platform:"xhs",previous:"chosen",content:{ref:"p"}}});
+    assert.match(post,/之前选过这篇作品/);
+    assert.doesNotMatch(post,/这条评论/);
+});

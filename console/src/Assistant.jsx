@@ -53,15 +53,29 @@ export function ReviewItem({ item, editable, busy, change }) {
     },[editing]);
     const content = item.content;
     const parentText = content.parent?.text?.trim();
+    const previousReply = {unknown:"上次提交后没收到结果，不会自动重发。",submitted:"之前已提交，是否送达还不确定。",
+        pending:"已有回复在等待处理。",preparing:"已有回复在处理中。"}[content.previous_reply];
+    const subject = content.ref != null ? "这篇作品" : "这条评论";
+    const previousWork = {drafted:"之前为"+subject+"写过草稿。",kept:"之前为"+subject+"保留过草稿。",
+        chosen:"之前选过"+subject+"。",dismissed:"之前忽略了"+subject+"。"}[item.previous];
     const held = item.state === "hold";
     const decide = (choice, extra={}) => change("review",{number:item.number,choice,...extra});
     const label = held ? "补充这条需要的信息" : "修改草稿";
     return <article className="helper-item">
         <div className="helper-row"><small>{platform[item.platform] || item.platform} · {content.post_title || content.title || "作品"}</small>
             <strong>{itemLabels[item.state]}</strong></div>
-        {parentText ? <small>这条评论回复的是　{parentText}</small> :
-            content.depth > 0 && <small>这是对另一条评论的回复，没读到原评论。</small>}
+        {(content.post_excerpt || content.earlier?.length > 0) && <details className="helper-why">
+            <summary>{content.earlier?.length ? "看看前面聊了什么" : "看看作品内容"}</summary>
+            {content.post_excerpt && <p><b>作品摘录　</b>{content.post_excerpt}</p>}
+            {content.earlier?.map((line,i)=><p key={i}><b>{line.commenter_name || "网友"}　</b>
+                {line.text}{line.truncated && "…"}</p>)}
+        </details>}
+        {parentText ? <>
+            {content.context_issue && <small>{content.context_issue==="limit" ? "只列出最近几条对话。" : "更早的对话不完整。"}</small>}
+            <small>这条评论回复的是　{content.parent.commenter_name && content.parent.commenter_name+"　"}{parentText}</small>
+        </> : (content.depth > 0 || content.context_issue) && <small>这是对另一条评论的回复，没读到原评论。</small>}
         {content.text && <p>{content.commenter_name && <b>{content.commenter_name}　</b>}{content.text}</p>}
+        {(previousReply || previousWork) && <small>{previousReply || previousWork}</small>}
         {item.reason && item.reason !== item.question && <p className="helper-why">
             {["chosen","drafted","kept","selected"].includes(item.state) && <b>为什么选这条　</b>}{item.reason}</p>}
         {item.question && <p className={held ? "helper-question" : "helper-why"}>{item.question}</p>}

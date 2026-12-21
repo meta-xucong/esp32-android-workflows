@@ -52,6 +52,14 @@
 .helper-filter button {color:var(--soft);border:1px solid var(--line);padding:.45rem .74rem;border-radius:.65rem;font-size:.92rem;}
 .helper-item {margin-bottom:.78rem;}
 .helper-item .helper-why {color:var(--muted);font-size:.9rem;}
+.helper-item details {margin-block:.28rem .42rem;}
+.helper-item summary {display:flex;align-items:center;gap:.48rem;cursor:pointer;width:fit-content;
+    color:#9edbff;font-weight:550;padding:.36rem 0;}
+.helper-item summary::before {content:"";width:.48rem;height:.48rem;border-right:2px solid;border-bottom:2px solid;
+    transform:rotate(45deg) translateY(-.12rem);margin-left:.12rem;}
+.helper-item details[open] summary::before {transform:rotate(225deg) translate(-.1rem,-.08rem);}
+.helper-item details[open] {background:#0e182861;border-radius:.68rem;padding:.22rem .85rem .7rem;}
+.helper-item summary:hover {text-decoration:underline;text-underline-offset:.18rem;}
 .helper-item .helper-row small {flex:1;min-width:8rem;}
 .helper-item textarea {display:block;width:100%;background:#0b1626;border:1px solid var(--edge);color:var(--ink);
     border-radius:.6rem;padding:.7rem .9rem;resize:vertical;font:inherit;}

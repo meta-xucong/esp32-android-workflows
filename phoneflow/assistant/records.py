@@ -52,7 +52,7 @@ def database(work, *, write=False):
     with closing(sqlite3.connect(folder / "assistant.sqlite3", timeout=3)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 5:
             with db:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA.read_text(encoding="utf-8"))
         with db:
@@ -129,7 +129,22 @@ def task_settings(db, obj):
     for key in ("criteria", "instruction"):
         if key in obj:
             settings[key] = text(obj[key])
-    if obj.get("by_author"):
+    rules = obj.get("targeting", {})
+    fields(rules, (), {"per_post", "known_only", "direct_only"})
+    if rules and obj.get("kind", "comment") != "comment":
+        raise ValueError
+    if "per_post" in rules:
+        number(rules["per_post"], 1000)
+    if any(type(rules[k]) is not bool for k in ("known_only", "direct_only") if k in rules):
+        raise ValueError
+    if rules:
+        settings["targeting"] = rules
+    if "recall" in obj:
+        if type(obj["recall"]) is not bool or obj.get("kind", "comment") != "comment":
+            raise ValueError
+        if obj["recall"]:
+            settings["recall"] = True
+    if obj.get("by_author") or rules.get("known_only"):
         settings["by_author"] = True
     if obj.get("policy") == "draft":
         settings["shared_reply_style"] = SHARED_REPLY_STYLE
@@ -176,33 +191,37 @@ def summary(db, job_id):
 
 
 OPTIONS = {"kind", "policy", "limit", "platform", "private", "profile", "criteria", "instruction",
-           "only_new", "by_author", "this_time"}
+           "only_new", "by_author", "this_time", "targeting", "recall"}
 
 
-def create(work, obj, *, part=None, frozen=None):
+def create(work, obj, *, part=None, frozen=None, upstream=None):
     fields(obj, {"run_id", "goal"}, OPTIONS)
     goal = text(obj["goal"], 600)
     kind, policy = obj.get("kind", "comment"), obj.get("policy", "discover")
     if kind not in ("post", "comment", "message") or policy not in ("discover", "draft"):
         raise ValueError
     cap = number(obj.get("limit", 10), 1000)
-    src = sources.describe(work, text(obj["run_id"], 128))
+    src = upstream["source"] if upstream else sources.describe(work, text(obj["run_id"], 128))
     if kind != "message" and src["workflow"].startswith("wechat_"):
         raise PermissionError
     platform = text(obj["platform"], 48) if "platform" in obj else None
-    items = list(sources.observations(work, src, kind, private=obj.get("private"), platform=platform))
+    items = upstream["items"] if upstream else list(
+        sources.observations(work, src, kind, private=obj.get("private"), platform=platform)
+    )
     only_new = obj.get("only_new", False)
     by_author = obj.get("by_author", False)
     if type(only_new) is not bool or type(by_author) is not bool or (by_author and kind != "comment"):
         raise ValueError
-    protected = history.protected_replies(work, src) if kind == "comment" else {}
+    protected = {}
+    if kind == "comment" and items:
+        protected = history.protected_replies(work, src, {str(row["post_ref"]) for _, row in items})
 
     def stored():
         for i, (key, row) in enumerate(items, 1):
-            previous = protected.get((row["platform"], str(row.get("post_ref")), str(row.get("id"))))
+            previous = protected.get((row["platform"], str(row.get("post_ref")), row.get("id"))) if protected else None
             if previous:
                 row["previous_reply"] = previous
-            state = "protected" if previous and policy == "draft" else "new"
+            state = "protected" if previous and (policy == "draft" or only_new) else "new"
             yield task_id, i, key, row["platform"], None if kind == "message" else pack(row), state
 
     task_id, now = uuid4().hex, timestamp()
@@ -228,12 +247,19 @@ def create(work, obj, *, part=None, frozen=None):
         db.executemany(
             "INSERT INTO items(job,number,origin_key,platform,context,state) VALUES(?,?,?,?,?,?)", stored()
         )
-        history.reserve_previous(db, task_id, only_new, by_author=by_author)
-        if (
-            items
-            and not db.execute("SELECT 1 FROM items WHERE job=? AND state='new' LIMIT 1", (task_id,)).fetchone()
-        ):
-            db.execute("UPDATE jobs SET phase='done' WHERE id=?", (task_id,))
+        history.reserve_previous(db, task_id, only_new, by_author=settings.get("by_author"),
+                                 ignore=src.get("lineage", []))
+        if upstream:
+            from .handoff import adopt
+
+            adopt(db, task_id, upstream)
+        if items:
+            db.execute(
+                """UPDATE jobs SET phase=CASE
+                    WHEN EXISTS(SELECT 1 FROM items WHERE job=? AND state='new') THEN 'discover'
+                    WHEN EXISTS(SELECT 1 FROM items WHERE job=? AND state='selected') THEN 'draft'
+                    ELSE 'done' END WHERE id=?""", (task_id, task_id, task_id)
+            )
         db.execute("INSERT INTO events VALUES(?,1,'create',?,?)", (task_id, len(items), now))
         if part is not None:
             # Adoption and creation are one transaction, even if two windows continue together.

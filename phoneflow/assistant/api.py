@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import records, reports, sources
+from . import history, records, reports, sources
 
 OPERATIONS = (
     "capabilities",
@@ -66,10 +66,14 @@ def page(work, db, task, obj, *, pending=False, panel=False):
     state = {"discover": "new", "draft": "selected"}.get(task["phase"]) if pending else obj.get("state")
     clause = "AND state=?" if state else ""
     rows = db.execute(
-        f"""SELECT i.*,e.request,e.old_draft,e.details FROM items i
+        f"""SELECT i.*,e.request,e.old_draft,e.details,
+            (SELECT h.state FROM items h WHERE h.origin_key=i.origin_key AND h.rowid<i.rowid
+             AND h.job NOT IN (SELECT value FROM json_each(?))
+             AND h.state IN ('drafted','kept','dismissed','chosen') ORDER BY h.rowid DESC LIMIT 1) AS previous
+            FROM items i
             LEFT JOIN draft_edits e USING(job,number) WHERE job=? AND number>? {clause}
                           ORDER BY number LIMIT ?""",
-        (task["id"], after, *((state,) if state else ()), limit + 1),
+        (records.pack(task["source"].get("lineage", [])), task["id"], after, *((state,) if state else ()), limit + 1),
     ).fetchall()
     originals = {}
     if private and rows and not panel:
@@ -78,6 +82,7 @@ def page(work, db, task, obj, *, pending=False, panel=False):
         except (FileNotFoundError, json.JSONDecodeError):
             # A moved or archived report must not redirect the task to a different chat.
             originals = {}
+    past = history.recall(db, task, [row["number"] for row in rows[:limit]]) if pending else {}
     result = []
     for row in rows[:limit]:
         item = {"number": row["number"], "platform": row["platform"], "state": row["state"]}
@@ -96,13 +101,10 @@ def page(work, db, task, obj, *, pending=False, panel=False):
                 item["can_restore"] = True
                 if row["request"] and row["state"] in ("selected", "hold"):
                     item["rewrite"] = row["request"]
-            previous = db.execute(
-                """SELECT state FROM items WHERE origin_key=? AND job!=?
-                                     AND state IN ('kept','dismissed','chosen') ORDER BY rowid DESC LIMIT 1""",
-                (row["origin_key"], task["id"]),
-            ).fetchone()
-            if previous:
-                item["previous"] = previous[0]
+            if row["previous"]:
+                item["previous"] = row["previous"]
+            if row["number"] in past:
+                item["earlier_work"] = past[row["number"]]
         result.append(item)
     return {"items": result, "more": len(rows) > limit}
 
@@ -115,8 +117,6 @@ def read(work, op, obj):
             ids = db.execute("SELECT id FROM jobs ORDER BY updated DESC LIMIT ?", (size,))
             return {"jobs": [records.summary(db, row[0]) for row in ids]}
         if op == "events":
-            from . import history
-
             records.fields(obj, {"id"}, {"after"})
             task = records.job(db, obj["id"])
             return history.log(db, task["id"], records.number(obj.get("after", 0), 2**31, 0))

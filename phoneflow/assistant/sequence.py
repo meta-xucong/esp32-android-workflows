@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from ..archive import NoObservations
 from ..storage import timestamp
-from . import decisions, records, reports, session
+from . import decisions, handoff, records, reports, session
 
 MAX_TASKS = 12
 LOCAL_ERRORS = (ValueError, LookupError, TypeError, OSError, NoObservations)
@@ -23,6 +23,11 @@ def prepare(work, value, position):
     """Resolve 'last search' once, before an intervening search can change its meaning."""
     obj = dict(value) if isinstance(value, dict) else {}
     dependency = obj.pop("depends_on", None)
+    follow = "from_selected" in obj
+    if follow:
+        if dependency is not None or "run_id" in obj or "recent" in obj:
+            raise ValueError
+        dependency = records.number(obj.pop("from_selected"), position - 1)
     if dependency is not None:
         records.number(dependency, position - 1)
     if obj.get("kind", "comment") not in ("comment", "post") or "private" in obj:
@@ -40,10 +45,11 @@ def prepare(work, value, position):
         if found["match"] != "latest":
             return dependency, None, "“" + obj["goal"] + "”没能开始。" + found["message"]
         obj["run_id"] = found["reports"][0]["run_id"]
-    records.text(obj["run_id"], 128)
+    if not follow:
+        records.text(obj["run_id"], 128)
     with records.database(work) as db:
         settings = records.task_settings(db, obj)
-    return dependency, records.pack({"task": obj, "settings": settings}), None
+    return dependency, records.pack({"task": obj, "settings": settings, "follow": follow}), None
 
 
 def start(work, obj):
@@ -132,6 +138,23 @@ def accept(work, key, response, *, failed=False):
         return {"rejected": saved["rejected"]}
 
 
+def totals(work, key):
+    """Count each underlying public object once, but each distinct draft separately."""
+    with records.database(work) as db:
+        rows = db.execute(
+            """SELECT j.kind,
+               count(DISTINCT CASE WHEN i.state NOT IN ('new','protected','seen') THEN i.origin_key END),
+               count(CASE WHEN i.state IN ('kept','drafted') THEN 1 END)
+               FROM sequence_parts p JOIN jobs j ON p.job=j.id JOIN items i ON j.id=i.job
+               WHERE p.list_id=? AND j.kind IN ('post','comment') GROUP BY j.kind""", (key,)
+        )
+        counts = {"comments": 0, "posts": 0, "drafts": 0}
+        for kind, unique, drafts in rows:
+            counts[kind + "s"] = unique
+            counts["drafts"] += drafts
+        return counts
+
+
 def next_work(work, key, size):
     with records.database(work) as db:
         group, rows = parts(db, key)
@@ -139,6 +162,7 @@ def next_work(work, key, size):
     result = {"id": key, "name": group["name"], "state": group["state"], "can_publish": False,
               "parts": [], "current": None}
     produced = set()
+    no_matches = set()
     for row in rows:
         position, job = row["position"], row["job"]
         part = {"position": position}
@@ -152,6 +176,10 @@ def next_work(work, key, size):
                 continue
             request = json.loads(row["request"])
             part["goal"] = request["task"]["goal"]
+            if request.get("follow") and row["dependency"] in no_matches:
+                part.update(not_needed=True, message="前面没有选出合适的内容，这项不用做。")
+                no_matches.add(position)
+                continue
             if row["dependency"] and row["dependency"] not in produced:
                 part["message"] = "前一项还没选出合适内容，这项先不做。"
                 part["deferred"] = True
@@ -160,7 +188,15 @@ def next_work(work, key, size):
                 part["message"] = "接下来处理"
                 continue
             try:
-                created = records.create(work, request["task"], part=(key, position), frozen=request["settings"])
+                task = request["task"]
+                upstream = None
+                if request.get("follow"):
+                    upstream = handoff.read(work, key, row["dependency"], task)
+                    task["run_id"] = upstream["source"]["run_id"]
+                    if upstream["direct"]:
+                        task.setdefault("limit", max(1, len(upstream["items"])))
+                created = records.create(work, task, part=(key, position), frozen=request["settings"],
+                                         upstream=upstream)
                 job = created["id"]
             except LOCAL_ERRORS:
                 issue = "“" + part["goal"] + "”没能打开原资料，其他任务继续。"
@@ -175,6 +211,8 @@ def next_work(work, key, size):
         part.update(job=job, goal=summary["goal"], phase=summary["phase"], paused=summary["paused"], **overview)
         if summary["phase"] in ("review", "done") and (overview["chosen"] or overview["drafts"]):
             produced.add(position)
+        elif summary["phase"] in ("empty", "done"):
+            no_matches.add(position)
         if active and not result["current"] and not summary["paused"] and summary["phase"] in ("discover","draft"):
             result["current"] = session.turn(work, {"id": job, "size": size})
             result["current"]["position"] = position
@@ -185,6 +223,13 @@ def next_work(work, key, size):
         paused = sum(bool(p.get("paused")) for p in result["parts"])
         deferred = sum(bool(p.get("deferred")) for p in result["parts"])
         result["message"] = "这轮整理结束。" if any("phase" in p for p in result["parts"]) else "这次没有可整理的内容。"
+        counts = result["totals"] = totals(work, key)
+        quantities = [f"{counts[k]} {unit}" for k, unit in (("posts", "篇作品"), ("comments", "条评论"))
+                      if counts[k]]
+        if quantities:
+            result["message"] += "去掉重复后看过 " + "、".join(quantities) + "。"
+        if counts["drafts"]:
+            result["message"] += f"写好草稿 {counts['drafts']} 份。"
         if waiting:
             result["message"] += f"有 {waiting} 条等你补充。"
         if paused:
