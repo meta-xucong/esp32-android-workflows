@@ -16,11 +16,12 @@ class Permit:
     action: str
     args: dict
     reply: bool = False
+    scope: str | None = None
 
     @classmethod
     def load(cls, path):
         spec = json.loads(path.read_text(encoding="utf-8-sig"))
-        return cls(str(UUID(spec["id"])), spec["action"], spec["args"])
+        return cls(str(UUID(spec["id"])), spec["action"], spec["args"], scope=spec.get("scope"))
 
     @property
     def fingerprint(self):

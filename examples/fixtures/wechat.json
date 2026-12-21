@@ -1,0 +1,129 @@
+{
+  "wechat": {
+    "profile": "main",
+    "chats": [
+      {
+        "kind": "group",
+        "name": "项目讨论组",
+        "members": 4,
+        "pages": [
+          [
+            {
+              "time": "09:16",
+              "sender": "小林",
+              "type": "voice",
+              "text": null
+            },
+            {
+              "time": "09:17",
+              "sender": "小林",
+              "type": "text",
+              "text": "周四交期可以确定吗"
+            },
+            {
+              "time": "09:18",
+              "sender": "小陈",
+              "type": "file",
+              "text": null
+            },
+            {
+              "time": "09:19",
+              "sender": "我",
+              "type": "text",
+              "text": "下午核对"
+            },
+            {
+              "time": "09:20",
+              "sender": "小陈",
+              "type": "text",
+              "text": "交期已确认"
+            }
+          ],
+          [
+            {
+              "time": "09:10",
+              "sender": "小林",
+              "type": "text",
+              "text": "交期的旧消息，不在最近十条内"
+            },
+            {
+              "time": "09:11",
+              "sender": "小陈",
+              "type": "text",
+              "text": "上午排期已更新"
+            },
+            {
+              "time": "09:12",
+              "sender": "小林",
+              "type": "image",
+              "text": null
+            },
+            {
+              "time": "09:13",
+              "sender": "小陈",
+              "type": "text",
+              "text": "交期暂定周四"
+            },
+            {
+              "time": "09:14",
+              "sender": "我",
+              "type": "text",
+              "text": "收到"
+            },
+            {
+              "time": "09:15",
+              "sender": "我",
+              "type": "text",
+              "text": "收到"
+            },
+            {
+              "time": "09:16",
+              "sender": "小林",
+              "type": "voice",
+              "text": null
+            },
+            {
+              "time": "09:17",
+              "sender": "小林",
+              "type": "text",
+              "text": "周四交期可以确定吗"
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "contact",
+        "name": "演示联系人",
+        "pages": [
+          [
+            {
+              "time": "09:11",
+              "sender": "小陈",
+              "type": "text",
+              "text": "上午排期已更新"
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "group",
+        "name": "同名小组",
+        "members": 4
+      },
+      {
+        "kind": "group",
+        "name": "同名小组",
+        "members": 12
+      },
+      {
+        "kind": "contact",
+        "name": "演示目标"
+      },
+      {
+        "kind": "group",
+        "name": "演示目标",
+        "members": 3
+      }
+    ]
+  }
+}

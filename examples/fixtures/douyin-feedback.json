@@ -1,0 +1,20 @@
+{
+  "douyin": [
+    {"ref":"d-01","title":"城市骑行的第一周","author_name":"演示骑手","author_ref":"rider_demo","likes":230,"pinned":true,"screen":1,
+     "comments":[
+       {"id":"m1","text":"续航不错，售后太差。","commenter_name":"演示车主","commenter_ref":"reader_demo","thread_ref":"m1","depth":0},
+       {"id":"m2","text":"回复 演示车主：我这里也有异响。","commenter_name":"演示路人","thread_ref":"m1","parent_id":"m1","reply_to":"演示车主","depth":1,"collapsed_under":"m1"},
+       {"id":"m3","text":"并没有异响。","commenter_name":"演示骑手","depth":0,"thread_ref":"m3","screen":2}
+     ]},
+    {"ref":"d-02","title":"海边慢跑","author_name":"演示跑者","author_ref":"runner_demo","likes":150,"screen":1,"comments":[]},
+    {"ref":"d-03","title":"城市骑行导航实测","author_name":"演示骑手","author_ref":"rider_demo","likes":920,"screen":2,
+     "comments":[{"id":"n1","text":"很方便。","commenter_name":"演示车主乙","thread_ref":"n1","depth":0}]},
+    {"ref":"d-04","title":"城市骑行广告","ad":true,"likes":1600,"screen":2,"comments":[]},
+    {"ref":"d-05","title":"城市骑行路线","author_name":"演示游客","author_ref":"visitor_demo","likes":30,"screen":2,"comments":[]},
+    {"ref":"d-06","title":"城市骑行新手入门","author_name":"演示导游","author_ref":"guide_demo","likes":10,"screen":2,"comments":[]}
+  ],
+  "xhs": [
+    {"ref":"d-01","title":"城市骑行通勤日记","author_name":"演示通勤者","author_ref":"00102","likes":72,"screen":1,
+     "comments":[{"id":"m1","text":"售后有点慢。","commenter_name":"演示通勤者乙","depth":0,"thread_ref":"m1"}]}
+  ]
+}

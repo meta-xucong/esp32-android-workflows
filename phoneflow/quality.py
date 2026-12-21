@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 
 from .runner import item_ref
 
+DISCUSSION_FIELDS = ("commenter_name", "commenter_ref", "reply_to", "parent_id", "thread_ref", "depth")
+
 
 def referenced(items):
     """Use the same usable records as the loop, including on partial exports."""
@@ -21,9 +23,27 @@ def unique_rows(rows):
     for row in rows:
         key = (row.get("platform"), row.get("post_ref"), row.get("id"))
         if all(isinstance(v, (str, int)) and str(v).strip() for v in key):
-            if key in seen:
+            alias = row.get("legacy_id")
+            keys = {key}
+            if isinstance(alias, str) and alias.strip():
+                keys.add((key[0], key[1], alias))
+            duplicate = not keys.isdisjoint(seen)
+            seen.update(keys)
+            if duplicate:
                 continue
-            seen.add(key)
+        yield row
+
+
+def limited_rows(rows, items):
+    """Apply one per-work cap across batches and supplements, after de-duplication."""
+    limits = {(p["platform"], p["ref"]): p["comment_limit"] for p in items if p.get("comment_limit", 0) > 0}
+    counts = Counter()
+    for row in unique_rows(rows):
+        key = row.get("platform"), row.get("post_ref")
+        if key in limits:
+            if counts[key] >= limits[key]:
+                continue
+            counts[key] += 1
         yield row
 
 
@@ -70,14 +90,56 @@ def metrics(records, platforms, limit=None):
     return result
 
 
+def coverage(records, sources, *, interrupted=False):
+    """Keep a failed search distinct from an empty one, even after a partial merge."""
+    by_source = defaultdict(list)
+    for record in records:
+        by_source[record["platform"]].append(record)
+    result = {}
+    for platform, prior in sources.items():
+        posts = by_source[platform]
+        read = sum(bool(p.get("read")) and p.get("comment_stop") != "reading" for p in posts)
+        comments = sum(len(p["comments"]) for p in posts)
+        gaps = sum(bool(p["gaps"]) for p in posts)
+        if not posts:
+            state = prior["state"]
+        elif interrupted and read < len(posts):
+            state = "interrupted"
+        elif not comments:
+            state = "zero" if read == len(posts) and all(p.get("comments_total") == 0 for p in posts) else "unread"
+        else:
+            state = "partial" if gaps else "sampled"
+        result[platform] = dict(state=state, selected=len(posts), read=read, comments=comments, gaps=gaps)
+    return result
+
+
+def alternate(targets, change):
+    """Map an old reference only when its complete visible identity is unique."""
+    if not change["ref"]:
+        return None
+    matches = []
+    for post in targets.values():
+        if post["platform"] != change["platform"]:
+            continue
+        if (post.get("legacy_ref") == change["ref"] or post["ref"] == change.get("legacy_ref")):
+            matches.append(post)
+    if len(matches) == 1 and all(change.get(k) and matches[0].get(k) == change[k]
+                                 for k in ("title", "author_name")):
+        return matches[0]
+
+
 def supplement(data, files):
     """Merge only addressed fields in this export. Preserve originals and unknown IDs."""
+    return merge_changes(data, (json.loads(path.read_text(encoding="utf-8-sig")) for path in files))
+
+
+def merge_changes(data, batches):
+    """Share the same address resolution and de-duplication with stored follow-up reads."""
     targets = {(p["platform"], p["ref"]): p for p in data["items"]}
     seen, unmatched = set(), 0
     original = list(unique_rows(data["rows"]))
     added = []
-    for path in files:
-        changes = json.loads(path.read_text(encoding="utf-8-sig"))
+    for changes in batches:
         if not isinstance(changes, list):
             raise ValueError("Expected an array of supplements")
         for change in changes:
@@ -87,7 +149,7 @@ def supplement(data, files):
             seen.add(token)
             try:
                 key = (change["platform"], change["ref"])
-                post = targets.get(key)
+                post = targets.get(key) or alternate(targets, change)
             except (KeyError, TypeError):
                 unmatched += 1
                 continue
@@ -98,6 +160,10 @@ def supplement(data, files):
                 post.update(author_ref=change["author_ref"], author_origin="supplement")
             if post.get("comments_total") is None and change.get("comments_total") is not None:
                 post["comments_total"] = change["comments_total"]
+            if change.get("comment_limit") and not post.get("comment_limit"):
+                post["comment_limit"] = change["comment_limit"]
+            if change.get("comment_stop") and change.get("comments"):
+                post["comment_stop"] = change["comment_stop"]
             comments = change.get("comments", [])
             if not isinstance(comments, list):
                 unmatched += 1
@@ -107,7 +173,9 @@ def supplement(data, files):
                     unmatched += 1
                     continue
                 if isinstance(row.get("text"), str) and row["text"].strip():
-                    added.append({"platform": key[0], "post_ref": key[1], "id": row.get("id"),
+                    added.append({"platform": key[0], "post_ref": post["ref"], "id": row.get("id"),
+                                  **{field: row[field] for field in DISCUSSION_FIELDS if field in row},
+                                  **({"legacy_id": row["legacy_id"]} if row.get("legacy_id") else {}),
                                   "text": row["text"], "likes": row.get("likes"),
                                   "post_title": post.get("title"), "author_name": post.get("author_name"),
                                   "author_ref": post.get("author_ref"), "sample_origin": "supplement"})
@@ -116,8 +184,8 @@ def supplement(data, files):
                 post["read"] = True
             if post.get("read"):
                 post.pop("sample_requested", None)
-    data["rows"] = list(unique_rows([
+    data["rows"] = list(limited_rows([
         {**r, "sample_origin": r.get("sample_origin", "initial"),
          "author_ref": r.get("author_ref") or targets.get((r.get("platform"), r.get("post_ref")), {}).get("author_ref")}
-        for r in original] + added))
+        for r in original] + added, data["items"]))
     return {"added": len(data["rows"]) - len(original), "unmatched": unmatched}

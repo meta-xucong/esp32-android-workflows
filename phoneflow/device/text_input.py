@@ -46,12 +46,12 @@ def helper_input(package):
     return code + b"\n" + package.encode("ascii") + b"\n"
 
 
-def prepare_text(phone, package, value, *, local_test=False):
+def prepare_text(phone, package, value, *, local_test=False, focused=False):
     """Bind the input before navigation. Return only a write, never a submit."""
     if (not isinstance(value, str) or not value.strip()
             or not value.replace("\u3000", " ").isprintable()):
         raise ValueError("Unsupported Android input text")
-    if value.isascii() and not local_test:
+    if value.isascii() and not local_test and not focused:
         if "%s" in value:
             raise ValueError("Reserved Android space escape")
         return lambda: phone.text(value)

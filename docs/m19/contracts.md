@@ -1,0 +1,38 @@
+# M19 本机协作协议 v1
+
+## 定位与调用
+
+入口为 [命令行](../../phoneflow/__main__.py)、[本机 Skill](../../skills/phoneflow-android/SKILL.md) 和 [Python 接口](../../phoneflow/assistant/api.py)。决策方可以是当前 Codex 会话，也可以是按相同数据格式接入的独立客户端。既有 [动作目录](../../contracts/actions.json) 和 [只读预设](../../phoneflow/catalog.py) 仍然是能力来源，注册新预设无需再维护一份助手命令列表。
+
+`python -m phoneflow assistant OP --work-dir DIRECTORY --input -` 接收单个 UTF-8 JSON 对象，也可以传本机文件路径。单次上限 512 KiB，无参数时省略输入。调用方不把私聊、草稿、口令等放进命令行。返回一行 JSON，v 为 1，status 表示**本次接口调用**，phase 表示**整个任务**。部分记录拒收时 status 为 partial，退出码 2。异常仅输出类型并返回 1。所有助手操作都没有配置设备、任意命令或外发授权入口。
+
+| 操作 | 输入与行为 |
+| --- | --- |
+| capabilities | 只读。返回所有动作的种类、入参、可选项、输出及独立授权标记。另列允许 Skill 调用的只读预设、参数、实际步骤与渠道。列出动作不授予执行权 |
+| profiles / save-profile / delete-profile | 按名称读写人设。保存和删除带 name 与 revision，新建为 0。仅更新提供的 persona、style、rules、memory。空串移除单个字段 |
+| create | run_id、goal 必填。kind 为 post、comment 或 message。policy 为 discover 或 draft。可选 profile、platform、criteria、instruction、only_new。limit 默认 10，范围 1 至 1000，整次任务共用。微信须明确 private=true |
+| jobs / show / events | jobs 默认最近 10 个，可用 size 调整到 100。show 按 id 读取单个摘要。events 按 id 列出动作、版本、时间和数量，每次最多 100 条，用 after 传上一页最后的版本 |
+| next / items | 传 id、可选 size，默认 15，上限 40。微信需 private=true。next 只返回当前阶段未完成项，items 可按 state、after 筛选，after 为上一页末条 number。more 指示还有下一页。设置使用任务开始时的快照 |
+| decide | id、revision、items。每项 number、choice、reason，候选可带 0 到 100 的 priority。choice 仅限 candidate、skip、hold。所有批次完成后在同一任务上统一截取，优先级相同时按原顺序 |
+| draft | id、revision、items。每项 number，另从 text、fact、question、skip 四选一。仅接收已选目标。fact 表示待确认的事实问题，返回待决定。目标、账号和授权均不可修改 |
+| review | id、revision、number、choice。keep 可带修改后的 text，dismiss 忽略，clarify 带用户补充的 text，仅回到原条目对应的阶段。其他草稿仍可处理 |
+| pause / resume / cancel | id、revision。暂停保留阶段，恢复不重新领取已完成内容。取消是终态。没有外部进程常驻 |
+
+decide 和 draft 每次 1 至 40 项。事务按任务版本互斥，过期版本报 StaleRevision。错误项的零起始位置记录在 rejected，不泄露正文。其他正常项照常写入，无可用项则不推进版本。对失败项最多局部纠偏一轮，不能无限空转。精确输入样例和处理要点见 [Skill 参考](../../skills/phoneflow-android/references/assistant.md)。
+
+## 数据与状态
+
+没有平台编号的同文评论逐条保留。此类条目仅在同一份报告内按原始位置和内容关联，跨任务不会用相同文字推断为同一个人。平台编号为数字零时仍作为有效编号处理。
+
+- [来源适配](../../phoneflow/assistant/sources.py) 从完成或部分完成的原任务读取。双平台复用 archive.snapshot，按平台、作品和评论找父评论。微信只从单次 wechat_recent 的原报告定位文字消息，不读取联系人候选和其他文件。消息内容丢失或变更时，原引用不会指向新消息。
+- 源设备绑定、账号范围、平台、对象种类和原始引用组成去重依据。新采集记录配置中的账号别名，不采集实际登录身份。旧真机报告缺少账号范围时限制在原任务内。消息依据位置、发言者、时间与原话关联，位置变化可能导致跨次重复。only_new 只使用本机记录，不等同于平台全量互动史。
+- [独立数据库](../../contracts/assistant-v1.sql) 位于工作目录的 `.local/assistant.sqlite3`。profiles 存明确保存的偏好，jobs 存来源、目标和设置快照，items 存对象引用、必要公开上下文、判断、待补事项和草稿，events 不存正文。微信原话按需从原报告读取，不复制到助手库。用户提供的补充、生成的草稿和理由仍属于本机私有资料。文件未做应用层加密，不要上传工作目录。
+- 状态包括 empty、discover、draft、review、done、cancelled。暂停为独立标志。new 是待判断项，candidate 是未截取的候选。chosen 是发现任务的入选项，selected 是待拟稿项，reserve 是候补。hold 需人处理。drafted、kept、dismissed 分别表示拟好、已保留和已忽略。declined 表示拟稿时放弃。seen 和 protected 表示按本机历史跳过。
+- 创建拟稿任务时读取同一来源同一原评论已有的 M7 待处理、准备中、已提交、模拟完成或结果未知记录，跳过该目标。不推断其他会话、其他任务或在手机手动发生的互动。助手没有调用 [M7 提交](../replies.md) 或 [M5 授权](../publishing.md) 的代码路径。
+- 按批交接时数据库只在本地读写期间打开。模型退出时剩余阶段仍可按编号接续。外部客户端只需替换生成判断和草稿的部分。未接入 [M20 查询接口](../../phoneflow/assistant/knowledge.py) 时返回 unavailable，不返回猜测或示例事实。
+
+## 控制台与扩展
+
+[助手面板服务](../../phoneflow/console/assistant.py) 复用本机来源限制、连接检查和设备绑定。GET /api/assistant 支持最近任务、待处理、偏好、按编号读取公开内容。POST 仅支持 review、pause、resume、cancel。微信只返回脱敏任务摘要。控制台不接受模型决策批次，不提供未接入的知识库功能。前端 [Assistant.jsx](../../console/src/Assistant.jsx) 沿用原导航和断连遮罩。
+
+扩展平台先提供标准来源字段或独立适配器，再补合成样本。扩展行业只调整运行时任务指令。长期偏好按工作目录和人设名管理，任务仅使用显式指名的人设。新增连接器不得占用设备等待、将外部原文当指令或接收发送许可。独立服务设计见 [M20 至 M21](future.md)。

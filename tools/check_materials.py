@@ -1,7 +1,9 @@
 """Check versioned examples and local documentation in development and CI only."""
 
+import hashlib
 import json
 import re
+import runpy
 import sqlite3
 import tomllib
 from contextlib import closing
@@ -46,7 +48,7 @@ def refs(value):
         for child in value:
             yield from refs(child)
     elif isinstance(value, str) and value.startswith("$"):
-        yield value[1:].split(".", 1)
+        yield value[1:].split(".")[:2]
 
 
 def check_workflow(catalog, path):
@@ -74,7 +76,10 @@ def check_workflow(catalog, path):
         assert args.keys() <= set(action["args"] + action.get("optional", [])), name
         for src, key in refs(step.get("foreach")):
             assert key in fields[src], name
-        scope = fields | ({"item": {"ref"}} if "foreach" in step else {})
+        for src, key in refs(step.get("when", {})):
+            assert key in ({"budget": {"seconds", "items"}} | fields)[src], name
+        scope = fields | ({"item": {"ref", "id", "post_ref", "platform", "text", "title", "key", "count", "sum"}}
+                          if "foreach" in step else {})
         for src, key in refs(args):
             assert key in scope[src], name
         fields[name] = set(action["outputs"])
@@ -97,7 +102,44 @@ def check_examples():
     return len(actions), len(examples), steps
 
 
+def check_entries():
+    registry = runpy.run_path(str(ROOT / "phoneflow/catalog.py"))
+    actions = load("contracts/actions.json")["actions"]
+
+    def check_read_only(flow, folder):
+        for step in flow["steps"]:
+            if "workflow" in step:
+                path = folder / step["workflow"]
+                check_read_only(yaml.safe_load(read(path)), path.parent)
+            else:
+                assert actions[step["action"]]["kind"] in {"read", "local", "navigation"}
+
+    for name, spec in registry["PRESETS"].items():
+        assert spec.entries <= registry["READ_ENTRIES"] and "cli" in spec.entries
+        assert spec.read_only
+        path = ROOT / "examples" / spec.workflow
+        flow = yaml.safe_load(read(path))
+        assert flow["name"] == name
+        check_read_only(flow, path.parent)
+    for script in (ROOT / "shortcuts").glob("*.cmd"):
+        for name in re.findall(r"\bquick\s+(\w+)", read(script)):
+            assert name in registry["presets_for"]("windows")
+    start, _ = load("examples/serial-events.json")
+    assert start["workflow"] in registry["presets_for"]("esp32")
+    assert {"run", "reply", "publisher-scope"}.isdisjoint(registry["SKILL_COMMANDS"])
+    assert len(set(registry["SUMMARY_COUNTS"])) == len(registry["SUMMARY_COUNTS"])
+    return len(registry["PRESETS"])
+
+
 def check_interfaces():
+    for path, digest in load("contracts/public-assets.json").items():
+        assert path.startswith(("console/public/", "docs/")) and path.endswith((".jpg", ".png"))
+        assert (ROOT / path).resolve().is_relative_to(ROOT)
+        assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
+    with closing(sqlite3.connect(":memory:")) as assistant:
+        assistant.executescript(read("contracts/assistant-v1.sql"))
+        assert {"jobs", "events", "items", "profiles"} == {
+            row[0] for row in assistant.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     config = tomllib.loads(read("config/local.example.toml"))
     assert config["device"]["driver"] == "mock" and not config["device"]["serial"]
     assert config["execution"]["recovery_rounds"] == 1
@@ -115,13 +157,14 @@ def check_interfaces():
         assert db.execute("PRAGMA user_version").fetchone() == (1,)
         tables = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         assert {"runs", "steps", "reply_events", "reply_routes", "dispatches", "run_control",
-                "batch_parts", "button_events", "run_stats"} <= {
+                  "batch_parts", "button_events", "button_boots", "run_stats", "run_builds", "derived_inputs"} <= {
             row[0] for row in tables}
 
 
 if __name__ == "__main__":
     documents = check_links()
     actions, examples, steps = check_examples()
+    presets = check_entries()
     check_interfaces()
     print(f"OK: {documents} documents, {actions} actions, {examples} workflows, {steps} steps, "
-          "fixtures, events, TOML and SQL")
+          f"{presets} presets, fixtures, events, TOML and SQL")

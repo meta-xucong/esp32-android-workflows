@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+import time
 from pathlib import Path
 
 from .commands import Control
@@ -17,10 +18,16 @@ class Foreground:
         self.owner = None
 
     def acquire(self, control: Control):
-        while self.owner is None:
-            control.remaining()
-            if not self.try_acquire():
-                control.pause(0.05)
+        if self.owner is not None:
+            return
+        start = time.monotonic_ns()
+        try:
+            while self.owner is None:
+                control.remaining()
+                if not self.try_acquire():
+                    control.pause(0.05)
+        finally:
+            control.metrics["queue_us"] += (time.monotonic_ns() - start) // 1000
 
     def try_acquire(self):
         if self.owner is not None:

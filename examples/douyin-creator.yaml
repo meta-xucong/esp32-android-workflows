@@ -1,0 +1,27 @@
+version: 1
+name: douyin_creator
+params: { creator: 演示骑手, account: "", posts: 2, screens: 2, sort: visible }
+steps:
+  - id: works
+    action: douyin.creator
+    args:
+      creator: "$params.creator"
+      account: "$params.account"
+      limit: "$params.posts"
+      screens: "$params.screens"
+      sort: "$params.sort"
+  - id: combined
+    action: data.research
+    args:
+      groups:
+        - { platform: douyin, items: "$works.items", notes: [] }
+  - id: report
+    action: report.xlsx
+    args:
+      items: "$combined.items"
+      rows: "$combined.rows"
+      platforms: "$combined.platforms"
+      keyword: "$params.creator"
+      limit: "$params.posts"
+      overview: { shortfall: "$works.shortfall", gap: "$works.gap" }
+      feedback: true

@@ -259,15 +259,19 @@ class ReplyTests(unittest.TestCase):
         config = ('[device]\ndriver="adb"\nalias="fake"\nserial="synthetic"\n'
                   '[reply]\nenabled=false\n[reply.wechat_targets]\nchat_demo="Demo Contact"\n')
         cfg.write_text(config, encoding="utf-8")
+        from phoneflow import live, ownership
+        self.enterContext(patch.object(ownership, "authority_path", return_value=self.root / "ledger.sqlite3"))
+        identity = live.binding(cfg, "fake")[0]["_binding"]
+        scope = live.enroll(self.root, cfg, "fake")["scope"]
         with open_store(self.root) as store, store.db:
             self.run_id = store.create({"flow": {"name": "fake_source", "steps": []},
-                                        "mode": "adb", "device": "fake"})
+                                        "mode": "adb", "device": "fake", "binding": identity})
             store.db.execute("UPDATE runs SET status='completed' WHERE run_id=?", (self.run_id,))
         with self.assertRaises(PermissionError):
             self.ask(event, **device)
         cfg.write_text(config.replace("false", "true"), encoding="utf-8")
         self.ask(event, **device)
-        grant = Permit(rid, "wechat.send", {"account": "main", "target": "Demo Contact", "text": draft["text"]})
+        grant = Permit(rid, "wechat.send", {"account": "main", "target": "Demo Contact", "text": draft["text"]}, scope=scope)
         with patch("phoneflow.live.Android.adb", return_value=object()) as fake, \
                 patch("phoneflow.live.Foreground", return_value=Foreground("demo", self.root)), \
                 patch("phoneflow.live.registry", return_value={

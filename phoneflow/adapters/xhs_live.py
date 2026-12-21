@@ -1,15 +1,18 @@
 """Bounded search and navigation on a single connected device."""
 
+import re
 from urllib.parse import quote
 
+from ..comment_sampling import empty_panel, scan, validate
 from ..device.android import LayoutUnavailable
 from ..device.commands import CommandTimeout
 from ..runner import Action
 from ..device.views import bounds, centre, label
 from ..publishing import TargetUnavailable, unique
 from .composer import Composer, reply_target, title_matches
-from .cards import SearchList
-from . import xhs_ui as ui
+from .cards import NoteUnavailable, SearchList
+from . import xhs_ui as ui, xhs_threads
+from .xhs_ranking import rank
 
 PACKAGE = "com.xingin.xhs"
 HINTS = {"说点什么...", "说点什么…", "留下你的想法吧", "友善的人总是带着善意"}
@@ -17,7 +20,9 @@ HINTS = {"说点什么...", "说点什么…", "留下你的想法吧", "友善�
 
 class Xiaohongshu(SearchList):
     cards = staticmethod(ui.cards)
+    rank = staticmethod(rank)
     blocked_detail = None
+    missing_ref = None
 
     def registry(self):
         return {
@@ -78,6 +83,31 @@ class Xiaohongshu(SearchList):
         self.phone.start("-a", "android.intent.action.VIEW", "-d", url, "-p", "com.xingin.xhs")
         self.phone.pause(self.settings.get("search_wait_s", 1.6))
 
+    def select(self, ctx, target):
+        # The result order may have changed during a pause. A public caption
+        # only narrows the search. The selected author, title and ref stay fixed.
+        post = ctx.item or {}
+        missed = self.missing_ref == target and ctx.attempt > 1
+        self.missing_ref = None
+        lookup = None
+        if ((missed or (post.get("previously_unread") and ctx.attempt == 1))
+                and post.get("author_name") and "recovery_screens" not in post):
+            text = re.split(r"[。！？!?\n]", post.get("title") or "", 1)[0][:20].strip()
+            if len(text) >= 6 and text != post.get("keyword"):
+                lookup = text
+                self.phone.control.metrics["caption_searches"] += 1
+        try:
+            super().select(ctx, target, lookup=lookup)
+            return bool(lookup)
+        except NoteUnavailable:
+            if not lookup:
+                self.missing_ref = target
+            raise
+        finally:
+            if lookup:
+                # Never scroll the caption results for the next keyword target.
+                self.position, self.visible = 0, None
+
     def read_profile(self, point):
         if point is None:
             return None
@@ -90,14 +120,32 @@ class Xiaohongshu(SearchList):
         self.back()
         return account
 
-    def read_comments(self, post, panel, total, video, screens):
+    def read_comments(self, post, panel, total, video, screens, threads=None, *, context=None):
+        if threads is not None and not 0 <= threads <= 12:
+            raise ValueError
         if total == 0 or not screens:
-            return []
+            return empty_panel(post, context)
         if not panel:
             raise LayoutUnavailable
         self.phone.tap(*panel)
         self.phone.pause(0.75)
+        if post.get("comment_limit"):
+            def scroll():
+                x = int(self.width * .62)
+                self.phone.swipe(x, self.height * .82, x, self.height * (.51 if video else .32), 600)
+                self.phone.pause(.6)
+
+            def parse(tree, page):
+                return xhs_threads.discussion(tree, post["ref"], post.get("legacy_ref"))
+
+            post["comments_total"] = total
+            rows = scan(self, post, scroll=scroll, parse=parse, context=context)
+            if video:
+                self.back()
+            return rows
         records = {}
+        expanded = set()
+        linked = set()
         for page in range(screens):
             if page:
                 x = int(self.width * 0.62)
@@ -106,10 +154,30 @@ class Xiaohongshu(SearchList):
                 self.phone.pause(0.6)
             tree = self.read_panel()
             before = len(records)
-            for row in ui.comments(tree, post["ref"]):
-                if row["id"] in records:
-                    self.phone.control.metrics["comment_overlap"] += 1
-                records.setdefault(row["id"], row)
+            while True:
+                if threads is None:
+                    rows = ui.comments(tree, post["ref"], post.get("legacy_ref"))
+                    folds = []
+                else:
+                    rows, folds = xhs_threads.discussion(tree, post["ref"], post.get("legacy_ref"))
+                for row in rows:
+                    key = row.get("commenter_name"), row["text"]
+                    if row.get("depth") and not row["thread_ref"] and key in linked:
+                        continue
+                    if row.get("depth") and row["thread_ref"]:
+                        linked.add(key)
+                    if row["id"] in records:
+                        self.phone.control.metrics["comment_overlap"] += 1
+                    records.setdefault(row["id"], row)
+                pair = next((f for f in folds if f[0] not in expanded), None)
+                if not pair or len(expanded) >= threads:
+                    break
+                # These are dedicated expand rows, never the Reply control beside a comment.
+                expanded.add(pair[0])
+                self.phone.tap(*pair[1])
+                self.phone.control.metrics["thread_expansions"] += 1
+                self.phone.pause(.6)
+                tree = self.read_panel()
             # An image-only first screen can precede readable comments. Spend at
             # most one more of the requested screens without tapping the panel again.
             if page == 0 and not records and total:
@@ -120,33 +188,57 @@ class Xiaohongshu(SearchList):
             self.back()
         return list(records.values())
 
-    def collect(self, ctx, target, screens, include_author):
-        # A playing video can block the idle wait. Use only the runner's one
-        # recovery attempt and only while still on that same detail view.
+    def paused_video(self):
+        # Never send a pause gesture to a search page or an unrelated window.
+        self.phone.require_focus(PACKAGE, activity="DetailFeedActivity")
+        self.phone.tap(self.width * .42, self.height * .40)
+        self.phone.control.metrics["video_pauses"] += 1
+        self.phone.pause(.55)
+        return self.phone.layout(timeout=6)
+
+    def collect(self, ctx, target, screens, include_author, threads=None, comment_limit=0):
         blocked, self.blocked_detail = self.blocked_detail, None
         if ctx.attempt == 2 and blocked is ctx.item and blocked is not None:
-            self.phone.require_focus(PACKAGE, activity="DetailFeedActivity")
-            self.phone.tap(self.width * .42, self.height * .40)
-            self.phone.pause(.55)
+            tree = self.paused_video()
         else:
-            self.select(ctx, target)
-        try:
-            tree = self.phone.layout(timeout=6)
-        except (CommandTimeout, LayoutUnavailable):
-            if ctx.attempt == 1:
-                self.blocked_detail = ctx.item
-            raise
+            relocated = self.select(ctx, target)
+            try:
+                tree = self.phone.layout(timeout=6)
+            except (CommandTimeout, LayoutUnavailable):
+                if ctx.attempt == 1:
+                    self.blocked_detail = ctx.item
+                    raise
+                if not relocated:
+                    raise
+                # A caption retry can reach a playing video for the first time.
+                # Correct that independent read failure in place, never search again.
+                tree = self.paused_video()
         profile, panel, total, video = ui.detail(tree, ctx.item["author_name"])
         if not profile and not panel:
             raise LayoutUnavailable
         account = self.read_profile(profile) if include_author else None
-        rows = self.read_comments(ctx.item, panel, total, video, screens)
+        note = {**ctx.item, "author_ref": account, "comments_total": total,
+                "kind": "video" if video else "note"}
+        if comment_limit:
+            note["comment_limit"] = comment_limit
+        rows = self.read_comments(note, panel, total, video, screens, threads, context=ctx)
         self.back()
-        return {**ctx.item, "author_ref": account, "comments_total": total,
-                "kind": "video" if video else "note", "comments": rows}
+        # A stale detail can expose a count but neither the profile nor the
+        # discussion. Spend only the existing retry, keeping any partial read.
+        if ctx.attempt == 1 and include_author and screens and total and not account and not rows:
+            self.missing_ref = target
+            self.phone.control.metrics["empty_details"] += 1
+            raise LayoutUnavailable
+        return {**note, "comments": rows}
 
-    def review(self, ctx, *, target, screens):
-        return {"notes": [self.collect(ctx, target, screens, True)]}
+    def review(self, ctx, *, target, screens, threads=None, comment_limit=0):
+        limit = validate(comment_limit or (ctx.item or {}).get("comment_limit", 0))
+        if threads is None:
+            threads = (ctx.item or {}).get("thread_limit")
+        note = self.collect(ctx, target, screens, True, threads, limit)
+        if threads is not None:
+            note["thread_limit"] = threads
+        return {"notes": [note]}
 
     def comments(self, ctx, *, target, screens):
         return {"rows": self.collect(ctx, target, screens, False)["comments"]}

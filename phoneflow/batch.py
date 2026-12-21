@@ -3,11 +3,10 @@ import time
 
 from . import quality, tasks, workflows
 from .device.commands import StopRequested
+from .platforms import SOURCES
 
-SOURCES = {"douyin": "douyin.yaml", "xhs": "xhs.yaml"}
 
-
-def prepare(plan, examples):
+def prepare(plan, examples, *, cache=None):
     words = plan["keywords"]
     sources = plan.get("platforms", list(SOURCES))
     if (not isinstance(words, list) or not words or not isinstance(sources, list) or not sources
@@ -17,17 +16,24 @@ def prepare(plan, examples):
     sources = list(dict.fromkeys(sources))
     templates, limits, parts = {}, {}, []
     for source in sources:
-        templates[source] = workflows.load(examples / "flows" / SOURCES[source])
+        if cache is not None and source in cache:
+            templates[source] = cache[source]
+        else:
+            templates[source] = workflows.load(examples / "flows" / SOURCES[source].workflow)
+            if cache is not None:
+                cache[source] = templates[source]
         values = {**plan, **plan.get("overrides", {}).get(source, {})}
         limits[source] = {name: int(values.get(name, default))
                           for name, default in (("posts", 2), ("screens", 3), ("comment_screens", 2))}
         if min(limits[source].values()) <= 0:
             raise ValueError("Positive batch limits required")
+        limits[source]["comment_limit"] = int(values.get("comment_limit", 0))
     for i, keyword in enumerate(words, 1):
         for source in sources:
             options = limits[source]
             parts.append({"id": f"p{len(parts)+1:02}", "topic": i, "platform": source,
                           "params": {"keyword": keyword, "limit": options["posts"],
+                                     "comment_limit": options["comment_limit"],
                                      "screens": options["screens"], "comment_screens": options["comment_screens"]}})
     seconds = int(plan.get("seconds", 180))
     if seconds <= 0:
@@ -69,7 +75,7 @@ def groups(spec, states, saved):
         notes = []
         for ref, _ in quality.referenced(items):
             read = saved.get((key + "/collected", ref))
-            if read and read.status == "completed":
+            if read and read.status in {"completed", "reading", "deferred"} and read.output:
                 notes.extend(read.output["notes"])
         result.append({"platform": part["platform"], "keyword": part["params"]["keyword"],
                        "limit": part["params"]["limit"], "part": key, "status": statuses.get(key, "queued"),

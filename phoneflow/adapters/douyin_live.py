@@ -3,6 +3,7 @@
 import time
 from urllib.parse import quote
 
+from ..comment_sampling import empty_panel, scan, validate
 from ..device.android import LayoutUnavailable
 from ..device.commands import CommandError, CommandTimeout, DeviceOffline
 from ..runner import Action
@@ -10,6 +11,8 @@ from ..device.views import centre, label
 from ..publishing import TargetUnavailable, unique
 from .composer import Composer, reply_target, title_matches
 from . import douyin_ui as ui
+from .douyin_discovery import Discovery
+from .douyin_interactions import Interactions
 from .cards import NoteUnavailable, SearchList
 
 PACKAGE = "com.ss.android.ugc.aweme"
@@ -20,6 +23,8 @@ class Douyin(SearchList):
 
     def registry(self):
         return {
+            **Discovery(self).registry(),
+            **Interactions(self, PACKAGE).registry(),
             **Composer(self, "douyin", PACKAGE, None).registry(),
             "douyin.browse": Action(self.browse, "items", device=True, retry_safe=False),
             "douyin.search": Action(self.search, "items", device=True),
@@ -44,7 +49,9 @@ class Douyin(SearchList):
     def comment_entry(self, target, reply):
         if reply is not None:
             return reply_target(self.reply_rows(target), reply)
-        tree = self.comment_panel(target)
+        return self.empty_comment(self.comment_panel(target))
+
+    def empty_comment(self, tree):
         point = unique(centre(n) for n in tree.iter("node") if n.get("package") == PACKAGE
                        and n.get("class", "").endswith("EditText") and not label(n).startswith("回复")
                        and n.get("clickable") == "true" and n.get("focused") == "false"
@@ -125,28 +132,67 @@ class Douyin(SearchList):
                 matches[post["ref"]] = post
         return {"items": list(matches.values()), "visited": visited, "unread": unread}
 
-    def read_comments(self, post, panel, screens):
+    def scroll_panel(self):
+        x = int(self.width * .54)
+        self.phone.swipe(x, self.height * .82, x, self.height * .50, 600)
+        self.phone.pause(.65)
+
+    def read_comments(self, post, panel, screens, threads=None, *, context=None, on_progress=None):
+        if threads is not None and not 0 <= threads <= 12:
+            raise ValueError
         if not screens or post.get("comments_total") == 0:
-            return []
+            return empty_panel(post, context)
         if not panel:
             raise LayoutUnavailable
         self.phone.tap(*panel)
         self.phone.pause(0.8)
-        records = {}
+        if post.get("comment_limit"):
+            def parse(tree, page):
+                self.width, self.height = ui.size(tree)
+                entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"))
+                rows = (dict(row, screen=page + 1, author_name=post.get("author_name"),
+                             post_title=post.get("title")) for row, _, _ in entries)
+                return rows, folds
+
+            rows = scan(self, post, scroll=self.scroll_panel, parse=parse, context=context,
+                        pause=.65, on_progress=on_progress)
+            self.back()
+            return rows
+        records, expanded, linked = {}, set(), set()
         for page in range(screens):
             if page:
-                x = int(self.width * 0.54)
-                self.phone.swipe(x, self.height * 0.82, x, self.height * 0.50, 600)
-                self.phone.pause(0.65)
+                self.scroll_panel()
             tree = self.read_panel()
             self.width, self.height = ui.size(tree)
             before = len(records)
-            for row in ui.comments(tree, post["ref"]):
-                if row["id"] in records:
-                    self.phone.control.metrics["comment_overlap"] += 1
-                    continue
-                records[row["id"]] = {**row, "author_name": post.get("author_name"),
-                                      "post_title": post.get("title")}
+            while True:
+                if threads is None:
+                    rows = ui.comments(tree, post["ref"], post.get("legacy_ref"))
+                    folds = []
+                else:
+                    entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"))
+                    rows = (r for r, _, _ in entries)
+                for row in rows:
+                    key = (row.get("commenter_name"), row["text"])
+                    if row.get("depth") and row["thread_ref"]:
+                        linked.add(key)
+                    elif row.get("depth") and key in linked:
+                        continue
+                    if row["id"] in records:
+                        self.phone.control.metrics["comment_overlap"] += 1
+                        continue
+                    if threads is not None:
+                        row["screen"] = page + 1
+                    records[row["id"]] = {**row, "author_name": post.get("author_name"),
+                                          "post_title": post.get("title")}
+                fold = next((pair for pair in folds if pair[0] not in expanded), None)
+                if not fold or len(expanded) >= threads:
+                    break
+                expanded.add(fold[0])
+                self.phone.tap(*fold[1])
+                self.phone.control.metrics["thread_expansions"] += 1
+                self.phone.pause(.65)
+                tree = self.read_panel()
             if page == 0 and not records and post.get("comments_total"):
                 continue
             if before == len(records) or (post.get("comments_total")
@@ -155,7 +201,7 @@ class Douyin(SearchList):
         self.back()
         return list(records.values())
 
-    def collect(self, ctx, target, screens, include_author):
+    def collect(self, ctx, target, screens, include_author, threads=None, comment_limit=0):
         if ctx.item and ctx.item["ref"] == target and "comments" in ctx.item:
             return ctx.item
         if not ctx.item or "keyword" not in ctx.item:
@@ -165,6 +211,8 @@ class Douyin(SearchList):
         tree = self.phone.layout()
         detail, panel = ui.feed(tree)
         post = {**ctx.item, "comments_total": detail["comments_total"]}
+        if threads is not None:
+            post.update(detail_title=detail["title"], ranked_by="likes", rank_value=ctx.item.get("likes"))
         if detail["author_name"]:
             post["author_name"] = detail["author_name"]
         if include_author:
@@ -177,12 +225,20 @@ class Douyin(SearchList):
                 except (LayoutUnavailable, CommandTimeout):
                     post["author_ref"] = None
                 self.back()
-        post["comments"] = self.read_comments(post, panel, screens)
+        if comment_limit:
+            post["comment_limit"] = comment_limit
+        post["comments"] = self.read_comments(post, panel, screens, threads, context=ctx)
         self.back()
         return post
 
-    def review(self, ctx, *, target, screens):
-        return {"notes": [self.collect(ctx, target, screens, True)]}
+    def review(self, ctx, *, target, screens, threads=None, comment_limit=0):
+        limit = validate(comment_limit or (ctx.item or {}).get("comment_limit", 0))
+        if threads is None:
+            threads = (ctx.item or {}).get("thread_limit")
+        post = self.collect(ctx, target, screens, True, threads, limit)
+        if threads is not None:
+            post["thread_limit"] = threads
+        return {"notes": [post]}
 
     def comments(self, ctx, *, target, screens):
         return {"rows": self.collect(ctx, target, screens, False)["comments"]}

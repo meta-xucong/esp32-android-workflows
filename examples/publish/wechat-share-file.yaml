@@ -1,0 +1,10 @@
+version: 1
+name: wechat_share_file
+steps:
+  - id: submit
+    action: wechat.share_file
+    args:
+      account: "$permit.account"
+      target: "$permit.target"
+      uri: "$permit.uri"
+      mime: "$permit.mime"

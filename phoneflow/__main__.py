@@ -6,33 +6,56 @@ import tomllib
 from pathlib import Path
 
 from . import __version__, entry, tasks
+from .catalog import SUMMARY_COMMANDS, presets_for
+from .platforms import SOURCES
 from .publishing import Permit
 
 EXIT_CODES = {"completed": 0, "partial": 2, "failed": 1, "interrupted": 130,
-              "not_running": 2, "ambiguous": 2}
+              "not_running": 2, "ambiguous": 2, "stop_failed": 1, "too_late": 2, "refresh_required": 2}
 
 
-def parse_args(argv):
+def parse_args(argv, *, channel="cli"):
     parser = argparse.ArgumentParser(description="Run local workflows. Defaults to offline simulation.")
     parser.add_argument("--version", action="version", version=f"PhoneFlow {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+    from .assistant import api
+    api.register(commands)
+    enroll = commands.add_parser("publisher-scope", help="Pin a local publishing directory without device I/O")
+    migrate = commands.add_parser("bind-legacy", help="Explicitly associate a legacy ADB read run")
+    migrate.add_argument("run_id")
+    for command in (enroll, migrate):
+        command.add_argument("--device", required=True)
+        command.add_argument("--config", type=Path, default=Path("config/local.toml"))
+        command.add_argument("--work-dir", type=Path, default=Path("."))
     run = commands.add_parser("run", help="Start a workflow")
     run.add_argument("workflow", type=Path)
     run.add_argument("--fixture", type=Path, help="Offline source data JSON")
     run.add_argument("--faults", type=Path, help="Optional simulated failures JSON")
     quick = commands.add_parser("quick", help="Start a built-in preset")
-    quick.add_argument("preset", choices=entry.PRESETS)
+    quick.add_argument("preset", choices=presets_for(channel))
+    template = commands.add_parser("template", help="Manage local parameter templates or run a saved one")
+    template.add_argument("operation", choices=("list", "show", "save", "copy", "edit", "run"))
+    template.add_argument("--id", help="Saved template ID")
+    template.add_argument("--title", help="Display name")
+    template.add_argument("--preset", choices=presets_for(channel))
+    template.add_argument("--work-dir", type=Path, default=Path("."))
     collect = commands.add_parser("recollect", help="Revisit one saved search result, read only")
     collect.add_argument("run_id")
-    collect.add_argument("--platform", required=True, choices=("xhs", "douyin"))
+    collect.add_argument("--platform", required=True, choices=tuple(SOURCES))
     collect.add_argument("--ref", required=True)
     collect.add_argument("--comment-screens", type=int, default=2)
     collect.add_argument("--search-screens", type=int,
                          help="Maximum search screens on one recovery attempt after a missed reference")
+    repair = commands.add_parser("repair", help="Revisit only missing public observations and merge locally")
+    repair.add_argument("run_id")
+    repair.add_argument("--limit", type=int, default=5)
+    repair.add_argument("--comment-screens", type=int, default=2)
+    repair.add_argument("--search-screens", type=int)
+    repair.add_argument("--seconds", type=int, default=180)
     batch = commands.add_parser("batch", help="Read-only keyword and platform matrix")
     batch.add_argument("--plan", type=Path, help="Local JSON batch parameters")
     batch.add_argument("--keyword", action="append", dest="keywords")
-    batch.add_argument("--platform", action="append", choices=("xhs", "douyin"), dest="platforms")
+    batch.add_argument("--platform", action="append", choices=tuple(SOURCES), dest="platforms")
     for option in ("posts", "screens", "comment-screens", "seconds"):
         batch.add_argument("--" + option, type=int)
     batch.add_argument("--fixture", type=Path)
@@ -45,10 +68,32 @@ def parse_args(argv):
     for option, default in (("posts", 2), ("screens", 2), ("comment-screens", 2), ("seconds", 180)):
         stress.add_argument("--" + option, type=int, default=default)
     commands.add_parser("presets", help="List available shortcuts")
+    fleet = commands.add_parser("fleet", help="Run device-local queues, offline unless explicitly configured")
+    fleet.add_argument("plan", type=Path)
+    fleet.add_argument("--configured", action="store_true")
+    fleet_status = commands.add_parser("fleet-status", help="List recent plans or inspect one plan")
+    fleet_status.add_argument("fleet_id", nargs="?")
+    fleet_status.add_argument("--limit", type=int, default=20)
+    fleet_status.add_argument("--status", choices=("active", "running", "stop_requested", "interrupted",
+                                                   "completed", "partial"))
+    paging = fleet_status.add_mutually_exclusive_group()
+    paging.add_argument("--before", metavar="FLEET_ID", help="Legacy listing anchor")
+    paging.add_argument("--cursor", help="Continue with next_cursor, detecting changes to the listing")
+    fleet_stop = commands.add_parser("fleet-stop", help="Stop just one running plan")
+    fleet_stop.add_argument("fleet_id")
+    fleet_resume = commands.add_parser("fleet-resume", help="Resume unfinished read queues in original order")
+    fleet_resume.add_argument("fleet_id")
+    fleet_resume.add_argument("--configured", action="store_true", help="Resume an explicitly configured plan")
+    for command in (fleet, fleet_status, fleet_stop, fleet_resume):
+        command.add_argument("--work-dir", type=Path, default=Path("."))
     resume = commands.add_parser("resume", help="Resume a saved run using its snapshot")
     resume.add_argument("run_id")
     resume.add_argument("--part", help="Resume just this batch part")
     history = commands.add_parser("history", help="List recent tasks without accessing devices")
+    history.add_argument("--before", help="Return runs older than a saved run ID")
+    storage = commands.add_parser("storage", help="Report usage or archive one finished read")
+    storage.add_argument("--work-dir", type=Path, default=Path("."))
+    storage.add_argument("--archive", metavar="RUN_ID")
     history.add_argument("--limit", type=int, default=10)
     history.add_argument("--status")
     history.add_argument("--gaps", action="store_true")
@@ -61,7 +106,8 @@ def parse_args(argv):
         source = command.add_mutually_exclusive_group(required=True)
         source.add_argument("run_id", nargs="?")
         source.add_argument("--latest", action="store_true", help="Last research run with data")
-    export.add_argument("--format", choices=("auto", "xlsx", "json", "html"), default="auto")
+    export.add_argument("--format", choices=("auto", "xlsx", "json", "html", "feedback", "draft"), default="auto")
+    export.add_argument("--rules", type=Path, help="Local feedback rules for offline export")
     status = commands.add_parser("status", help="Read a saved summary, by default the latest")
     target = status.add_mutually_exclusive_group()
     target.add_argument("run_id", nargs="?")
@@ -78,7 +124,7 @@ def parse_args(argv):
     keepalive.add_argument("--interval", type=int, default=60, help="Seconds between attempts, default 60")
     input_test = commands.add_parser("input-test", help="Write, read and clear fixed samples in Settings search")
     draft = commands.add_parser("draft-test", help="Test and clear one app editor without publishing")
-    draft.add_argument("--platform", choices=("xhs", "douyin"), required=True)
+    draft.add_argument("--platform", choices=tuple(k for k, s in SOURCES.items() if s.draft), required=True)
     draft.add_argument("--kind", choices=("comment", "reply"), required=True)
     source = draft.add_mutually_exclusive_group(required=True)
     source.add_argument("--keyword", help="Pick a visible public post and, for replies, one visible comment")
@@ -104,32 +150,71 @@ def parse_args(argv):
     cancel = operations.add_parser("cancel", help="Withdraw one outstanding request")
     for command in (result, cancel):
         command.add_argument("request_id")
-    for command in (run, quick):
+    for command in (run, quick, template):
         command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     for command in (run, resume):
         command.add_argument("--permit", type=Path, help="One local JSON request for an explicit publish step")
-    for command in (run, resume, quick, listen, batch, stress, collect, keepalive, input_test, draft):
+    for command in (run, resume, quick, template, listen, batch, stress, collect, repair, keepalive, input_test, draft):
         binding = command.add_mutually_exclusive_group(required=command in (keepalive, input_test, draft))
         binding.add_argument("--device", help="Enable ADB for this local device alias")
         binding.add_argument("--configured", action="store_true", help="Use the local ADB alias")
         command.add_argument("--config", type=Path, default=Path("config/local.toml"))
+    for command in (status, stop, stats, history, export, gaps):
+        command.add_argument("--device", help="Filter local records by saved device alias. No device I/O.")
     for command in (run, resume, quick, listen, status, stop, request, ready, result, cancel,
-                    history, export, gaps, batch, stress, stats, collect):
+                    history, export, gaps, batch, stress, stats, collect, repair):
         command.add_argument("--work-dir", type=Path, default=Path("."))
+    for name in SUMMARY_COMMANDS | {"template"}:
+        command = commands.choices[name]
+        output = command.add_mutually_exclusive_group()
+        output.add_argument("--summary", dest="view", action="store_const", const="summary",
+                            help="Return bounded counters, local report paths and recovery hints")
+        output.add_argument("--details", dest="view", action="store_const", const="details",
+                            help="Return all saved result fields locally")
     return parser.parse_args(argv)
 
 
 def dispatch(args):
+    if args.command == "assistant":
+        from .assistant import api
+        return api.command(args)
+    if args.command == "bind-legacy":
+        from .live import bind_legacy
+        return bind_legacy(args.work_dir, args.config, args.device, args.run_id)
+    if args.command == "publisher-scope":
+        from .live import enroll
+        return enroll(args.work_dir, args.config, args.device)
+    if args.command == "fleet":
+        from .fleet import run
+        return run(args.work_dir, args.plan, configured=args.configured, brief=args.view == "summary")
+    if args.command == "fleet-status":
+        from .fleet_store import status
+        return status(args.work_dir, args.fleet_id, limit=args.limit, state=args.status, before=args.before,
+                      cursor=args.cursor, brief=args.view == "summary")
+    if args.command == "fleet-stop":
+        from .fleet_store import stop
+        return stop(args.work_dir, args.fleet_id)
+    if args.command == "fleet-resume":
+        from .fleet import resume
+        return resume(args.work_dir, args.fleet_id, configured=args.configured, brief=args.view == "summary")
+    if args.command == "storage":
+        from . import retention
+        if args.archive:
+            return retention.copy_run(args.work_dir, args.archive)
+        return retention.usage(args.work_dir)
     if args.command == "stats":
-        return tasks.stats(args.work_dir, args.run_id)
+        return tasks.stats(args.work_dir, args.run_id, device=args.device, brief=args.view == "summary")
     if args.command in {"history", "export", "gaps"}:
         from . import archive
         if args.command == "history":
-            return archive.history(args.work_dir, limit=args.limit, status=args.status, gaps=args.gaps)
-        run_id = archive.latest(args.work_dir) if args.latest else args.run_id
+            return archive.history(args.work_dir, limit=args.limit, status=args.status, gaps=args.gaps,
+                                   before=args.before, device=args.device)
+        run_id = archive.latest(args.work_dir, device=args.device) if args.latest else args.run_id
+        if args.device is not None:
+            tasks.status(args.work_dir, run_id, device=args.device)
         if args.command == "gaps":
             return archive.gaps(args.work_dir, run_id)
-        return archive.export(args.work_dir, run_id, fmt=args.format, supplements=args.supplement)
+        return archive.export(args.work_dir, run_id, fmt=args.format, supplements=args.supplement, rules=args.rules)
     if args.command == "reply":
         from . import replies
         if args.operation == "demo":
@@ -148,20 +233,23 @@ def dispatch(args):
         from .buttons import board_info
         return board_info(args.config)
     if args.command == "status":
-        return tasks.status(args.work_dir, args.run_id, args.active)
+        return tasks.status(args.work_dir, args.run_id, args.active, device=args.device, brief=args.view == "summary")
     if args.command == "stop":
         if args.part is not None:
             if not args.run_id:
                 raise ValueError("Stopping a part needs a batch ID")
-            return tasks.stop_part(args.work_dir, args.run_id, args.part)
+            return tasks.stop_part(args.work_dir, args.run_id, args.part, device=args.device)
         if not args.only_active and not args.run_id:
             raise ValueError("Empty run ID")
-        return tasks.stop(args.work_dir, args.run_id)
+        return tasks.stop(args.work_dir, args.run_id, device=args.device)
     if args.configured:
         local = tomllib.loads(args.config.read_text(encoding="utf-8"))
         args.device = local["device"]["alias"]
         if not args.device:
             raise ValueError("Missing device alias")
+    if args.command == "template":
+        from .templates import command
+        return command(args)
     if args.command == "keepalive":
         from .keepalive import run
         return run(args.config, args.device, seconds=args.seconds, interval=args.interval)
@@ -172,6 +260,10 @@ def dispatch(args):
         from .draft_test import run
         return run(args.config, args.device, platform=args.platform, kind=args.kind,
                    keyword=args.keyword, target_file=args.target_file)
+    if args.command == "repair":
+        from .repair import start
+        return start(args.work_dir, args.run_id, limit=args.limit, screens=args.comment_screens,
+                     seconds=args.seconds, search_screens=args.search_screens, config=args.config, device=args.device)
     if args.command == "recollect":
         return entry.recollect(args.work_dir, args.run_id, args.platform, args.ref,
                                screens=args.comment_screens, search_screens=args.search_screens,
@@ -194,6 +286,7 @@ def dispatch(args):
         return listen(args.work_dir, args.config, args.device, args.seconds, args.replay, args.jobs,
                       args.reconnect_seconds)
     fields = vars(args).copy()
+    fields.pop("view", None)
     fields.pop("command")
     fields.pop("configured")
     fields["params"] = dict(item.split("=", 1) for item in fields.pop("param", []))
@@ -210,14 +303,21 @@ def main(argv=None):
         result = {"status": "interrupted"}
     except Exception as exc:
         result = {"status": "failed", "error": type(exc).__name__}
-    if args.command in {"batch", "resume", "stress"} and "parts" in result:
+    if getattr(args, "view", None) == "summary" and (args.command != "template" or args.operation == "run"):
+        from .summary import compact
+        result = compact(result)
+    elif getattr(args, "view", None) != "details" and args.command in {"batch", "resume", "stress"} and "parts" in result:
         parts = result.pop("parts")
         result["part_count"] = len(parts)
         result["parts_completed"] = sum(p["status"] == "completed" for p in parts)
     print(json.dumps(result, separators=(",", ":")))
-    if args.command == "reply" and result["status"] in {"skipped", "unknown"}:
+    return exit_code(args.command, result)
+
+
+def exit_code(command, result):
+    if command == "reply" and result["status"] in {"skipped", "unknown"}:
         return 2
-    if args.command == "status" and "run_id" in result:
+    if (command == "status" and "run_id" in result) or (command == "fleet-status" and "fleet_id" in result):
         return 0
     return EXIT_CODES.get(result["status"], 0)
 

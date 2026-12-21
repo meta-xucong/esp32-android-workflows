@@ -1,0 +1,13 @@
+version: 1
+name: wechat_search
+params:
+  account: main
+  target: ""
+  kind: any
+steps:
+  - id: chat
+    action: wechat.search
+    args:
+      account: "$params.account"
+      target: "$params.target"
+      kind: "$params.kind"

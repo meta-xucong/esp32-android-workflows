@@ -1,9 +1,11 @@
 """Exercise the installed CLI in a temporary directory using synthetic data only."""
 
+import argparse
 import json
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,10 +51,42 @@ def check():
         with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as db:
             assert db.execute("SELECT count(*) FROM runs").fetchone() == (3,)
             assert db.execute("SELECT count(*) FROM dispatches").fetchone() == (0,)
-    print(f"{version} offline acceptance OK: 6 parts, fault isolation, 71 merged rows, 0 device calls, backup")
+        fleet = cli("fleet", "examples/fleet.json")
+        assert fleet["mode"] == "mock" and fleet["completed"] == 3
+        assert len(cli("history", "--device", "mock/alpha")["runs"]) == 2
+        assert cli("storage")["eligible"] >= 1
+        copied = cli("storage", "--archive", normal["run_id"])
+        rebuilt = json.loads(command("-m", "phoneflow", "export", normal["run_id"], "--work-dir", copied["path"]))
+        assert rebuilt["rows"] == 5
+        assert not cli("status", "--active")["active"]
+    return version
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Emit one local acceptance result")
+    args = parser.parse_args(argv)
+    if not __debug__:
+        raise SystemExit("Run release checks without Python optimization")
+    if not args.json:
+        version = check()
+        print(f"{version} offline acceptance OK: 6 parts, fault isolation, 71 merged rows, 0 device calls, "
+              "backup, 3 fleet jobs, archive re-export")
+        return 0
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from phoneflow import __version__, build_info
+    start = time.monotonic()
+    result = dict(kind="release", version=__version__, commit=build_info.commit(), status="passed")
+    try:
+        if check() != f"PhoneFlow {__version__}":
+            raise ValueError("Version mismatch")
+    except Exception as exc:
+        result.update(status="failed", error=type(exc).__name__)
+    result["seconds"] = round(time.monotonic() - start, 3)
+    print(json.dumps(result))
+    return int(result["status"] != "passed")
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("Run release checks without Python optimization")
-    check()
+    raise SystemExit(main())

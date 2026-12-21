@@ -1,19 +1,25 @@
 """Local transformations require no device or external service."""
 
 import json
+from collections import defaultdict
 
-from . import quality
+from . import pipeline, quality
 from .notes import render
 from .runner import Action
 
 
 def registry():
+    from .weekly import draft
     return {
-        "data.merge": Action(merge, allow_missing=True, finalize=True),
-        "data.research": Action(research, allow_missing=True, finalize=True),
-        "report.xlsx": Action(report_excel, allow_missing=True, finalize=True),
-        "report.json": Action(report_json, finalize=True),
-        "report.notes": Action(report_notes, allow_missing=True, finalize=True),
+        "report.draft": Action(draft, finalize=True, derived=True),
+        "data.select": Action(pipeline.select, "items", finalize=True, derived=True),
+        "data.merge": Action(merge, allow_missing=True, finalize=True, derived=True),
+        "data.research": Action(research, allow_missing=True, finalize=True, derived=True),
+        "data.gaps": Action(gap_targets, "items", allow_missing=True, derived=True),
+        "data.supplement": Action(supplement, allow_missing=True, finalize=True, derived=True),
+        "report.xlsx": Action(report_excel, allow_missing=True, finalize=True, derived=True),
+        "report.json": Action(report_json, finalize=True, derived=True),
+        "report.notes": Action(report_notes, allow_missing=True, finalize=True, derived=True),
     }
 
 
@@ -21,7 +27,7 @@ def merge(ctx, *, sources):
     return {"rows": list(quality.unique_rows(row for source in sources for row in source or []))}
 
 
-def research(ctx, *, groups):
+def research(ctx, *, groups, coverage=False):
     """Preserve the selected posts even if a source has no readable comments."""
     posts, sources, platforms, topics = {}, [], [], []
     for group in groups:
@@ -44,7 +50,7 @@ def research(ctx, *, groups):
                 previous["keywords"].append(word)
             if note is not None:
                 previous["read"] = True
-                for field in ("author_name", "author_ref", "comments_total", "kind"):
+                for field in ("author_name", "author_ref", "comments_total", "kind", "comment_limit", "comment_stop"):
                     if previous.get(field) in (None, "") and record.get(field) is not None:
                         previous[field] = record[field]
             topic_items.append(record.copy())
@@ -57,13 +63,65 @@ def research(ctx, *, groups):
             topics.append({**{k: group[k] for k in ("part", "platform", "keyword", "limit", "status")},
                            "matches": [{"ref": n["ref"], "comments": len(n["comments"]),
                                         "gaps": n["gaps"]} for n in records]})
-    return {**merge(ctx, sources=sources), "items": list(posts.values()), "platforms": platforms,
+    all_rows = (r for source in sources for r in source)
+    data = {"rows": list(quality.limited_rows(all_rows, posts.values())), "items": list(posts.values()),
+            "platforms": platforms,
             **({"topics": topics} if topics else {})}
+    if coverage:
+        paused = bool(getattr(ctx, "interrupted", False))
+        states = {g["platform"]: {"state": "empty" if g.get("items") is not None else
+                                  "interrupted" if paused else "unavailable"} for g in groups}
+        data["coverage"] = quality.coverage(quality.notes(data), states, interrupted=paused)
+    return data
+
+
+def gap_targets(ctx, *, items, rows, platform, limit):
+    from .entry import review_target
+    notes = quality.notes({"items": items or [], "rows": rows or []})
+    eligible = [n for n in notes if n["platform"] == platform and n["gaps"]]
+    return {"items": [review_target(n, device=None) for n in eligible[:max(0, limit)]]}
+
+
+def supplement(ctx, *, items, rows, platforms, groups, coverage=None):
+    from .repair import merge
+    data = {"items": [dict(item) for item in items or []], "rows": rows or [], "platforms": platforms or []}
+    initial = {(n["platform"], n["ref"]): n for n in quality.notes(data)}
+    selected, replies = set(), defaultdict(list)
+    for group in groups:
+        platform = group["platform"]
+        if coverage is None or group.get("notes") is not None:
+            selected.update((platform, t["ref"]) for _, t in quality.referenced(group.get("targets")))
+        for _, note in quality.referenced(group.get("notes")):
+            if note.get("platform", platform) == platform:
+                replies[platform, note["ref"]].append(note)
+    changes, detail = [], []
+    for key, note in initial.items():
+        if not note["gaps"]:
+            continue
+        row = {k: note[k] for k in ("platform", "ref", "gaps")}
+        detail.append(row)
+        if coverage is not None and getattr(ctx, "interrupted", False) and not replies[key]:
+            row["decision"] = "pending"
+        elif key not in selected:
+            row["decision"] = "budget"
+        elif len(replies[key]) != 1:
+            row["decision"] = "ambiguous" if replies[key] else "unknown"
+        else:
+            changes.append({**replies[key][0], "platform": key[0], "read": True})
+    summary = merge(data, initial, detail, changes)
+    if coverage is not None:
+        data["coverage"] = quality.coverage(quality.notes(data), coverage,
+                                            interrupted=bool(getattr(ctx, "interrupted", False)))
+    return {**data, "follow_up": {"repair": summary, "detail": detail}}
 
 
 def report_excel(ctx, **args):
     from .excel import export
-    return export(ctx, **args)
+    follow = args.pop("follow_up", None)
+    if follow:
+        args["repair"] = follow["detail"]
+    result = export(ctx, **args)
+    return {**result, **follow["repair"]} if follow else result
 
 
 def report_json(ctx, *, rows):

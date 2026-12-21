@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import batch, entry, live, local, offline, quality, tasks
 
+STRESS_SOURCES = ("douyin", "xhs")
 ACTIONS = {"douyin.search", "douyin.review", "xhs.search", "xhs.review", "data.research", "report.xlsx"}
 
 
@@ -15,7 +16,7 @@ def synthetic(plan, comments):
     """Adjacent topics share one result. An extra screen is reserved for recollection."""
     words, count = plan["keywords"], plan["posts"]
     screens = plan["comment_screens"]
-    data = {platform: [] for platform in batch.SOURCES}
+    data = {platform: [] for platform in STRESS_SOURCES}
     for platform, posts in data.items():
         for i, word in enumerate(words):
             for rank in range(count):
@@ -49,7 +50,7 @@ def start(work_dir, *, posts=2, screens=2, comment_screens=2, seconds=180, keywo
         if keywords is not None or min(topics, comments) < 1:
             raise ValueError("Use positive synthetic counts offline")
         keywords = [f"主题{i:05}集" for i in range(topics)]
-    plan = dict(keywords=keywords, posts=posts, screens=screens, comment_screens=comment_screens,
+    plan = dict(keywords=keywords, platforms=list(STRESS_SOURCES), posts=posts, screens=screens, comment_screens=comment_screens,
                 seconds=seconds)
     snapshot = batch.prepare(plan, entry.EXAMPLES)
     if device:

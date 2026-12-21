@@ -1,0 +1,51 @@
+version: 1
+name: bounded_review
+budget: { seconds: 180, items: 12 }
+params: { comment_limit: 0, keyword: 城市骑行, screens: 3, first_screens: 1, extra_screens: 3 }
+steps:
+  - id: videos
+    workflow: flows/douyin.yaml
+    args: { keyword: "$params.keyword", limit: 5, screens: "$params.screens", comment_limit: "$params.comment_limit", comment_screens: "$params.first_screens" }
+  - id: notes
+    workflow: flows/xhs.yaml
+    args: { keyword: "$params.keyword", limit: 5, screens: "$params.screens", comment_limit: "$params.comment_limit", comment_screens: "$params.first_screens" }
+  - id: initial
+    action: data.research
+    args:
+      groups:
+        - { platform: douyin, items: "$videos.items", notes: "$videos.notes" }
+        - { platform: xhs, items: "$notes.items", notes: "$notes.notes" }
+  - id: missing_videos
+    action: data.gaps
+    args: { items: "$initial.items", rows: "$initial.rows", platform: douyin, limit: 1 }
+  - id: missing_notes
+    action: data.gaps
+    args: { items: "$initial.items", rows: "$initial.rows", platform: xhs, limit: 1 }
+  - id: extra_videos
+    action: douyin.review
+    when: { nonempty: "$missing_videos.items", min_seconds: 5 }
+    foreach: "$missing_videos.items"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.extra_screens" }
+  - id: extra_notes
+    action: xhs.review
+    when: { nonempty: "$missing_notes.items", min_seconds: 5 }
+    foreach: "$missing_notes.items"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.extra_screens" }
+  - id: combined
+    action: data.supplement
+    args:
+      items: "$initial.items"
+      rows: "$initial.rows"
+      platforms: "$initial.platforms"
+      groups:
+        - { platform: douyin, targets: "$missing_videos.items", notes: "$extra_videos.notes" }
+        - { platform: xhs, targets: "$missing_notes.items", notes: "$extra_notes.notes" }
+  - id: report
+    action: report.xlsx
+    args:
+      keyword: "$params.keyword"
+      limit: 5
+      rows: "$combined.rows"
+      items: "$combined.items"
+      platforms: "$combined.platforms"
+      follow_up: "$combined.follow_up"

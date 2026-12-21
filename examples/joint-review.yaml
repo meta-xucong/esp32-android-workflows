@@ -1,6 +1,6 @@
 version: 1
 name: cross_platform_review
-params: { keyword: 城市骑行, posts: 2, screens: 3, comment_screens: 2 }
+params: { comment_limit: 0, keyword: 城市骑行, posts: 2, screens: 3, comment_screens: 2 }
 steps:
   - id: videos
     workflow: flows/douyin.yaml
@@ -8,6 +8,7 @@ steps:
       keyword: "$params.keyword"
       screens: "$params.screens"
       limit: "$params.posts"
+      comment_limit: "$params.comment_limit"
       comment_screens: "$params.comment_screens"
   - id: notes
     workflow: flows/xhs.yaml
@@ -15,6 +16,7 @@ steps:
       keyword: "$params.keyword"
       screens: "$params.screens"
       limit: "$params.posts"
+      comment_limit: "$params.comment_limit"
       comment_screens: "$params.comment_screens"
   - id: combined
     action: data.research

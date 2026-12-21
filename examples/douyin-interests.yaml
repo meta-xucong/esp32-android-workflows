@@ -1,0 +1,47 @@
+version: 1
+name: douyin_interests
+params:
+  comment_limit: 0
+  include: 城市骑行
+  exclude: 带货,广告
+  count: 20
+  seconds: 300
+  hit_ms: 4500
+  miss_ms: 500
+  collect_limit: 3
+  comment_screens: 1
+  threads: 1
+steps:
+  - id: feed
+    action: douyin.interests
+    args:
+      include: "$params.include"
+      exclude: "$params.exclude"
+      count: "$params.count"
+      seconds: "$params.seconds"
+      hit_ms: "$params.hit_ms"
+      miss_ms: "$params.miss_ms"
+      collect_limit: "$params.collect_limit"
+      comment_limit: "$params.comment_limit"
+      comment_screens: "$params.comment_screens"
+      threads: "$params.threads"
+  - id: combined
+    action: data.research
+    args:
+      groups:
+        - { platform: douyin, items: "$feed.items", notes: "$feed.notes" }
+  - id: report
+    action: report.xlsx
+    args:
+      items: "$combined.items"
+      rows: "$combined.rows"
+      platforms: "$combined.platforms"
+      keyword: "$params.include"
+      overview:
+        visited: "$feed.visited"
+        matched: "$feed.matched"
+        passed: "$feed.passed"
+        excluded: "$feed.excluded"
+        collected: "$feed.collected"
+        with_comments: "$feed.with_comments"
+      feedback: true

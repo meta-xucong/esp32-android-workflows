@@ -1,0 +1,22 @@
+{
+  "xhs": [
+    {"ref":"x-001","title":"城市通勤车一个月体验","author_name":"演示车主甲","author_ref":"00031","likes":3800,"comments_total":15,"published":"2026-12-10","screen":1,
+     "comments":[
+       {"id":"c01","commenter_name":"演示读者甲","commenter_ref":"00098","text":"续航不错，售后等了两周。","depth":0,"thread_ref":"c01","likes":7},
+       {"id":"c02","commenter_name":"演示车主甲","commenter_ref":"00031","text":"回复 演示读者甲：我也投诉了售后。","depth":1,"thread_ref":"c01","parent_id":"c01","reply_to":"演示读者甲","collapsed_under":"c01"},
+       {"id":"c03","commenter_name":"演示读者乙","text":"我这里没有出现异响。","depth":0,"thread_ref":"c03","screen":2},
+       {"id":"c04","commenter_name":"演示读者丙","text":"听说电池掉电很快，是真的吗？","depth":0,"thread_ref":"c04","screen":2}
+     ]},
+    {"ref":"x-002","title":"城市通勤车春天的路线","author_name":"演示车主乙","author_ref":"00009","likes":2200,"comments_total":20,"published":"2026-12-15","screen":2,
+     "comments":[
+       {"id":"c05","commenter_name":"演示读者丁","text":"停车很方便。","depth":0,"thread_ref":"c05"},
+       {"id":"c06","commenter_name":"演示读者戊","text":"续航太短，价格太贵。","depth":0,"thread_ref":"c06"},
+       {"id":"c07","commenter_name":"演示读者甲","text":"这台车我不推荐。","depth":0,"thread_ref":"c07"}
+     ]},
+    {"ref":"x-003","title":"城市通勤车充电记录","author_name":"演示车主丙","author_ref":"00008","likes":1900,"comments_total":2,"published":"2026-12-18","screen":3,
+     "comments":[{"id":"c08","commenter_name":"演示读者己","text":"充电很快，很满意。","depth":0,"thread_ref":"c08"}]},
+    {"ref":"x-004","title":"城市通勤车试驾记录","author_name":"演示车主丁","likes":null,"screen":4,"comments_total":3,
+     "comments":[{"id":"c09","commenter_name":"演示读者庚","text":"比去年的版本多了一个颜色。","depth":0,"thread_ref":"c09"}]},
+    {"ref":"excluded","title":"城市通勤车广告","likes":9999,"ad":true,"screen":1,"comments":[]}
+  ]
+}

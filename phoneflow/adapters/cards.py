@@ -2,7 +2,7 @@
 
 import re
 
-from ..device.views import label, size
+from ..device.views import label, reference, size
 from ..publishing import TargetUnavailable, unique
 
 
@@ -25,6 +25,33 @@ class NoteUnavailable(Exception):
     pass
 
 
+class AmbiguousNote(NoteUnavailable):
+    pass
+
+
+def sample(rows, threads):
+    """Offline fixtures flag initially collapsed discussions by their root reference."""
+    opened = set()
+    for row in rows:
+        root = row.get("collapsed_under")
+        if root:
+            if root not in opened and len(opened) >= threads:
+                continue
+            opened.add(root)
+        yield {key: value for key, value in row.items() if key != "collapsed_under"}
+
+
+def identities(platform, author, title, legacy_length):
+    normalized = " ".join(title.split())
+    legacy = reference(author, re.sub(r"\s+", "", title)[:legacy_length])
+    return {"ref": "v2-" + reference(platform, author, normalized), "legacy_ref": legacy}
+
+
+def exact(card, target):
+    return (target["ref"] in (card["ref"], card.get("legacy_ref"))
+            and all(card[k] == target.get(k) for k in ("title", "author_name")))
+
+
 class SearchList:
     """Subclasses provide open_search(keyword) and cards(view)."""
 
@@ -37,8 +64,19 @@ class SearchList:
     def read_list(self):
         tree = self.phone.layout()
         self.width, self.height = size(tree)
-        self.visible = {card["ref"]: (card, point)
-                        for card, point in self.cards(tree, counters=self.phone.control.metrics)}
+        metrics = self.phone.control.metrics
+        self.visible, self.ambiguous, self.legacy = {}, set(), {}
+        for card, point in self.cards(tree, counters=metrics):
+            key = card["ref"]
+            if old := card.get("legacy_ref"):
+                self.legacy.setdefault(old, []).append(key)
+            if key in self.visible:
+                self.ambiguous.add(key)
+            self.visible[key] = card, point
+        for key in self.ambiguous:
+            self.visible.pop(key)
+        if self.ambiguous:
+            metrics["ambiguous_cards"] += len(self.ambiguous)
 
     def read_panel(self):
         tree = self.phone.layout()
@@ -57,29 +95,34 @@ class SearchList:
         self.position += direction
         self.phone.pause(0.65)
 
-    def search(self, ctx, *, keyword, screens, limit, sort="likes"):
+    def rank(self, posts, sort):
+        if sort == "likes":
+            posts.sort(key=lambda p: p["likes"], reverse=True)
+        return posts
+
+    def search(self, ctx, *, keyword, screens, limit, sort="likes", **filters):
         self.open_search(keyword)
-        found = {}
+        found, conflicts = {}, set()
         for index in range(screens):
             if index:
                 self.scroll(1)
             self.read_list()
+            conflicts.update(self.ambiguous)
             for ref, (post, _) in self.visible.items():
                 found[ref] = {**post, "screen": self.position, "keyword": keyword,
                               "search_screens": screens}
-        posts = list(found.values())
-        if sort == "likes":
-            posts.sort(key=lambda p: p["likes"], reverse=True)
+        posts = [p for key, p in found.items() if key not in conflicts]
+        posts = self.rank(posts, sort, **filters)
         selected = [dict(p, rank=i) for i, p in enumerate(posts[:limit], 1)]
         # Visit nearby notes together, while preserving the actual popularity rank.
         return {"items": selected, "visits": sorted(selected, key=lambda p: -p["screen"])}
 
-    def select(self, ctx, target):
+    def select(self, ctx, target, *, lookup=None):
         post = ctx.item
         if not post or post["ref"] != target:
             raise NoteUnavailable
-        if not self.position or ctx.attempt > 1:
-            self.open_search(post["keyword"])
+        if lookup or not self.position or ctx.attempt > 1:
+            self.open_search(lookup or post["keyword"])
         # On the way back prefer the closest page. On recovery start at the top.
         direction = 1 if self.position <= post["screen"] else -1
         screens = post["search_screens"]
@@ -88,8 +131,14 @@ class SearchList:
         for _ in range(screens):
             if self.visible is None:
                 self.read_list()
-            if target in self.visible:
-                _, point = self.visible[target]
+            keys = self.legacy.get(target, [])
+            if target in self.ambiguous or len(keys) > 1:
+                self.phone.control.metrics["ambiguous_targets"] += 1
+                raise AmbiguousNote
+            key = keys[0] if keys else target
+            if key in self.visible and ((not keys and not lookup) or exact(self.visible[key][0], post)):
+                _, point = self.visible[key]
+                self.phone.control.metrics["retry_hits" if ctx.attempt > 1 else "first_hits"] += 1
                 self.visible = None
                 self.phone.tap(*point)
                 self.phone.pause(0.8)
@@ -108,8 +157,11 @@ class SearchList:
                     self.scroll(1)
                 tree = self.phone.layout()
                 self.width, self.height = size(tree)
-                points = [point for post, point in self.cards(tree)
-                          if all(post[k] == target[k] for k in ("ref", "author_name", "title"))]
+                candidates = [(post, point) for post, point in self.cards(tree)
+                              if target["ref"] in (post["ref"], post.get("legacy_ref"))]
+                if len(candidates) > 1:
+                    raise TargetUnavailable
+                points = [point for post, point in candidates if exact(post, target)]
                 if points:
                     self.phone.tap(*unique(points))
                     self.phone.pause(.85)

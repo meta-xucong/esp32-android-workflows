@@ -14,7 +14,7 @@ from phoneflow.notes import render
 from phoneflow.adapters import xhs_ui as ui
 from phoneflow.adapters.cards import NoteUnavailable
 from phoneflow.adapters.xhs_live import Xiaohongshu
-from phoneflow.device.android import Android
+from phoneflow.device.android import Android, LayoutUnavailable
 from phoneflow.device.commands import CommandTimeout, Control, Scripted
 
 
@@ -62,6 +62,42 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(sum("input tap" in c[-1] for c in trace.calls), taps)
             self.assertEqual(sum("uiautomator" in c[-1] for c in trace.calls), reads)
             self.assertEqual(sum("input swipe" in c[-1] for c in trace.calls), reads - 1)
+
+    def test_caption_retry_requires_original_author_and_resets_search(self):
+        title = "A public note? The rest stays part of the identity"
+        real = card(title, "40")
+        other = real.replace('text="demo"', 'text="other"')
+        post = next(ui.cards(ElementTree.fromstring(screen(real))))[0]
+        post.update(keyword="course", screen=1, search_screens=1)
+        ref = post["ref"]
+        for shown, hit in ((screen(other), False), (screen(other, real), True)):
+            app, trace = session(b"", screen(other), b"", shown, b"")
+            with self.assertRaises(NoteUnavailable):
+                app.select(Mock(item=post, attempt=1), ref)
+            ctx = Mock(item=post, attempt=2)
+            if hit:
+                app.select(ctx, ref)
+            else:
+                with self.assertRaises(NoteUnavailable):
+                    app.select(ctx, ref)
+            starts = [c[-1] for c in trace.calls if "am start" in c[-1]]
+            self.assertIn("keyword=course", starts[0])
+            self.assertIn("keyword=A%20public%20note", starts[1])
+            self.assertEqual(sum("input tap" in c[-1] for c in trace.calls), int(hit))
+            self.assertEqual((app.position, app.visible, post["keyword"]), (0, None, "course"))
+
+    def test_unread_repair_starts_with_caption_then_can_use_original_search(self):
+        real = card("A public note", "40")
+        post = next(ui.cards(ElementTree.fromstring(screen(real))))[0]
+        post.update(keyword="course", screen=1, search_screens=1, previously_unread=True)
+        app, trace = session(b"", screen(card("different", "41")), b"", screen(real), b"")
+        with self.assertRaises(NoteUnavailable):
+            app.select(Mock(item=post, attempt=1), post["ref"])
+        app.select(Mock(item=post, attempt=2), post["ref"])
+        starts = [c[-1] for c in trace.calls if "am start" in c[-1]]
+        self.assertIn("keyword=A%20public%20note", starts[0])
+        self.assertIn("keyword=course", starts[1])
+        self.assertEqual(sum("input tap" in c[-1] for c in trace.calls), 1)
 
     def test_skip_promoted_and_live_badges_in_text_or_description(self):
         posts = [card("A", "8")]
@@ -111,6 +147,78 @@ def panel(*comments):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_verification_stops_gestures_until_explicit_resume(self):
+        prompt = screen('<node text="安全验证" package="com.xingin.xhs" bounds="[430,95][570,150]"/>')
+        detail = screen('<node text="demo" bounds="[200,50][380,150]"/>',
+                        '<node clickable="true" content-desc="评论 0" bounds="[880,1800][990,2000]"/>')
+        result_page = screen(card("public", "120"))
+        with tempfile.TemporaryDirectory() as temp:
+            app, trace = session(b"", result_page, b"", detail, b"", prompt)
+            flow = yaml.safe_load((Path(__file__).resolve().parents[1] / "examples/xhs-review.yaml")
+                                  .read_text(encoding="utf-8"))
+            flow["params"]["screens"] = 1
+            first = runtime.execute(Path(temp), snapshot={"flow": flow}, control=app.phone.control,
+                                    build_actions=lambda _: {**app.registry(), **local.registry()})
+            self.assertEqual((first["status"], first["reason"]), ("interrupted", "XhsVerificationRequired"))
+            self.assertEqual((len(trace.calls), app.phone.control.metrics["retries"]), (6, 0))
+            app, trace = session(b"", result_page, b"", detail, b"", screen('<node text="小红书号：abc"/>'), b"", b"")
+            done = runtime.execute(Path(temp), run_id=first["run_id"], control=app.phone.control,
+                                   build_actions=lambda _: {**app.registry(), **local.registry()})
+            self.assertEqual((done["status"], done["gaps"]), ("completed", 0))
+            self.assertEqual(sum("am start" in c[-1] for c in trace.calls), 1)
+
+    def test_verification_header_is_distinct_from_post_text(self):
+        prompt = '<node package="com.xingin.xhs" text="安全验证" bounds="[430,95][570,150]"/>'
+        for handler in (lambda xml: list(ui.cards(xml)), lambda xml: ui.detail(xml, "demo"),
+                        ui.public_id, lambda xml: list(ui.comments(xml, "r"))):
+            with self.assertRaises(ui.XhsVerificationRequired):
+                handler(ElementTree.fromstring(screen(prompt)))
+            handler(ElementTree.fromstring(screen(prompt.replace("95][570,150", "995][570,1150"))))
+            handler(ElementTree.fromstring(screen(prompt.replace("com.xingin.xhs", "other"))))
+
+    def test_empty_detail_recovers_only_once_and_preserves_partial_reads(self):
+        for attempt, total, account, rows, retry in [
+                (1, 12, None, [], True), (2, 12, None, [], False),
+                (1, 0, None, [], False), (1, 12, "known", [], False),
+                (1, 12, None, [{"text": "ok"}], False)]:
+            with self.subTest(attempt=attempt, total=total, account=account, rows=rows):
+                tree = screen(f'<node clickable="true" content-desc="评论 {total}" '
+                              'bounds="[880,1800][990,2000]"/>')
+                app, commands = session(tree, b"")
+                app.select = Mock()
+                app.read_profile = Mock(return_value=account)
+                app.read_comments = Mock(return_value=rows)
+                ctx = Mock(item={"ref": "id", "author_name": "demo"}, attempt=attempt)
+                if retry:
+                    with self.assertRaises(LayoutUnavailable):
+                        app.collect(ctx, "id", 2, True)
+                else:
+                    note = app.collect(ctx, "id", 2, True)
+                    self.assertEqual((note["author_ref"], note["comments"]), (account, rows))
+                self.assertEqual(app.missing_ref, "id" if retry else None)
+                self.assertEqual(len(commands.calls), 2)
+
+    def test_video_found_on_caption_retry_gets_one_local_pause_not_another_search(self):
+        real = card("A public video", "40")
+        post = next(ui.cards(ElementTree.fromstring(screen(real))))[0]
+        post.update(keyword="course", screen=1, search_screens=1)
+        focus = b"mCurrentFocus=Window{window com.xingin.xhs/app.DetailFeedActivity}"
+        detail = screen('<node clickable="true" content-desc="作者demo" bounds="[20,1500][260,1600]"/>',
+                        '<node clickable="true" content-desc="评论 0" bounds="[880,1800][990,2000]"/>')
+        for last in (detail, CommandTimeout()):
+            app, trace = session(b"", screen(card("different", "41")), b"", screen(real), b"",
+                                 CommandTimeout(), focus, b"", last, b"", b"")
+            with self.assertRaises(NoteUnavailable):
+                app.collect(Mock(item=post, attempt=1), post["ref"], 1, False)
+            ctx = Mock(item=post, attempt=2)
+            if isinstance(last, CommandTimeout):
+                with self.assertRaises(CommandTimeout):
+                    app.collect(ctx, post["ref"], 1, False)
+            else:
+                self.assertEqual(app.collect(ctx, post["ref"], 1, False)["kind"], "video")
+            self.assertEqual(trace.calls.count(("shell", "input tap 420 800")), 1)
+            self.assertEqual(sum("am start" in c[-1] for c in trace.calls), 2)
+
     def test_timeout_on_detail_pauses_only_once_and_never_taps_a_different_window(self):
         detail = screen('<node clickable="true" content-desc="作者demo" bounds="[20,1500][260,1600]"/>',
                         '<node clickable="true" content-desc="评论 0" bounds="[880,1800][990,2000]"/>')

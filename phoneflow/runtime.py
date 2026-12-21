@@ -1,10 +1,11 @@
 """Shared lifecycle for offline, simulated and explicitly selected devices."""
 
+import json
 import time
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from . import tasks
+from . import build_info, ownership, tasks
 from .device.commands import Control, StopRequested
 from .device.queue import Foreground
 from .runner import Runner
@@ -17,25 +18,51 @@ class DeviceMismatch(Exception):
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None,
-            recover_device=None):
+            recover_device=None, binding=None, reserved_id=None):
     control = control or Control()
     start, previous = time.monotonic(), control.metrics.copy()
     cpu_start = time.process_time()
-    foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
-    identity = run_id or uuid4().hex
+    if mode == "adb" and not binding:
+        raise DeviceMismatch
+    fence = ownership.Fence(work_dir, binding, permit) if permit and mode == "adb" else None
+    if fence:
+        fence.available()
+    if reserved_id is not None and (run_id is not None or permit or UUID(reserved_id).hex != reserved_id):
+        raise ValueError("Reserved IDs are for new read tasks only")
+    identity = run_id or reserved_id or uuid4().hex
+    completed = None
     with tasks.ownership(work_dir, identity), open_store(work_dir) as store:
         if run_id is None:
             snapshot = {**snapshot, "mode": mode, "device": alias}
+            snapshot["requires"] = build_info.requirements(snapshot)
+            if binding:
+                if source_id := snapshot.get("source_run_id"):
+                    check_binding(store.snapshot(source_id), binding)
+                if permit and permit.reply:
+                    row = store.db.execute("SELECT run_id FROM reply_events WHERE request_id=?",
+                                           (permit.request_id,)).fetchone()
+                    if not row:
+                        raise PermissionError
+                    check_binding(store.snapshot(row[0]), binding)
+                snapshot["binding"] = binding
             if permit:
                 snapshot["permit_digest"] = permit.fingerprint
             run_id = store.create(snapshot, identity)
             saved = {}
         else:
             snapshot, saved = store.load(run_id)
+            if mode == "mock" and alias == "mock" and snapshot.get("device", "").startswith("mock/"):
+                alias = snapshot["device"]
             if (snapshot.get("mode", "mock"), snapshot.get("device", "mock")) != (mode, alias):
                 raise DeviceMismatch
+            if mode == "adb":
+                check_binding(snapshot, binding)
             if permit and permit.fingerprint != snapshot.get("permit_digest"):
                 raise PermissionError
+            if not permit and part is None and "batch" not in snapshot and "stress" not in snapshot:
+                completed = store.db.execute(
+                    """SELECT summary FROM runs JOIN run_control USING(run_id)
+                       WHERE run_id=? AND status='completed' AND summary IS NOT NULL""", (run_id,)).fetchone()
         if "batch" in snapshot:
             from . import batch
             if permit:
@@ -43,7 +70,12 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             batch.initialize(store, run_id, snapshot["batch"], part)
         elif part is not None:
             raise ValueError("Expected a batch")
+        foreground = foreground or Foreground(f"{mode}/{alias}", work_dir / ".local" / "locks")
         with tasks.managed(store, run_id, control):
+            if completed:
+                result = json.loads(completed[0])
+                tasks.complete(store, result, round((time.monotonic() - start) * 1000), {})
+                return result
             runner = None
             try:
                 actions = build_actions(snapshot)
@@ -51,16 +83,20 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                     from . import stress
                     actions = {k: a for k, a in actions.items() if k in stress.ACTIONS and not a.publish}
                 runner = Runner(store, run_id, work_dir, actions, saved, control,
-                                foreground, permit=permit, mode=mode, recover_device=recover_device)
+                                foreground, permit=permit, mode=mode, recover_device=recover_device, fence=fence)
                 try:
+                    if "repair" in snapshot:
+                        control.deadline = min(control.deadline, time.monotonic() + snapshot["repair"]["seconds"])
                     if "batch" in snapshot:
                         batch.run(runner, snapshot, part)
                     else:
                         runner.run(snapshot["flow"])
+                    result = runner.summary()
+                    if "repair" in snapshot:
+                        from .repair import finish
+                        result = finish(runner, result)
                 except (KeyboardInterrupt, StopRequested):
                     result = runner.summary("interrupted")
-                else:
-                    result = runner.summary()
             except Exception as exc:
                 result = {"status": "failed", "run_id": run_id, "error": type(exc).__name__}
             if "batch" in snapshot:
@@ -76,5 +112,12 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                 except Exception as exc:
                     # A locked or unwritable diagnostics file cannot invalidate saved reads.
                     result["stress"] = {"error": type(exc).__name__}
+            if control.stop.signal.exists():
+                result["stop_result"] = "interrupted" if result["status"] == "interrupted" else "too_late"
             tasks.complete(store, result, elapsed, counters)
         return result
+
+
+def check_binding(snapshot, binding):
+    if not binding["stable"] or snapshot.get("mode") != "adb" or snapshot.get("binding") != binding:
+        raise DeviceMismatch

@@ -1,0 +1,11 @@
+{
+  "workers": 2,
+  "queue_seconds": 180,
+  "worker_seconds": 210,
+  "devices": {"alpha": "../profiles/alpha.toml", "beta": "../profiles/beta.toml"},
+  "jobs": [
+    {"device": "alpha", "preset": "cross_platform_review"},
+    {"device": "beta", "batch": {"keywords": ["城市骑行"], "platforms": ["xhs"], "posts": 2}},
+    {"device": "alpha", "preset": "douyin_feed", "params": {"count": 2}}
+  ]
+}

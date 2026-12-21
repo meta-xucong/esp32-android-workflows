@@ -1,16 +1,38 @@
 # PhoneFlow · ESP32 与 Android 手机自动化
 
-**1.0.0-rc.2 · M9.8 集成候选版**　[交付与回退](docs/release-m98.md) · [变更记录](CHANGELOG.md) · [完整开发进度](docs/roadmap.md)
+**1.1.0.dev2 · M19.7**　[本次发布检查和使用范围](docs/m19/audit.md)。想直接开始，可以先看[怎么让助手整理已有的评论](docs/m19/usage.md)。
 
-PhoneFlow 在电脑上批量执行本地工作流，最后给出任务摘要和报告。支持微信、小红书、抖音，手机操作通过 ADB 完成，ESP32 可以作为实体按键。默认使用合成数据。AI 自动回复暂停接入。
+**M19 智能任务**　[开发蓝图](docs/m19-m21-blueprint.md) · [使用示例](docs/m19/usage.md) · [接口与存储](docs/m19/contracts.md) · [离线验证与进度](docs/m19/progress.md)。在 Codex 里说明目标，从已保存的作品、评论或指定会话筛选、拟稿。仅在本机处理的任务没有发送权限。知识库与独立后台服务留到后续。
+
+**电脑控制台**　双击 [17-电脑控制台.cmd](shortcuts/17-电脑控制台.cmd)，连接已设置的手机，首页在“小红书”下点“搜帖子和评论”，填入主题，选择每篇评论条数或“尽量采全”。手机锁屏时按提示解锁，随后会开始任务。[当前使用说明](docs/m17/usage.md) · [界面规则](console/AGENTS.md)
+
+**M18 开发板控制**　[设置按键与只读任务绑定](docs/m18-boards.md)。打开控制台的“按键设置”页，可设置实体按键的任务和切换顺序，查看进度并跳转到同一任务。M18.1 至 M18.4 已通过离线验证，实体联调留到 M18.5。
+
+**M16 跨应用工作流**　[双平台反馈周报、模板与拆分执行](docs/m16-workflows.md)已经可以离线运行。在控制台首页选择“小红书和抖音一起查”使用真机。离线开发可执行 `python -m phoneflow quick weekly_feedback --param draft=1 --summary`，用合成样本生成 Excel 和本地文字草稿。草稿不会发到微信。
+
+**M15 抖音和双平台调研**　[按兴趣浏览、查博主作品、分析评论和回复](docs/m15-douyin.md)。四个只读模板已接入电脑控制台、Skill 和命令行。单条互动使用独立请求，只做了离线验证。
+
+**M14 小红书评价分析**　[专项调研与导表](docs/m14-feedback.md)已接入电脑控制台、Skill 和命令行。支持按可见热度或时间筛选，限量展开楼中楼，按本地词表筛选负面线索，导出六页 Excel。原有调研仍可独立运行。
+
+**M13 微信会话**　[查找联系人、打开群聊和筛选最近消息](docs/m13-wechat.md)已接入命令行和本机 Skill。双开手机上的英文联系人搜索和打开已验证。群聊、读取和独立授权的草稿、提交、图片与文件仍待联调。
+
+**M17 电脑控制台**　双击 [17-电脑控制台.cmd](shortcuts/17-电脑控制台.cmd)，用现有工作目录查看只读任务。控制台只执行真机任务，离线测试夹具由开发工具单独使用。[操作说明](docs/m17/usage.md) · [设计与审计](docs/m17/design.md) · [成品对照与测试范围](design-qa.md)
+
+**1.1.0.dev1 · M12.1 至 M12.5**　[离线使用、升级与回退](docs/m12-usage.md) · [分阶段测试记录](docs/m12-progress.md) · [后续验收计划](docs/m12-plan.md)。本地开发版已覆盖条件续跑、接续补采、长测报告判读和多设备排队。全量回归、真机和发布另行安排。
+
+**当前重点是功能开发。** [M10.7 记录](docs/m10-progress.md)保留已完成的 300 批快测和 329 批长测样本。8 小时段已主动停止，24 小时段已取消。后续回归和验收另行安排，详见[项目进度](docs/roadmap.md)。
+
+**M11 开发分支**　[定向测试和操作说明](docs/m11-progress.md) · [双平台限量采集示例](examples/bounded-review.yaml)。先用 `python -m phoneflow quick bounded_review --summary --work-dir .local/demo` 跑离线样例。完整回归与版本发布另行记录。
+
+**1.0.0-rc.3 · M10 离线候选版**　[交付与回退](docs/release-m10.md) · [变更记录](CHANGELOG.md) · [完整开发进度](docs/roadmap.md)
+
+PhoneFlow 在电脑上批量执行本地工作流，最后给出任务摘要和报告。支持微信、小红书、抖音，手机操作通过 ADB 完成，ESP32 可以作为实体按键。命令行调研默认使用合成数据。智能任务可由当前 Codex 会话处理，独立自动回复服务尚未接入。
 
 ## 第一次运行
 
-本候选版在 `release/m9.8` 分支。下载源码包后进入解压目录，从创建虚拟环境开始。使用 Git 的 Windows 用户可在 PowerShell 直接执行以下命令。其他系统见[开发环境](docs/development.md)。
+进入本候选版的源码目录或解压后的目录，在 Windows PowerShell 执行以下命令。其他系统见[开发环境](docs/development.md)。
 
 ```powershell
-git clone --branch release/m9.8 --single-branch https://github.com/meta-xucong/esp32-android-workflows.git phoneflow-m98
-Set-Location phoneflow-m98
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m phoneflow --version
@@ -23,12 +45,13 @@ python -m venv .venv
 
 | 使用场景 | 可用入口 |
 | --- | --- |
+| 多设备分组、设备绑定、归档与恢复 | [M10 离线验收和操作命令](docs/m10-progress.md)、[兼容边界与回退](docs/release-m10.md) |
 | 复现长批次、比较耗时和缺口 | [M9.7 只读压测](docs/m97-stress.md)、[定向补采与合并](docs/m9-device-validation.md) |
 | 离线查历史、重导表、停止与续跑 | [命令参考](docs/offline-operations.md)、[Skill 和 Windows 快捷方式](docs/entrypoints.md) |
 | 手机空闲时保持无线调试通信 | [M9.2 限时保活](docs/device.md)，仅在显式启动时运行 |
 | 测试中文输入、应用内写入和清空 | [M9.3 输入组件](docs/m93-input.md)、[M9.4 和 M9.5 草稿测试](docs/draft-test.md) |
 | 无线端口变化、开发板重新插入 | [M9.6 故障恢复](docs/m96-recovery.md)、[按键入口](docs/entrypoints.md) |
-| 升级旧工作目录或复现打包 | [M9.8 安装、备份与验收](docs/release-m98.md) |
+| 升级旧工作目录或复现打包 | [M10 安装、备份与验收](docs/release-m10.md) |
 
 设备操作通过 `--configured`、`--device` 或标注为手机操作的快捷方式显式开启。阅读和调研不附带发布动作。微信消息和平台评论使用独立的 [M5 授权流程](docs/publishing.md)。
 

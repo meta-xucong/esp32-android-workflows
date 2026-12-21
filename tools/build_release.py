@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -15,14 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = {".git", ".local", ".venv", "__pycache__", "dist", "outputs", "profiles", "captures",
            "screenshots", "recordings", "logs", "reports", "project.local.txt", "adbkey", "adbkey.pub"}
 BINARY = {".sqlite", ".sqlite3", ".db", ".log", ".xlsx", ".pem", ".key", ".jar", ".apk", ".dex",
-          ".zip", ".bin", ".class", ".exe", ".png", ".jpg", ".whl", ".pyc"}
+          ".zip", ".bin", ".class", ".exe", ".png", ".jpg", ".jpeg", ".webp", ".whl", ".pyc"}
+ASSETS = json.loads((ROOT / "contracts/public-assets.json").read_text(encoding="utf-8"))
 
 
 def public_path(name):
     path = PurePosixPath(name)
     parts = {part.casefold() for part in path.parts}
     if (not path.name or path.is_absolute() or ".." in parts or "\\" in name or ":" in name
-            or parts & PRIVATE or path.suffix.lower() in BINARY
+            or parts & PRIVATE or (path.suffix.lower() in BINARY and name not in ASSETS)
             or path.name.lower().startswith(".env")
             or ("config" in parts and path.name.lower().startswith("local.")
                 and name != "config/local.example.toml")):
@@ -41,10 +43,12 @@ def pack(tar_bytes, revision, timestamp, folder):
             if not member.isfile() or path in files:
                 raise ValueError(f"Unexpected entry: {path}")
             data = archive.extractfile(member).read()
+            if member.name in ASSETS and hashlib.sha256(data).hexdigest() != ASSETS[member.name]:
+                raise ValueError(f"Review changed public asset before packaging: {path}")
             if path.suffix.lower() in {".cmd", ".bat", ".ps1"}:
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             files[path] = data
-    version = re.search(rb'^__version__ = "([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)"$',
+    version = re.search(rb'^__version__ = "([0-9]+\.[0-9]+\.[0-9]+(?:(?:-rc\.|\.dev)[0-9]+)?)"$',
                         files[PurePosixPath("phoneflow/__init__.py")], re.MULTILINE)
     if not version:
         raise ValueError("Missing release version")

@@ -1,6 +1,6 @@
 version: 1
 name: xhs_sample
-params: { keyword: 城市骑行, screens: 3, limit: 2, comment_screens: 2 }
+params: { comment_limit: 0, keyword: 城市骑行, screens: 3, limit: 2, comment_screens: 2 }
 steps:
   - id: selected
     action: xhs.search
@@ -8,5 +8,5 @@ steps:
   - id: collected
     action: xhs.review
     foreach: "$selected.visits"
-    args: { target: "$item.ref", screens: "$params.comment_screens" }
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens" }
 outputs: { items: "$selected.items", notes: "$collected.notes" }

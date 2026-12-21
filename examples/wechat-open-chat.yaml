@@ -1,0 +1,13 @@
+version: 1
+name: wechat_open_chat
+params:
+  account: main
+  target: ""
+  kind: any
+steps:
+  - id: chat
+    action: wechat.open_chat
+    args:
+      account: "$params.account"
+      target: "$params.target"
+      kind: "$params.kind"

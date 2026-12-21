@@ -1,0 +1,45 @@
+version: 1
+name: xhs_feedback
+params:
+  comment_limit: 0
+  keyword: 城市通勤车
+  screens: 4
+  posts: 5
+  comment_screens: 2
+  threads: 3
+  sort: likes
+  include: ""
+  exclude: ""
+  min_likes: 0
+steps:
+  - id: posts
+    action: xhs.search
+    args:
+      keyword: "$params.keyword"
+      screens: "$params.screens"
+      limit: "$params.posts"
+      sort: "$params.sort"
+      include: "$params.include"
+      exclude: "$params.exclude"
+      min_likes: "$params.min_likes"
+  - id: reviews
+    action: xhs.review
+    foreach: "$posts.visits"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens", threads: "$params.threads" }
+  - id: combined
+    action: data.research
+    args:
+      groups:
+        - platform: xhs
+          keyword: "$params.keyword"
+          items: "$posts.items"
+          notes: "$reviews.notes"
+  - id: report
+    action: report.xlsx
+    args:
+      items: "$combined.items"
+      rows: "$combined.rows"
+      platforms: "$combined.platforms"
+      keyword: "$params.keyword"
+      limit: "$params.posts"
+      feedback: true

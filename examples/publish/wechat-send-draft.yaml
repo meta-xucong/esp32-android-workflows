@@ -1,0 +1,11 @@
+version: 1
+name: wechat_send_draft
+steps:
+  - id: submit
+    action: wechat.send_draft
+    args:
+      account: "$permit.account"
+      target: "$permit.target"
+      kind: "$permit.kind"
+      text: "$permit.text"
+      member: "$permit.member"

@@ -193,6 +193,13 @@ def ready(work_dir, event, *, device=None, config=CONFIG, permit=None):
         if mode == "adb" or permit is not None:
             if not permit or permit.request_id != rid or not permit.allows(action, args):
                 raise PermissionError
+        if mode == "adb":
+            from . import live, ownership, runtime
+            profile = live.binding(config, alias)[0]["_binding"]
+            source_id = db.execute("SELECT run_id FROM reply_events WHERE request_id=?", (rid,)).fetchone()[0]
+            runtime.check_binding(store.snapshot(source_id), profile)
+            if not ownership.Fence(work_dir, profile, permit).available():
+                raise PermissionError
         # A separate OS-released lease makes an abandoned preparation observable
         # immediately, without retaining a draft, waiting for expiry or retrying.
         owner = tasks.lease(work_dir, "reply/" + rid)
@@ -209,7 +216,8 @@ def ready(work_dir, event, *, device=None, config=CONFIG, permit=None):
                     (now, rid, rid, now)).rowcount
             if acquired:
                 entry.launch(work_dir, workflow=entry.EXAMPLES / "publish" / FLOWS[action],
-                             permit=Permit(rid, action, args, reply=True), device=device,
+                             permit=Permit(rid, action, args, reply=True, scope=permit.scope if permit else None),
+                             device=device,
                              config=config, stop=ReplyStop(db, rid))
         finally:
             owner.release()

@@ -3,7 +3,7 @@
 import re
 
 from ..device.views import bounds, centre, label, number, reference, size
-from .cards import excluded_card
+from .cards import FOLDED, excluded_card, identities
 
 
 def rid(node):
@@ -39,9 +39,8 @@ def cards(root, *, counters=None):
         author = next((label(n) for n in fields[fields.index(title) + 1:]
                        if n.get("text") and bounds(n)[0] < x + 0.55 * (right - x)), "")
         text = label(title)
-        ref = reference(author, re.sub(r"\s+", "", text)[:40])
         yield {"platform": "douyin", "title": text, "likes": count, "author_name": author,
-               "ref": ref, "kind": "video"}, point
+               **identities("douyin", author, text, 40), "kind": "video"}, point
 
 
 def feed(root):
@@ -98,13 +97,16 @@ def public_id(root):
     return None
 
 
-def comment_targets(root, ref):
+def comment_blocks(root, ref, *, include_replies=False):
     for node in root.iter("node"):
-        if not node.get("class", "").endswith("FrameLayout") or not node.get("content-desc"):
+        kind = node.get("class", "")
+        if not node.get("content-desc") or not (kind.endswith("FrameLayout") or
+                include_replies and kind.endswith("ViewGroup") and (rid(node) == "fkl" or
+                any(rid(k) in {"avatar", "title", "content"} for k in node))):
             continue
         fields = list(node.iter("node"))
         author = next((label(n) for n in fields if rid(n) == "title"), "")
-        text = next((label(n) for n in fields if rid(n) == "content"), "")
+        text = next((label(n) for n in fields if rid(n) == "content" and n is not node), "")
         if not author or not text or not any(rid(n) == "avatar" for n in fields):
             continue
         likes = next((metric(label(n)) for n in fields if label(n).startswith("赞")
@@ -113,9 +115,81 @@ def comment_targets(root, ref):
                "id": reference(ref, author, text)}
         buttons = [n for n in fields if label(n) == "回复" and n.get("clickable") == "true"
                    and rid(n) not in {"content", "title"}]
-        yield row, author, buttons[0] if len(buttons) == 1 else None
+        yield node, row, author, buttons[0] if len(buttons) == 1 else None
 
 
-def comments(root, ref):
-    for row, _, _ in comment_targets(root, ref):
+def comment_targets(root, ref):
+    for _, row, author, button in comment_blocks(root, ref):
+        yield row, author, button
+
+
+def comments(root, ref, legacy_ref=None):
+    for row, author, _ in comment_targets(root, ref):
+        if legacy_ref:
+            row["legacy_id"] = reference(legacy_ref, author, row["text"])
         yield row
+
+
+def discussion(tree, ref, legacy=None):
+    """Keep the public author and hierarchy of visible rows. Do not infer an unseen parent."""
+    width, height = size(tree)
+    blocks = {n: (row, name, button) for n, row, name, button in comment_blocks(tree, ref, include_replies=True)}
+    inside = {kid for n in blocks for kid in n.iter("node") if kid is not n}
+    entries, folds = [], []
+    root, known = None, {}
+    for n in tree.iter("node"):
+        if n in inside:
+            continue
+        if n not in blocks:
+            if (root and FOLDED.fullmatch(label(n)) and len(bounds(n)) == 4
+                    and rid(n) not in {"title", "content"} and not len(n)):
+                x, y = centre(n)
+                if .1 * width < x < .8 * width and .12 * height < y < .91 * height:
+                    folds.append((root["id"], (x, y)))
+            continue
+        row, name, button = blocks[n]
+        fields = list(n.iter("node"))
+        avatar = next(node for node in fields if rid(node) == "avatar")
+        names = [node for node in fields if rid(node) == "title"]
+        account = re.search(r"抖音号\s*[:：]\s*([A-Za-z0-9_.-]+)", names[0].get("content-desc", ""))
+        match = re.match(r"回复\s*@?(.{1,48}?)[：:]", row["text"])
+        nested = bool(match or (len(bounds(avatar)) == 4 and bounds(avatar)[0] >= width * .12))
+        if legacy:
+            row["legacy_id"] = reference(legacy, name, row["text"])
+        if not nested:
+            root, known = row, {}
+        reply_to = match[1].strip() if match else root["commenter_name"] if nested and root else None
+        parents = known.get(reply_to, []) if match else [root["id"]] if nested and root else []
+        if nested and root:
+            row["id"] = reference(ref, root["id"], name, row["text"])
+            if legacy:
+                row["legacy_id"] = reference(legacy, root["legacy_id"], name, row["text"])
+        row.update(commenter_name=name, commenter_ref=account[1] if account else None,
+                   reply_to=reply_to, parent_id=parents[0] if len(parents) == 1 else None,
+                   thread_ref=root["id"] if root else None, depth=int(nested))
+        known.setdefault(name, []).append(row["id"])
+        entries.append((row, name, button))
+    return entries, folds
+
+
+def tiles(tree):
+    """A public works grid exposes popularity next to the cover, often without a title."""
+    width, height = size(tree)
+    for group in tree.iter("node"):
+        if rid(group) != "container" or len(bounds(group)) != 4:
+            continue
+        left, top, right, bottom = bounds(group)
+        if not (.26 * width < right - left < .4 * width and bottom - top > .30 * width
+                and top > .09 * height and bottom < .99 * height):
+            continue
+        fields = list(group.iter("node"))
+        if not any(rid(n) == "cover" for n in fields) or excluded_card(group, None):
+            continue
+        points = [centre(n) for n in fields if n.get("clickable") == "true"
+                  and len(bounds(n)) == 4 and bounds(n)[2] - bounds(n)[0] > .25 * width]
+        if len(set(points)) != 1:
+            continue
+        counts = [number(label(n)) for n in fields if label(n) and len(bounds(n)) == 4
+                  and bounds(n)[1] > top + (bottom - top) * .65 and number(label(n)) is not None]
+        yield {"point": points[0], "pinned": any(label(n) == "置顶" for n in fields),
+               "likes": counts[0] if len(counts) == 1 else None}

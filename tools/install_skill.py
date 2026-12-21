@@ -15,7 +15,7 @@ def install(home):
     if target.exists() and (not marker.is_file() or
                             Path(marker.read_text(encoding="utf-8").strip()).resolve() != ROOT):
         raise FileExistsError("Another skill already owns this directory")
-    for relative in ("SKILL.md", "agents/openai.yaml", "scripts/phone.py"):
+    for relative in ("SKILL.md", "agents/openai.yaml", "scripts/phone.py", "references/assistant.md"):
         path = target / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         copyfile(source / relative, path)

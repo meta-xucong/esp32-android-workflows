@@ -2,11 +2,31 @@
 
 import re
 
+from ..device.commands import UserActionRequired
 from ..device.views import bounds, centre, label, number, reference, size
-from .cards import excluded_card
+from .cards import excluded_card, identities
+
+
+class XhsVerificationRequired(UserActionRequired):
+    """Only the owner can complete the verification shown in the app."""
+
+
+def check_prompt(root):
+    # A comment or a result containing these words is not a verification page.
+    # Use only the app's centered title in the existing business read.
+    for node in root.iter("node"):
+        if node.get("package") != "com.xingin.xhs" or label(node) != "安全验证":
+            continue
+        if len(bounds(node)) != 4 or len(bounds(root.find("node"))) != 4:
+            continue
+        width, height = size(root)
+        x, y = centre(node)
+        if .4 * width < x < .6 * width and 0 < y < .13 * height:
+            raise XhsVerificationRequired
 
 
 def cards(root, *, counters=None):
+    check_prompt(root)
     width, height = size(root)
     for node in root.iter("node"):
         if node.get("clickable") != "true" or len(node) == 0:
@@ -26,20 +46,30 @@ def cards(root, *, counters=None):
             continue
         title = label(titles[-1])
         author = label(fields[author_index])
-        likes = next((number(label(n)) for n in reversed(fields[author_index + 1:])
-                      if bounds(n)[0] > x + 0.60 * (right - x)), None)
+        metadata = [label(n) for n in node.iter("node") if label(n)]
+        counters_on_card = {}
+        for value in metadata:
+            match = re.fullmatch(r"(点赞|评论)\s*([\d.,万千wWkK+]+)", value)
+            if match:
+                counters_on_card[match[1]] = number(match[2])
+        likes = counters_on_card.get("点赞")
         if likes is None:
-            continue
+            likes = next((number(label(n)) for n in reversed(fields[author_index + 1:])
+                          if len(bounds(n)) == 4 and bounds(n)[0] > x + 0.60 * (right - x)
+                          and number(label(n)) is not None), None)
+        published = next((v for v in metadata if re.fullmatch(
+            r"(?:(?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2}日?|\d+(?:小时|天|分钟)前|昨天|今天|刚刚|前天)", v)), None)
         point = centre(titles[-1])
         if point[1] < height * 0.16 or point[1] > height * 0.95:
             continue
-        ref = reference(author, re.sub(r"\s+", "", title)[:24])
-        yield ({"platform": "xhs", "ref": ref, "title": title, "author_name": author,
-                "likes": likes}, point)
+        yield ({"platform": "xhs", **identities("xhs", author, title, 24),
+                "title": title, "author_name": author,
+                "likes": likes, "comments_total": counters_on_card.get("评论"), "published": published}, point)
 
 
 def detail(root, author_name):
     """Extract both destinations from one detail view. Never tap a social counter by index."""
+    check_prompt(root)
     _, height = size(root)
     profile = panel = total = None
     video = False
@@ -57,6 +87,7 @@ def detail(root, author_name):
 
 
 def public_id(root):
+    check_prompt(root)
     for node in root.iter("node"):
         match = re.search(r"小红书号\s*[:：]\s*([A-Za-z0-9_.-]+)", label(node))
         if match:
@@ -66,6 +97,7 @@ def public_id(root):
 
 def comment_targets(root, ref):
     """Use complete visible comment rows, excluding prompts and folded replies."""
+    check_prompt(root)
     for group in root.iter("node"):
         if not group.get("class", "").endswith("RecyclerView"):
             continue
@@ -91,6 +123,8 @@ def comment_targets(root, ref):
             yield record, author, texts[end]
 
 
-def comments(root, ref):
-    for row, _, _ in comment_targets(root, ref):
+def comments(root, ref, legacy_ref=None):
+    for row, author, _ in comment_targets(root, ref):
+        if legacy_ref:
+            row["legacy_id"] = reference(legacy_ref, author, row["text"])
         yield row

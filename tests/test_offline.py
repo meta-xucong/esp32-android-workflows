@@ -116,7 +116,8 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(result["errors"], {"TimeoutError": 1, "missing_input": 1})
         self.assertEqual(result["rows"], 4)
         self.assertEqual({r["platform"] for r in read_json(result["path"])}, {"xhs"})
-        self.assertEqual(self.saved(result["run_id"])["videos", "-"].attempts, 2)
+        gesture = self.saved(result["run_id"])["videos", "-"]
+        self.assertEqual((gesture.attempts, gesture.status), (1, "unknown"))
 
     def test_an_extra_action_can_be_registered_without_rewriting_the_runner(self):
         def extras(snapshot):

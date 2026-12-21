@@ -1,0 +1,7 @@
+version: 1
+name: douyin_like
+steps:
+  - id: request
+    action: douyin.like
+    args:
+      target: "$permit.target"

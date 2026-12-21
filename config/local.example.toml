@@ -7,6 +7,11 @@ serial = ""
 # Optional exact instance name of this paired wireless debug service.
 # Consult the local ADB service list only after a failed command.
 # wireless_service = ""
+# Optional shared identity for the same physical device across USB and TLS.
+# Keep both mappings identical in each profile. Increase generation after replacement.
+# device_id = "desk-one"
+# usb_serial = "example-only"
+# generation = 1
 
 [execution]
 call_timeout_s = 10
@@ -21,6 +26,9 @@ output_dir = "outputs"
 profile = "main"
 chooser = "system"
 allowed_recipients = []
+# For an empty WeChat accessibility tree on Windows, ASCII contacts only.
+# search_mode = "windows_ocr"
+# search_shift = true  # WeType Chinese hardware keyboard mode only
 # On a two-instance ZTE share picker set share_chooser_index locally (0 = left).
 # To select a specific clone on a known chooser, use chooser = "fixed"
 # and put its measured button centre in chooser_tap = [x, y] locally.
@@ -37,6 +45,9 @@ pause_point = [450, 760]
 swipe = [500, 1450, 500, 480]
 
 [trigger]
+# Stable local board label for the M18 console. Use a unique name per board.
+# Without one the console uses "default". Keep workflow equal to the firmware value.
+# board_id = "button-one"
 enabled = false
 port = ""
 workflow = "cross_platform_review"

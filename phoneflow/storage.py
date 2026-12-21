@@ -46,11 +46,12 @@ def open_store(work_dir: Path):
         db.executescript(SCHEMA.with_name("publish-v1.sql").read_text(encoding="utf-8"))
         db.executescript(SCHEMA.with_name("control-v1.sql").read_text(encoding="utf-8"))
         db.executescript(SCHEMA.with_name("replies-v1.sql").read_text(encoding="utf-8"))
-        yield Store(db)
+        yield Store(db, work_dir)
 
 
 class Store:
-    def __init__(self, db):
+    def __init__(self, db, work_dir=None):
+        self.work_dir = work_dir
         self.db = db
 
     def create(self, snapshot: dict, run_id=None) -> str:
@@ -64,11 +65,14 @@ class Store:
             )
         return run_id
 
-    def load(self, run_id: str) -> tuple[dict, dict[tuple[str, str], Outcome]]:
+    def snapshot(self, run_id):
         row = self.db.execute("SELECT snapshot FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise LookupError("No saved run")
-        return json.loads(row[0]), self.outcomes(run_id)
+        return json.loads(row[0])
+
+    def load(self, run_id: str) -> tuple[dict, dict[tuple[str, str], Outcome]]:
+        return self.snapshot(run_id), self.outcomes(run_id)
 
     def outcomes(self, run_id, *, parts_only=False):
         # Batch re-exports only need source records, not the duplicate combined payload.
@@ -78,13 +82,27 @@ class Store:
                FROM steps WHERE run_id = ?""" + where,
             (run_id,),
         )
-        return {
+        values = {
             (step, key): Outcome(status, attempts, json.loads(output) if output else None, error)
             for step, key, status, attempts, output, error in results
         }
+        combined = values.get(("combined", "-"))
+        if combined and combined.output == {"_from_parts": 1}:
+            from . import batch, local, tasks
+            spec = self.db.execute("SELECT json_extract(snapshot,'$.batch') FROM runs WHERE run_id=?",
+                                   (run_id,)).fetchone()[0]
+            if spec:
+                groups = batch.groups(json.loads(spec), tasks.parts(self.db, run_id), values)
+                values["combined", "-"] = Outcome(combined.status, combined.attempts,
+                                                  local.research(None, groups=groups), combined.error_code)
+        return values
 
-    def save(self, run_id: str, step: dict, item_key: str, result: Outcome, *, reply_id=None):
-        output = json.dumps(result.output) if result.output is not None else None
+    def save(self, run_id: str, step: dict, item_key: str, result: Outcome, *, reply_id=None, input_key=None):
+        payload = result.output
+        if (step["id"] == "combined" and step["action"] == "data.research" and payload is not None
+                and self.db.execute("SELECT 1 FROM batch_parts WHERE run_id=? LIMIT 1", (run_id,)).fetchone()):
+            payload = {"_from_parts": 1}
+        output = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) if payload is not None else None
         with self.db:
             self.db.execute(
                 """INSERT INTO steps(run_id,step_id,item_key,action,status,attempts,output,error_code)
@@ -97,6 +115,9 @@ class Store:
                 (run_id, step["id"], item_key, step["action"], result.status,
                  result.attempts, output, result.error_code),
             )
+            if input_key is not None:
+                self.db.execute("INSERT OR REPLACE INTO derived_inputs VALUES (?,?,?,?)",
+                                (run_id, step["id"], item_key, input_key))
             if reply_id and result.status in {"submitted", "simulated"}:
                 self.db.execute(
                     """UPDATE reply_events SET status=?, updated_at=?

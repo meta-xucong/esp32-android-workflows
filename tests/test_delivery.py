@@ -80,9 +80,21 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(public_path("phoneflow/local.py"))
         for name in (".local/input/data", "config/local.toml", "outputs/a.json", "X/LOGS/a",
                      ".env", "private.pem", "demo.sqlite3", "project.local.txt", "screenshots/a.png",
+                     "docs/extra.jpg", "console/public/screen.png", "new.jpeg", "photo.webp",
                      "../a", "D:/sensitive", "dir\\file", "/outside"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 public_path(name)
+
+    def test_changed_asset_under_reviewed_name_cannot_enter_package(self):
+        path = "console/public/mark.png"
+        self.assertEqual(public_path(path).as_posix(), path)
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w") as tar:
+            entry = tarfile.TarInfo(path)
+            entry.size = 7
+            tar.addfile(entry, io.BytesIO(b"changed"))
+        with self.assertRaisesRegex(ValueError, "Review changed public asset"):
+            pack(stream.getvalue(), "a" * 40, 1700000000, self.root)
 
     def test_version_runs_without_state_or_configuration(self):
         out = subprocess.check_output([sys.executable, "-m", "phoneflow", "--version"],

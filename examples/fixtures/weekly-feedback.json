@@ -1,0 +1,23 @@
+{
+  "xhs": [
+    {"ref":"work-01","title":"城市骑行 · 通勤一个月","author_name":"样例通勤者","author_ref":"x-demo-1","likes":760,"screen":1,
+     "comments":[
+       {"id":"c1","commenter_name":"样例车主甲","commenter_ref":"reader-x1","text":"续航不错，但售后太差。","depth":0,"thread_ref":"c1","likes":14},
+       {"id":"c2","commenter_name":"样例读者乙","text":"回复 样例车主甲：我这里也有异响。","depth":1,"thread_ref":"c1","parent_id":"c1","reply_to":"样例车主甲","collapsed_under":"c1"}
+     ]},
+    {"ref":"work-02","title":"城市骑行路线图","author_name":"样例领队","author_ref":"x-demo-2","likes":320,"screen":2,
+     "comments":[{"id":"late","screen":2,"text":"换乘很方便。","commenter_name":"样例骑手","depth":0,"thread_ref":"late"}]},
+    {"ref":"trail","title":"周末徒步路线","author_name":"样例徒步者","author_ref":"x-demo-3","screen":1,"likes":22,
+     "comments":[{"id":"q1","text":"附近停车很方便。","commenter_name":"样例访客","depth":0,"thread_ref":"q1"}]}
+  ],
+  "douyin": [
+    {"ref":"work-01","title":"城市骑行 · 单车评测","author_name":"样例测评员","author_ref":"d-demo-1","screen":1,"likes":3120,
+     "comments":[
+       {"id":"c1","text":"电池掉电很快。","commenter_name":"样例骑手丙","commenter_ref":"reader-d1","depth":0,"thread_ref":"c1","likes":21},
+       {"id":"c2","text":"听说售后差，真的吗？","commenter_name":"样例读者","depth":0,"thread_ref":"c2"}
+     ]},
+    {"ref":"work-03","title":"城市骑行 · 河岸","author_name":"样例摄影师","author_ref":"d-demo-2","likes":525,"screen":1,
+     "comments":[{"id":"c3","text":"没有出现异响。","commenter_name":"样例骑友","depth":0,"thread_ref":"c3"}]},
+    {"ref":"trail","title":"周末徒步山谷","author_name":"样例游客","author_ref":"d-demo-3","likes":43,"screen":1,"comments":[]}
+  ]
+}

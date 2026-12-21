@@ -5,17 +5,24 @@ import tomllib
 from pathlib import Path
 
 from . import live, offline, workflows
+from .catalog import PRESETS as CATALOG, presets_for
 from .device.commands import Control
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-PRESETS = {
-    "open_primary_wechat": "wechat.yaml",
-    "douyin_feed": "douyin-browse.yaml",
-    "douyin_review": "douyin-review.yaml",
-    "xhs_visible_posts": "xhs-search.yaml",
-    "xhs_note_review": "xhs-review.yaml",
-    "cross_platform_review": "joint-review.yaml",
-}
+PRESETS = presets_for("cli")
+
+
+def review_target(post, *, device, search_screens=None):
+    # Never carry previously collected comments into a new observation.
+    target = {k: post[k] for k in ("platform", "ref", "legacy_ref", "title", "author_name", "keyword",
+                                    "screen", "search_screens", "likes", "rank", "thread_limit", "comment_limit") if k in post}
+    if device and not all(target.get(k) for k in ("keyword", "screen", "search_screens")):
+        raise LookupError("A feed position cannot be relocated as a search result")
+    if device and post.get("read") is False:
+        target["previously_unread"] = True
+    if search_screens is not None:
+        target["recovery_screens"] = search_screens
+    return target
 
 
 def recollect(work_dir, run_id, platform, ref, *, screens=2, search_screens=None,
@@ -33,7 +40,7 @@ def recollect(work_dir, run_id, platform, ref, *, screens=2, search_screens=None
         if not row:
             raise LookupError
         source = json.loads(row[0])
-    binding = ("adb", device) if device else ("mock", "mock")
+    binding = ("adb", device) if device else ("mock", source.get("device", "mock"))
     if (source.get("mode", "mock"), source.get("device", "mock")) != binding:
         raise DeviceMismatch
     saved = archive.snapshot(work_dir, run_id)
@@ -41,13 +48,7 @@ def recollect(work_dir, run_id, platform, ref, *, screens=2, search_screens=None
                  if item["platform"] == platform and str(item["ref"]) == ref), None)
     if post is None:
         raise LookupError("Source reference not found")
-    # Avoid carrying text from old comment panels into the next observation.
-    target = {k: post[k] for k in ("platform", "ref", "title", "author_name", "keyword",
-                                    "screen", "search_screens", "likes", "rank") if k in post}
-    if device and not all(target.get(k) for k in ("keyword", "screen", "search_screens")):
-        raise LookupError("A feed position cannot be relocated as a search result")
-    if search_screens is not None:
-        target["recovery_screens"] = search_screens
+    target = review_target(post, device=device, search_screens=search_screens)
     snapshot = {"source_run_id": run_id, "flow": {
         "name": "recollect_post", "version": 1, "params": {
             "targets": [target], "keyword": target.get("keyword", ""), "posts": 1, "screens": screens},
@@ -60,12 +61,20 @@ def recollect(work_dir, run_id, platform, ref, *, screens=2, search_screens=None
     if device:
         return live.execute(work_dir, snapshot=snapshot, alias=device, config=config)
     snapshot["fixture"] = source["fixture"]
-    return offline.execute(work_dir, snapshot=snapshot)
+    return offline.execute(work_dir, snapshot=snapshot, alias=binding[1])
+
+
+def parameters(fields, supplied):
+    values = dict(fields)
+    for name, value in supplied.items():
+        values[name] = int(value) if type(fields[name]) is int else str(value)
+    return values
 
 
 def launch(work_dir, *, preset=None, workflow=None, run_id=None, params=None, fixture=None, batch_plan=None, part=None,
-           faults=None, config=Path("config/local.toml"), device=None, permit=None, stop=None):
-    if sum(v is not None for v in (preset, workflow, run_id, batch_plan)) != 1:
+           faults=None, config=Path("config/local.toml"), device=None, permit=None, stop=None,
+           mock_alias="mock", expected_binding=None, reserved_id=None, frozen=None):
+    if sum(v is not None for v in (preset, workflow, run_id, batch_plan, frozen)) != 1:
         raise ValueError("Choose one workflow, preset or saved run")
     if part is not None and not run_id:
         raise ValueError("Select a batch part on resume")
@@ -81,7 +90,13 @@ def launch(work_dir, *, preset=None, workflow=None, run_id=None, params=None, fi
             if device:
                 local = tomllib.loads(config.read_text(encoding="utf-8"))
                 defaults = local.get("presets", {}).get(preset, {})
-        if batch_plan is not None:
+            elif not params and not fixture:
+                defaults = CATALOG[preset].demo_params or {}
+        if frozen is not None:
+            if permit:
+                raise PermissionError
+            snapshot = {**frozen, "flow": dict(frozen["flow"])}
+        elif batch_plan is not None:
             if permit:
                 raise PermissionError
             from .batch import prepare
@@ -89,16 +104,18 @@ def launch(work_dir, *, preset=None, workflow=None, run_id=None, params=None, fi
         else:
             snapshot = {"flow": workflows.load(workflow)}
         flow = snapshot["flow"]
-        fields = flow.get("params", {})
-        for name, value in {**defaults, **(params or {})}.items():
-            fields[name] = int(value) if type(fields[name]) is int else str(value)
+        if defaults or params:
+            flow["params"] = parameters(flow.get("params", {}), {**defaults, **(params or {})})
         if not device:
-            sample = fixture or EXAMPLES / "fixtures" / "review.json"
+            spec = CATALOG.get(flow.get("name"))
+            demo = spec.fixture if spec else "review.json"
+            sample = fixture or EXAMPLES / "fixtures" / demo
             snapshot["fixture"] = json.loads(sample.read_text(encoding="utf-8"))
             if faults:
                 snapshot["failures"] = json.loads(faults.read_text(encoding="utf-8"))["failures"]
     if device:
         return live.execute(work_dir, snapshot=snapshot, run_id=run_id, alias=device,
-                            config=config, permit=permit, stop=stop, part=part)
+                            config=config, permit=permit, stop=stop, part=part, expected_binding=expected_binding,
+                            reserved_id=reserved_id)
     return offline.execute(work_dir, snapshot=snapshot, run_id=run_id, permit=permit,
-                           control=Control(stop=stop), part=part)
+                           control=Control(stop=stop), part=part, alias=mock_alias, reserved_id=reserved_id)

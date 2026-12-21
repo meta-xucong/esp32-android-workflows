@@ -1,6 +1,6 @@
 version: 1
 name: xhs_note_review
-params: { keyword: 城市骑行, screens: 4, posts: 5, comment_screens: 2 }
+params: { comment_limit: 0, keyword: 城市骑行, screens: 4, posts: 5, comment_screens: 2 }
 steps:
   - id: posts
     action: xhs.search
@@ -8,7 +8,7 @@ steps:
   - id: reviews
     action: xhs.review
     foreach: "$posts.visits"
-    args: { target: "$item.ref", screens: "$params.comment_screens" }
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens" }
   - id: report
     action: report.notes
     args: { items: "$posts.items", notes: "$reviews.notes", limit: "$params.posts" }

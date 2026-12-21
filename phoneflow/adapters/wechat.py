@@ -1,14 +1,14 @@
 """Open a configured account through the Android launcher or the local chooser."""
 
+from functools import partial
 from struct import unpack
 
 from ..device.views import centre, label
 from ..publishing import TargetUnavailable, unique
 from ..runner import Action
-
-
-class ProfileUnavailable(Exception):
-    pass
+from . import wechat_dialog
+from .wechat_compose import attachment_type, compose, require_recipient
+from .wechat_dialog import ProfileUnavailable
 
 
 def main_instance(tree, index):
@@ -58,14 +58,8 @@ def registry(phone, settings):
             phone.tap(x, y)
         return {"status": "submitted"}
 
-    def prepare_send(ctx, *, account, target, text):
-        if account != settings.get("profile", "main"):
-            raise ProfileUnavailable
-        allowed = settings.get("allowed_recipients", [])
-        if not isinstance(allowed, list) or not target or target not in allowed or not text.strip():
-            raise TargetUnavailable
-        phone.start("-a", "android.intent.action.SEND", "-t", "text/plain", "--es",
-                    "android.intent.extra.TEXT", text, "-n", "com.tencent.mm/.ui.tools.ShareImgUI")
+    def share(target, *payload):
+        phone.start("-a", "android.intent.action.SEND", *payload, "-n", "com.tencent.mm/.ui.tools.ShareImgUI")
         if settings.get("chooser") == "fixed":
             phone.pause(settings.get("chooser_wait_s", 0.8))
             phone.tap(*main_instance(phone.layout(), settings.get("share_chooser_index")))
@@ -75,5 +69,25 @@ def registry(phone, settings):
         button = share_picker(phone, target, dialog=True)
         return lambda: phone.tap(*button)
 
-    return {"wechat.open": Action(open_wechat, device=True, retry_safe=False),
+    def prepare_send(ctx, *, account, target, text):
+        require_recipient(settings, account, target)
+        if not text.strip():
+            raise TargetUnavailable
+        return share(target, "-t", "text/plain", "--es", "android.intent.extra.TEXT", text)
+
+    def attachment(image, /, ctx, *, account, target, uri, mime):
+        require_recipient(settings, account, target)
+        resolved = attachment_type(phone, uri, mime, image=image)
+        return share(target, "-t", resolved, "--eu", "android.intent.extra.STREAM", uri,
+                     "--grant-read-uri-permission")
+
+    source = wechat_dialog.Handset(phone, open_wechat, settings)
+    return {**wechat_dialog.registry(source),
+            "wechat.open": Action(open_wechat, device=True, retry_safe=False),
+            "wechat.draft": Action(partial(compose, source, settings, False),
+                                   device=True, publish=True, draft=True),
+            "wechat.send_draft": Action(partial(compose, source, settings, True),
+                                        device=True, publish=True),
+            "wechat.share_image": Action(partial(attachment, True), device=True, publish=True),
+            "wechat.share_file": Action(partial(attachment, False), device=True, publish=True),
             "wechat.send": Action(prepare_send, device=True, publish=True)}

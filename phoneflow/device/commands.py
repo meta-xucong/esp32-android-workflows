@@ -17,6 +17,10 @@ class BudgetExpired(Exception):
     """The whole run has used its time budget."""
 
 
+class UserActionRequired(Exception):
+    """Pause at an app prompt and release the device until the owner resumes."""
+
+
 class CommandError(Exception):
     """A failed invocation. Do not expose command lines or private output."""
 
