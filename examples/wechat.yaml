@@ -1,0 +1,6 @@
+version: 1
+name: open_primary_wechat
+steps:
+  - id: open
+    action: wechat.open
+    args: { account: main }

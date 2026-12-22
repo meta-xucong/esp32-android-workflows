@@ -103,13 +103,21 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(len(read_json(first["path"])), 7)
         self.assertEqual(len(read_json(second["path"])), 4)
 
+    def test_parameter_overrides_are_typed_and_frozen_on_resume(self):
+        first = self.cli(0, "run", WORKFLOW, "--param", "posts=2", "--param", "keyword=城市骑行")
+        self.assertEqual(first["rows"], 4)
+        self.assertEqual(self.cli(0, "resume", first["run_id"]), first)
+        empty = self.cli(0, "run", WORKFLOW, "--param", "keyword=test=demo")
+        self.assertEqual(empty["rows"], 0)
+
     def test_lost_source_does_not_stop_independent_branch_or_report(self):
         self.snapshot["failures"] = {"douyin.browse/-": 20}
         result = execute(self.root, snapshot=self.snapshot)
         self.assertEqual(result["errors"], {"TimeoutError": 1, "missing_input": 1})
         self.assertEqual(result["rows"], 4)
         self.assertEqual({r["platform"] for r in read_json(result["path"])}, {"xhs"})
-        self.assertEqual(self.saved(result["run_id"])["videos", "-"].attempts, 2)
+        gesture = self.saved(result["run_id"])["videos", "-"]
+        self.assertEqual((gesture.attempts, gesture.status), (1, "unknown"))
 
     def test_an_extra_action_can_be_registered_without_rewriting_the_runner(self):
         def extras(snapshot):
@@ -127,7 +135,7 @@ class OfflineTests(unittest.TestCase):
     def test_offline_registry_does_not_execute_publish_actions(self):
         self.snapshot["flow"]["steps"].insert(0, {"id": "disabled", "action": "wechat.send"})
         result = execute(self.root, snapshot=self.snapshot)
-        self.assertEqual(result["errors"], {"unsupported_action": 1})
+        self.assertEqual(result["errors"], {"not_authorized": 1})
         self.assertEqual(self.saved(result["run_id"])["disabled", "-"].attempts, 0)
         self.assertEqual(result["rows"], 7)
 

@@ -1,0 +1,2 @@
+# Optional computer-side USB serial listener.
+pyserial==3.5

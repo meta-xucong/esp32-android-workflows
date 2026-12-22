@@ -4,10 +4,20 @@ alias = "lab"
 driver = "mock"
 adb_path = "adb"
 serial = ""
+# Optional exact instance name of this paired wireless debug service.
+# Consult the local ADB service list only after a failed command.
+# wireless_service = ""
+# Optional shared identity for the same physical device across USB and TLS.
+# Keep both mappings identical in each profile. Increase generation after replacement.
+# device_id = "desk-one"
+# usb_serial = "example-only"
+# generation = 1
 
 [execution]
 call_timeout_s = 10
 recovery_rounds = 1
+# Only on failure, wait for the original paired TLS instance within the task budget.
+wireless_recovery_s = 15
 run_timeout_s = 180
 state_dir = ".local"
 output_dir = "outputs"
@@ -15,13 +25,42 @@ output_dir = "outputs"
 [apps.wechat]
 profile = "main"
 chooser = "system"
+allowed_recipients = []
+# For an empty WeChat accessibility tree on Windows, ASCII contacts only.
+# search_mode = "windows_ocr"
+# search_shift = true  # WeType Chinese hardware keyboard mode only
+# On a two-instance ZTE share picker set share_chooser_index locally (0 = left).
+# To select a specific clone on a known chooser, use chooser = "fixed"
+# and put its measured button centre in chooser_tap = [x, y] locally.
+chooser_wait_s = 0.8
 [apps.xhs]
 screens = 4
 [apps.douyin]
 browse_limit = 20
+launch_wait_s = 1.8
+search_wait_s = 1.8
+ocr_on_error = true
+# Adjust only for your local display if needed.
+pause_point = [450, 760]
+swipe = [500, 1450, 500, 480]
 
 [trigger]
+# Stable local board label for the M18 console. Use a unique name per board.
+# Without one the console uses "default". Keep workflow equal to the firmware value.
+# board_id = "button-one"
 enabled = false
 port = ""
+workflow = "cross_platform_review"
+# Optional USB hot-plug recovery. Requires a unique hardware serial number.
+reconnect_s = 30
+
+# Local preset settings are used only with an explicitly selected device.
+# [presets.cross_platform_review]
+# keyword = "城市骑行"
+# posts = 2
 [reply]
 enabled = false
+# Optional private aliases, used only with a matching local M5 permit.
+# [reply.wechat_targets]
+# demo_chat = "Demo Contact"
+# For other apps set profile inside the corresponding [apps.*] section.

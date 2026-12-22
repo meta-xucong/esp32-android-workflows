@@ -1,0 +1,96 @@
+.top .phone-status {
+    display:inline-flex;
+    align-items:center;
+    gap:.36rem;
+    margin-left:auto;
+    white-space:nowrap;
+    font-size:.88rem;
+    font-weight:550;
+}
+.phone-status svg {font-size:1.25rem;}
+.top .phone-status + .primary {margin-left:1.5rem;}
+.destination > span {min-width:0;overflow-wrap:anywhere;}
+.destination small {display:block;color:var(--soft);font-size:.84rem;font-weight:400;margin-top:.15rem;}
+dialog.connection-gate {
+    width:min(30rem,92vw);
+    padding:1.6rem;
+    overflow:auto;
+    max-height:92dvh;
+    border:1px solid #7989a366;
+    background:radial-gradient(ellipse at top left,#542c3863,transparent 57%),#132232 url(/backdrop.png) center / cover;
+    box-shadow:0 20px 90px #0009,inset 0 1px #ffffff18;
+}
+.connection-gate::backdrop {background:#030b15b8;backdrop-filter:blur(6px);}
+.connection-gate header,.connection-route,.unlock-info {display:flex;gap:1rem;align-items:flex-start;}
+.connection-gate header {align-items:center;padding-bottom:1.2rem;border-bottom:1px solid var(--line);}
+.connection-gate .phone-icon {
+    display:grid;place-items:center;flex:none;height:3.1rem;width:3.1rem;
+    color:#ff9c9d;background:linear-gradient(145deg,#e968733d,#a4283829);
+    box-shadow:inset 0 0 0 1px #ff7e8845;border-radius:1rem;font-size:1.7rem;
+}
+.connection-gate h2 {font-size:1.4rem;letter-spacing:.02em;}
+.connection-gate p,.unlock-info p {font-size:.9rem;color:var(--soft);line-height:1.65;margin:.22rem 0 0;}
+.connection-gate > p,.connection-gate > button,.connection-route {margin-top:1.1rem;}
+.connection-route svg,.unlock-info svg {font-size:1.3rem;color:var(--blue);flex:none;margin-top:.12rem;}
+.connection-gate footer {
+    display:flex;align-items:center;justify-content:space-between;
+    margin-top:1.45rem;padding-top:1.2rem;border-top:1px solid var(--line);gap:.6rem;flex-wrap:wrap;
+}
+.connection-gate footer span {font-size:.83rem;color:var(--muted);display:flex;align-items:center;gap:.45rem;}
+.connection-gate footer i {width:.44rem;height:.44rem;border-radius:50%;background:var(--warn);}
+.unlock-info {border-radius:.68rem;padding:.94rem;background:#4eb6ff10;border:1px solid #4eb6ff33;}
+.unlock-form input[type=password] {letter-spacing:.25em;font-size:1.1rem;}
+.unlock-form input[type=password]::placeholder {letter-spacing:0;font-size:.94rem;}
+.unlock-form .bad {font-size:.92rem;}
+@media(max-width:840px) {
+    .top .phone-status + .primary {margin-left:.8rem;}
+    .top .phone-status {font-size:.82rem;}
+    .top nav {gap:1rem;}
+}
+@media(max-width:710px) and (min-width:621px) {
+    .brand {font-size:1.12rem;gap:.38rem;padding-right:.7rem;}
+    .brand img {width:2.15rem;}
+    .top nav button {font-size:1rem;}
+    .top .primary {font-size:.92rem;padding-inline:.7rem;}
+}
+@media(max-width:470px) {
+    .top {padding-inline:.82rem;}
+    .top .phone-status {font-size:.8rem;gap:.2rem;}
+    .brand {padding:0;gap:.35rem;font-size:1.08rem;}
+    .brand img {width:2.1rem;}
+    .top .phone-status + .primary {margin-left:.6rem;padding-inline:.5rem;}
+    dialog.connection-gate {padding:1.2rem;}
+}
+@media(max-width:370px) {
+    .phone-status svg,.top .primary svg {display:none;}
+    .top .phone-status {font-size:.74rem;}
+    .top .phone-status + .primary {font-size:.8rem;}
+}
+
+/* This local service control is also visible on the offline gate. */
+.keepalive-panel {
+    display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem 1.25rem;
+    flex:none; padding:.55rem clamp(.82rem,3vw,2.8rem); border-bottom:1px solid var(--line); background:#101c2b90;
+}
+.keepalive-panel.compact {margin-top:1rem; padding:.6rem .75rem; border:1px solid var(--line); border-radius:.7rem;}
+.keepalive-intro {display:flex; align-items:baseline; flex-wrap:wrap; gap:.2rem .75rem;}
+.keepalive-intro strong {font-size:.88rem;}
+.keepalive-panel small {color:var(--soft); font-size:.77rem;}
+.keepalive-devices {display:flex; flex-wrap:wrap; gap:.35rem 1rem;}
+.keepalive-device {display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .9rem; max-width:100%;}
+.keepalive-readout {display:flex; flex-wrap:wrap; align-items:center; gap:.22rem .65rem;}
+.keepalive-state,.keepalive-panel .keepalive-last {font-size:.82rem; line-height:1.4; color:var(--soft);}
+.keepalive-state {display:inline-flex; align-items:center; gap:.34rem; margin:0;}
+.keepalive-state i {flex:none; width:.43rem; height:.43rem; border-radius:50%; background:currentColor;}
+.keepalive-panel .keepalive-last {font-variant-numeric:tabular-nums; white-space:nowrap;}
+.keepalive-state[data-state="running"] {color:#96e5c4;}
+.keepalive-state:is([data-state="waiting"],[data-state="busy"],[data-state="error"]) {color:var(--warn);}
+.keepalive-control {display:inline-flex; flex:none; align-items:center; gap:.46rem; font-size:.82rem; line-height:1.4;}
+.keepalive-switch {
+    display:inline-flex; gap:.32rem; align-items:center; justify-content:center; min-width:3.05rem; min-height:1.9rem;
+    border:1px solid var(--line); border-radius:2rem; background:#63779335; padding:.12rem .49rem; font-size:.78rem;
+}
+.keepalive-switch span {width:.58rem; height:.58rem; border-radius:50%; background:currentColor;}
+.keepalive-switch[aria-checked="true"] {color:#a9f2da; background:#19896946; border-color:#69d7b35c;}
+.keepalive-switch:hover {border-color:currentColor;}
+.keepalive-panel > p {width:100%; margin:0;}

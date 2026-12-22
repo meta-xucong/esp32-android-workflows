@@ -1,0 +1,25 @@
+version: 1
+name: douyin_feedback
+params: { comment_limit: 0, keyword: 城市骑行, posts: 2, screens: 2, comment_screens: 2, threads: 2 }
+steps:
+  - id: douyin_posts
+    action: douyin.search
+    args: { keyword: "$params.keyword", screens: "$params.screens", limit: "$params.posts" }
+  - id: douyin_reviews
+    action: douyin.review
+    foreach: "$douyin_posts.visits"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens", threads: "$params.threads" }
+  - id: combined
+    action: data.research
+    args:
+      groups:
+        - { platform: douyin, keyword: "$params.keyword", items: "$douyin_posts.items", notes: "$douyin_reviews.notes" }
+  - id: report
+    action: report.xlsx
+    args:
+      items: "$combined.items"
+      rows: "$combined.rows"
+      platforms: "$combined.platforms"
+      keyword: "$params.keyword"
+      limit: "$params.posts"
+      feedback: true

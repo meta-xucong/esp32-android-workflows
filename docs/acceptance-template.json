@@ -1,0 +1,14 @@
+{
+  "checks": [
+    {"name": "M11 全量 1", "kind": "unittest", "environment": "Windows", "version": "1.0.0-rc.3", "commit": "de2bfaddf8ec7061ff423e0e601e437e7d8f1534", "planned": null, "file": "m11-windows-1.log"},
+    {"name": "M11 全量 2", "kind": "unittest", "environment": "Windows", "version": "1.0.0-rc.3", "commit": "de2bfaddf8ec7061ff423e0e601e437e7d8f1534", "planned": null, "file": "m11-windows-2.log"},
+    {"name": "M11 全量 1", "kind": "unittest", "environment": "Ubuntu-WSL", "version": "1.0.0-rc.3", "commit": "de2bfaddf8ec7061ff423e0e601e437e7d8f1534", "planned": null, "file": "m11-ubuntu-wsl-1.log"},
+    {"name": "M11 全量 2", "kind": "unittest", "environment": "Ubuntu-WSL", "version": "1.0.0-rc.3", "commit": "de2bfaddf8ec7061ff423e0e601e437e7d8f1534", "planned": null, "file": "m11-ubuntu-wsl-2.log"},
+    {"name": "M12 全量 1", "kind": "unittest", "environment": "Windows", "version": "1.1.0.dev1", "commit": null, "planned": null, "file": "m12-windows-1.log"},
+    {"name": "M12 全量 2", "kind": "unittest", "environment": "Windows", "version": "1.1.0.dev1", "commit": null, "planned": null, "file": "m12-windows-2.log"},
+    {"name": "M12 全量 1", "kind": "unittest", "environment": "Ubuntu-WSL", "version": "1.1.0.dev1", "commit": null, "planned": null, "file": "m12-ubuntu-wsl-1.log"},
+    {"name": "M12 全量 2", "kind": "unittest", "environment": "Ubuntu-WSL", "version": "1.1.0.dev1", "commit": null, "planned": null, "file": "m12-ubuntu-wsl-2.log"},
+    {"name": "M12 旧库副本", "kind": "unittest", "environment": "Windows", "version": "1.1.0.dev1", "commit": null, "planned": 2, "file": "m12-legacy.log"},
+    {"name": "M12 交付", "kind": "release", "environment": "Windows", "version": "1.1.0.dev1", "commit": null, "file": "m12-release.json"}
+  ]
+}

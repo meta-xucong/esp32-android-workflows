@@ -1,0 +1,97 @@
+version: 1
+name: weekly_feedback
+budget: { seconds: "$params.seconds" }
+params:
+  comment_limit: 0
+  keyword: 城市骑行
+  posts: 2
+  screens: 2
+  comment_screens: 1
+  threads: 2
+  seconds: 180
+  repair_limit: 1
+  extra_screens: 3
+  reserve_s: 15
+  draft: 0
+steps:
+  - id: xhs_posts
+    action: xhs.search
+    args: { keyword: "$params.keyword", screens: "$params.screens", limit: "$params.posts" }
+  - id: xhs_reads
+    action: xhs.review
+    foreach: "$xhs_posts.visits"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens", threads: "$params.threads" }
+  - id: douyin_posts
+    action: douyin.search
+    args: { keyword: "$params.keyword", screens: "$params.screens", limit: "$params.posts" }
+  - id: douyin_reads
+    action: douyin.review
+    foreach: "$douyin_posts.visits"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens", threads: "$params.threads" }
+  - id: initial
+    action: data.research
+    args:
+      coverage: true
+      groups:
+        - { platform: xhs, keyword: "$params.keyword", items: "$xhs_posts.items", notes: "$xhs_reads.notes" }
+        - { platform: douyin, keyword: "$params.keyword", items: "$douyin_posts.items", notes: "$douyin_reads.notes" }
+  - id: xhs_gaps
+    action: data.gaps
+    when:
+      all:
+        - { field: "$initial.coverage.xhs.gaps", op: gt, value: 0 }
+        - { field: "$params.repair_limit", op: gt, value: 0 }
+    args: { platform: xhs, items: "$initial.items", rows: "$initial.rows", limit: "$params.posts" }
+  - id: xhs_targets
+    action: data.select
+    when: { nonempty: "$xhs_gaps.items" }
+    args: { source: "$xhs_gaps.items", sort_by: likes, order: desc, limit: "$params.repair_limit" }
+  - id: xhs_extra
+    action: xhs.review
+    when: { nonempty: "$xhs_targets.items", min_seconds: "$params.reserve_s" }
+    foreach: "$xhs_targets.items"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.extra_screens", threads: "$params.threads" }
+  - id: douyin_gaps
+    action: data.gaps
+    when:
+      all:
+        - { field: "$initial.coverage.douyin.gaps", op: gt, value: 0 }
+        - { field: "$params.repair_limit", op: gt, value: 0 }
+    args: { platform: douyin, items: "$initial.items", rows: "$initial.rows", limit: "$params.posts" }
+  - id: douyin_targets
+    action: data.select
+    when: { nonempty: "$douyin_gaps.items" }
+    args: { source: "$douyin_gaps.items", sort_by: likes, order: desc, limit: "$params.repair_limit" }
+  - id: douyin_extra
+    action: douyin.review
+    when: { nonempty: "$douyin_targets.items", min_seconds: "$params.reserve_s" }
+    foreach: "$douyin_targets.items"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.extra_screens", threads: "$params.threads" }
+  - id: combined
+    action: data.supplement
+    args:
+      items: "$initial.items"
+      rows: "$initial.rows"
+      platforms: "$initial.platforms"
+      coverage: "$initial.coverage"
+      groups:
+        - { platform: xhs, targets: "$xhs_targets.items", notes: "$xhs_extra.notes" }
+        - { platform: douyin, targets: "$douyin_targets.items", notes: "$douyin_extra.notes" }
+  - id: report
+    action: report.xlsx
+    args:
+      keyword: "$params.keyword"
+      items: "$combined.items"
+      rows: "$combined.rows"
+      platforms: "$combined.platforms"
+      coverage: "$combined.coverage"
+      follow_up: "$combined.follow_up"
+      limit: "$params.posts"
+      feedback: true
+  - id: draft
+    action: report.draft
+    when:
+      all:
+        - { field: "$params.draft", op: eq, value: 1 }
+        - { field: "$report.weekly.state", op: exists, value: true }
+    args: { keyword: "$params.keyword", weekly: "$report.weekly" }

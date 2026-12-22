@@ -1,0 +1,9 @@
+{
+  "keywords": ["城市骑行", "骑行", "城市"],
+  "platforms": ["douyin", "xhs"],
+  "posts": 2,
+  "screens": 3,
+  "comment_screens": 2,
+  "seconds": 180,
+  "overrides": {"xhs": {"posts": 3}}
+}

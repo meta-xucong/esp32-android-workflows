@@ -2,7 +2,7 @@
 
 ## 入口与结果
 
-命令行离线版可直接使用。运行器分配 `run_id`。其余入口和真实设备选择的进度见 [进度表](roadmap.md)。
+命令行支持离线和 [指定设备](device.md) 两种模式。运行器分配 `run_id`。`quick`、`status`、`stop`、Skill 安装及串口示例见 [M6 操作指南](entrypoints.md)。
 
 ```powershell
 python -m phoneflow run examples/review.yaml
@@ -20,7 +20,7 @@ python -m phoneflow resume RUN_ID
 
 `recovered` 统计第二次成功的项，`errors` 只按类别汇总已跳过项。结果文件尚未生成时 `path` 为空。输入文件无法读取、找不到运行编号等全局错误用 `error` 返回异常类别。运行编号仅在任务创建后可用。进程被强制关闭而没有打印摘要时，可以用 SQLite 打开 `.local/runs.sqlite3`，按 `created_at` 倒序查找 `runs` 表里的编号。
 
-M1 只注册 `douyin.browse`、`douyin.comments`、`xhs.search`、`xhs.comments`、`data.merge` 和 `report.json`。其他动作会记为 `unsupported_action`。离线版以单个导出步骤收尾，每个任务一个报告。当前不支持多进程同时恢复同一任务。
+离线模式可模拟抖音浏览、两平台的搜索、评论和调研。两种模式共用 [工作流和导出](research.md)。真机动作见 [接入指南](device.md)。未注册的动作记为 `unsupported_action`。每个任务使用一个导出步骤。同时恢复同一任务时只有一个进程可以取得运行锁。`--param 名称=值` 可重复使用，整数参数保留类型，恢复时使用原值。
 
 ## Skill 约定
 
@@ -41,10 +41,10 @@ Skill 只负责把请求交给受支持的动作。普通执行不需要模型�
 
 ## 外部 AI 事件 v1
 
-[事件样例](../examples/reply-events.json) 展示一轮合成请求。传输由外部连接器负责，当前不开放网络服务。
+[事件样例](../examples/reply-events.json) 展示一轮合成请求。运行 `python -m phoneflow reply demo` 即可离线重放。[M7 接入指南](replies.md)给出独立命令、字段说明、取消语义和真机限制。传输由外部连接器负责，当前不开放网络服务。
 
 1. `reply.requested` 携带请求编号、平台、账号引用、原始目标和必要上下文。电脑本地保存目标与任务关系，随后释放手机。
 2. `reply.ready` 只携带原编号和成稿。外部模块负责内容生成、提示词、上下文、语言和回复策略，不能用成稿改写执行目标。
 3. 已授权任务按原始引用排队执行，结果通过 `reply.result` 返回 `submitted`、`skipped` 或 `unknown`。取消后不接续。请求超时、重复或晚到不会占住设备或再次提交。
 
-传输可以先用本地队列，今后再更换连接器。工作流和平台适配器只处理事件字段。账号、原始作品和具体评论由本地请求关联，禁止用上次屏幕位置代替目标。
+现在使用本地 SQLite 队列和单个事件文件。连接器可替换。账号、原始作品和具体评论由本地请求关联，禁止用上次屏幕位置代替目标。离线回放单独返回 `simulated`。

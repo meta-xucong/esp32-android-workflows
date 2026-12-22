@@ -4,6 +4,10 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
 jobs:
   offline:
     strategy:
@@ -19,7 +23,23 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
       - run: python -m pip install -r requirements.txt
+      - run: python -m pip check
       - run: python tools/check_materials.py
       - run: python -m unittest discover -s tests -v
-      - run: python -m phoneflow run examples/review.yaml
+      - name: Build source ZIP and test the extracted CLI offline
+        run: python tools/build_release.py
+      - name: Save the tested source ZIP and checksum
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: phoneflow-${{ matrix.os }}
+          path: |
+            dist/phoneflow-*.zip
+            dist/phoneflow-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 30

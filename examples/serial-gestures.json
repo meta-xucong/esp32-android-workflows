@@ -1,0 +1,13 @@
+{
+  "board_id": "desk-a",
+  "workflow": "douyin_feed",
+  "profile": {
+    "id": "desk-a", "title": "桌面开发板", "enabled": true, "double_ms": 350,
+    "slots": ["douyin_feed", "weekly_feedback", "open_primary_wechat"]
+  },
+  "events": [
+    {"at_ms": 0, "v": 1, "event": "start", "origin": "button", "boot": "sample-m18", "seq": 1, "workflow": "douyin_feed"},
+    {"at_ms": 185, "v": 1, "event": "start", "origin": "button", "boot": "sample-m18", "seq": 2, "workflow": "douyin_feed"},
+    {"at_ms": 900, "v": 1, "event": "start", "origin": "button", "boot": "sample-m18", "seq": 3, "workflow": "douyin_feed"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "devices": {"demo-a": "demo-a.toml", "demo-b": "demo-b.toml"},
+  "workers": 2,
+  "split": {
+    "preset": "weekly_feedback",
+    "keywords": ["城市骑行", "周末徒步", "合成样本未覆盖的主题"],
+    "allocation": "distribute",
+    "params": {"posts": 2, "comment_screens": 1, "seconds": 120, "draft": 1}
+  }
+}

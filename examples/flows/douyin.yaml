@@ -1,0 +1,12 @@
+version: 1
+name: douyin_sample
+params: { comment_limit: 0, keyword: 城市骑行, screens: 3, limit: 2, comment_screens: 2 }
+steps:
+  - id: selected
+    action: douyin.search
+    args: { keyword: "$params.keyword", screens: "$params.screens", limit: "$params.limit" }
+  - id: collected
+    action: douyin.review
+    foreach: "$selected.visits"
+    args: { target: "$item.ref", comment_limit: "$params.comment_limit", screens: "$params.comment_screens" }
+outputs: { items: "$selected.items", notes: "$collected.notes" }

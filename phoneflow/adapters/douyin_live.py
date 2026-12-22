@@ -1,0 +1,258 @@
+"""Bounded Douyin browsing, search and public text sampling on Android."""
+
+import time
+from urllib.parse import quote
+
+from ..comment_sampling import empty_panel, scan, validate
+from ..device.android import LayoutUnavailable
+from ..device.commands import CommandError, CommandTimeout, DeviceOffline
+from ..runner import Action
+from ..device.views import centre, label
+from ..publishing import TargetUnavailable, unique
+from .composer import Composer, reply_target, title_matches
+from . import douyin_ui as ui
+from .douyin_discovery import Discovery
+from .douyin_interactions import Interactions
+from .cards import NoteUnavailable, SearchList
+
+PACKAGE = "com.ss.android.ugc.aweme"
+
+
+class Douyin(SearchList):
+    cards = staticmethod(ui.cards)
+
+    def registry(self):
+        return {
+            **Discovery(self).registry(),
+            **Interactions(self, PACKAGE).registry(),
+            **Composer(self, "douyin", PACKAGE, None).registry(),
+            "douyin.browse": Action(self.browse, "items", device=True, retry_safe=False),
+            "douyin.search": Action(self.search, "items", device=True),
+            "douyin.comments": Action(self.comments, device=True),
+            "douyin.review": Action(self.review, "notes", device=True),
+            "douyin.author": Action(self.author, "authors", device=True),
+        }
+
+    def comment_panel(self, target):
+        self.pause_video()
+        detail, panel = ui.feed(self.phone.layout())
+        if (not panel or detail["author_name"] != target["author_name"]
+                or not title_matches(target["title"], detail["title"])):
+            raise TargetUnavailable
+        self.phone.tap(*panel)
+        self.phone.pause(.8)
+        return self.phone.layout()
+
+    def reply_rows(self, target):
+        return next(self.reply_pages(target, 1))
+
+    def reply_pages(self, target, screens):
+        tree = self.comment_panel(target)
+        for page in range(screens):
+            if page:
+                self.scroll_panel()
+                tree = self.phone.layout()
+            self.width, self.height = ui.size(tree)
+            yield ui.comment_targets(tree, target["ref"])
+
+    def comment_entry(self, target, reply):
+        if reply is not None:
+            return reply_target(self.reply_rows(target), reply)
+        return self.empty_comment(self.comment_panel(target))
+
+    def empty_comment(self, tree):
+        point = unique(centre(n) for n in tree.iter("node") if n.get("package") == PACKAGE
+                       and n.get("class", "").endswith("EditText") and not label(n).startswith("回复")
+                       and n.get("clickable") == "true" and n.get("focused") == "false"
+                       and centre(n)[1] > self.height * .8)
+        return point, None
+
+    def open_search(self, keyword):
+        self.visible = None
+        self.position = 1
+        url = "snssdk1128://search/result?keyword=" + quote(keyword, safe="") + "&type=video"
+        self.phone.start("-a", "android.intent.action.VIEW", "-d", url, "-p", PACKAGE)
+        self.phone.pause(self.settings.get("search_wait_s", 1.8))
+
+    def pause_video(self):
+        # Continuously updating playback prevents Android from returning a UI tree.
+        self.phone.tap(*self.settings.get("pause_point", [450, 760]))
+        self.phone.pause(0.45)
+
+    def read_feed(self, end):
+        # Touching a live preview can enter the stream. Send a media key rather
+        # than tapping whatever the recommendation feed happens to contain.
+        self.phone.key("MEDIA_PAUSE")
+        self.phone.pause(0.45)
+        try:
+            return ui.feed(self.phone.layout(timeout=5))
+        except (LayoutUnavailable, CommandTimeout):
+            if time.monotonic() >= end or not self.settings.get("ocr_on_error", True):
+                raise
+            try:
+                post = ui.caption(self.phone.recover_text(PACKAGE, (0, 0.62, 0.82, 0.31)))
+            except DeviceOffline:
+                raise
+            except (OSError, ValueError, RuntimeError, CommandError):
+                post = None
+            if not post:
+                raise LayoutUnavailable
+            return post, None
+
+    def open_feed(self):
+        self.visible, self.position = None, 0
+        self.phone.start("-a", "android.intent.action.VIEW", "-d", "snssdk1128://feed", "-p", PACKAGE)
+        self.phone.pause(self.settings.get("launch_wait_s", 1.8))
+
+    def browse(self, ctx, *, count, match="", dwell_ms=1000, seconds=0, comment_screens=0):
+        limit = min(count, self.settings.get("browse_limit", 20))
+        if limit <= 0:
+            return {"items": [], "visited": 0, "unread": 0}
+        self.open_feed()
+        swipe = self.settings.get("swipe", [500, 1450, 500, 480])
+        end = time.monotonic() + seconds if seconds > 0 else float("inf")
+        visited, matches, unread = 0, {}, 0
+        for index in range(limit):
+            if time.monotonic() >= end:
+                break
+            if index:
+                self.phone.swipe(*swipe, duration_ms=300)
+            visited += 1
+            self.phone.pause(max(0, min(dwell_ms / 1000, end - time.monotonic())))
+            if not match:
+                continue
+            try:
+                post, panel = self.read_feed(end)
+            except (LayoutUnavailable, CommandTimeout):
+                unread += 1
+                continue
+            if not post["title"]:
+                unread += 1
+            elif match.casefold() in post["title"].casefold():
+                # A feed can reorder between steps. Collect requested comments on this visit.
+                if comment_screens:
+                    try:
+                        post["comments"] = self.read_comments(post, panel, comment_screens)
+                    except (LayoutUnavailable, CommandTimeout):
+                        post.update(comments=[], gap="comment_panel_unavailable")
+                        unread += 1
+                        if panel and index + 1 < limit and time.monotonic() < end:
+                            self.open_feed()
+                matches[post["ref"]] = post
+        return {"items": list(matches.values()), "visited": visited, "unread": unread}
+
+    def scroll_panel(self):
+        x = int(self.width * .54)
+        self.phone.swipe(x, self.height * .82, x, self.height * .50, 600)
+        self.phone.pause(.65)
+
+    def read_comments(self, post, panel, screens, threads=None, *, context=None, on_progress=None):
+        if threads is not None and not 0 <= threads <= 12:
+            raise ValueError
+        if not screens or post.get("comments_total") == 0:
+            return empty_panel(post, context)
+        if not panel:
+            raise LayoutUnavailable
+        self.phone.tap(*panel)
+        self.phone.pause(0.8)
+        if post.get("comment_limit"):
+            def parse(tree, page):
+                self.width, self.height = ui.size(tree)
+                entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"))
+                rows = (dict(row, screen=page + 1, author_name=post.get("author_name"),
+                             post_title=post.get("title")) for row, _, _ in entries)
+                return rows, folds
+
+            rows = scan(self, post, scroll=self.scroll_panel, parse=parse, context=context,
+                        pause=.65, on_progress=on_progress)
+            self.back()
+            return rows
+        records, expanded, linked = {}, set(), set()
+        for page in range(screens):
+            if page:
+                self.scroll_panel()
+            tree = self.read_panel()
+            self.width, self.height = ui.size(tree)
+            before = len(records)
+            while True:
+                if threads is None:
+                    rows = ui.comments(tree, post["ref"], post.get("legacy_ref"))
+                    folds = []
+                else:
+                    entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"))
+                    rows = (r for r, _, _ in entries)
+                for row in rows:
+                    key = (row.get("commenter_name"), row["text"])
+                    if row.get("depth") and row["thread_ref"]:
+                        linked.add(key)
+                    elif row.get("depth") and key in linked:
+                        continue
+                    if row["id"] in records:
+                        self.phone.control.metrics["comment_overlap"] += 1
+                        continue
+                    if threads is not None:
+                        row["screen"] = page + 1
+                    records[row["id"]] = {**row, "author_name": post.get("author_name"),
+                                          "post_title": post.get("title")}
+                fold = next((pair for pair in folds if pair[0] not in expanded), None)
+                if not fold or len(expanded) >= threads:
+                    break
+                expanded.add(fold[0])
+                self.phone.tap(*fold[1])
+                self.phone.control.metrics["thread_expansions"] += 1
+                self.phone.pause(.65)
+                tree = self.read_panel()
+            if page == 0 and not records and post.get("comments_total"):
+                continue
+            if before == len(records) or (post.get("comments_total")
+                                           and len(records) >= post["comments_total"]):
+                break
+        self.back()
+        return list(records.values())
+
+    def collect(self, ctx, target, screens, include_author, threads=None, comment_limit=0):
+        if ctx.item and ctx.item["ref"] == target and "comments" in ctx.item:
+            return ctx.item
+        if not ctx.item or "keyword" not in ctx.item:
+            raise NoteUnavailable
+        self.select(ctx, target)
+        self.pause_video()
+        tree = self.phone.layout()
+        detail, panel = ui.feed(tree)
+        post = {**ctx.item, "comments_total": detail["comments_total"]}
+        if threads is not None:
+            post.update(detail_title=detail["title"], ranked_by="likes", rank_value=ctx.item.get("likes"))
+        if detail["author_name"]:
+            post["author_name"] = detail["author_name"]
+        if include_author:
+            profile = ui.profile_link(tree)
+            if profile:
+                self.phone.tap(*profile)
+                self.phone.pause(0.9)
+                try:
+                    post["author_ref"] = ui.public_id(self.phone.layout())
+                except (LayoutUnavailable, CommandTimeout):
+                    post["author_ref"] = None
+                self.back()
+        if comment_limit:
+            post["comment_limit"] = comment_limit
+        post["comments"] = self.read_comments(post, panel, screens, threads, context=ctx)
+        self.back()
+        return post
+
+    def review(self, ctx, *, target, screens, threads=None, comment_limit=0):
+        limit = validate(comment_limit or (ctx.item or {}).get("comment_limit", 0))
+        if threads is None:
+            threads = (ctx.item or {}).get("thread_limit")
+        post = self.collect(ctx, target, screens, True, threads, limit)
+        if threads is not None:
+            post["thread_limit"] = threads
+        return {"notes": [post]}
+
+    def comments(self, ctx, *, target, screens):
+        return {"rows": self.collect(ctx, target, screens, False)["comments"]}
+
+    def author(self, ctx, *, target):
+        post = self.collect(ctx, target, 0, True)
+        author = {"name": post["author_name"], "author_ref": post.get("author_ref")}
+        return {"author": author, "authors": [author]}

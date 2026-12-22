@@ -1,0 +1,266 @@
+// Exercise the actual React views without a browser, phone, port or live service.
+import test, {after} from "node:test";
+import assert from "node:assert/strict";
+import {fileURLToPath} from "node:url";
+import {createElement} from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import {createServer} from "vite";
+
+const server = await createServer({
+    root:fileURLToPath(new URL("../",import.meta.url)), configFile:false,
+    server:{middlewareMode:true, hmr:false, watch:null}, optimizeDeps:{noDiscovery:true},
+});
+globalThis.location = {search:"?demo=1"};
+after(async () => { delete globalThis.location; await server.close(); });
+const {ConnectionGate,Keepalive,Unlock} = await server.ssrLoadModule("/src/Phone.jsx");
+const {Form,Templates} = await server.ssrLoadModule("/src/Templates.jsx");
+const {Detail} = await server.ssrLoadModule("/src/Detail.jsx");
+const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
+const {Home} = await server.ssrLoadModule("/src/Home.jsx");
+const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
+const {SessionUnlockOption,RecentPlanRuns} = await server.ssrLoadModule("/src/Plans.jsx");
+const {ConversationMessages} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
+const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
+    names:{weekly_feedback:"反馈周报"},defaults:{weekly_feedback:{keyword:"城市骑行",posts:2,threads:2,seconds:180,screens:2,comment_screens:1,extra_screens:3,repair_limit:1,reserve_s:15,draft:0}}};
+const initial = {preset:"weekly_feedback",params:cfg.defaults.weekly_feedback};
+const data = {run_id:"task",workflow:"weekly_feedback",title:"城市骑行",mode:"adb",device:"A",state:"completed",
+    status:"completed",events:[],available:true,feedback:true,items:[]};
+
+test("单机直达，多台要选择，离线不能开始",()=>{
+    const html = render(Form,{cfg,initial});
+    const first = html.split("<details")[0];
+    assert.match(first,/手机 · A · 已连接/);
+    assert.equal(first.match(/<input/g).length,1);
+    assert.equal(html.match(/type="number"/g).length,8);
+    assert.doesNotMatch(html,/示例|试用|模拟|用哪台手机/);
+    assert.match(html,/开始任务/);
+    assert.match(html,/更多设置/);
+    const offline = {alias:"B",status:"offline"};
+    const locked = {alias:"C",status:"locked"};
+    assert.match(render(Form,{initial,cfg:{...cfg,devices:[offline]}}),/disabled=""[^>]*>.*手机未连接/s);
+    assert.match(render(Form,{initial,cfg:{...cfg,devices:[locked]}}),/解锁手机/);
+    const multi = render(Form,{initial,cfg:{...cfg,devices:[offline,locked]}});
+    assert.match(multi,/用哪台手机/);
+    assert.match(multi,/disabled=""[^>]*>B · 未连接/);
+    assert.match(multi,/请选择手机/);
+});
+test("断连提示不可关闭，密码仅在有解锁请求时出现",()=>{
+    const html = render(ConnectionGate,{connection:{phones:cfg.devices},active:[]});
+    assert.match(html,/手机未连接/);
+    assert.match(html,/无线调试/);
+    assert.doesNotMatch(html,/关闭|开始试用|type="password"/);
+    const request={body:{device:"A"},challenge:"one-shot"};
+    const prompt=render(Unlock,{request});
+    assert.match(prompt,/type="password"/);
+    assert.match(prompt,/autoComplete="off"/i);
+    assert.doesNotMatch(prompt,/one-shot/);
+    assert.match(prompt,/我已解锁，继续/);
+    assert.doesNotMatch(render(Unlock,{request,ready:true}),/type="password"/);
+});
+test("没有评论不误报好评，原话和补看都能找到",()=>{
+    const empty = render(Detail,{data:{...data,form:initial}});
+    assert.match(empty,/再试一次/);
+    assert.doesNotMatch(empty,/保存全部结果为表格|没发现明显的不满/);
+    const one={platform:"xhs",title:"作品",ref:"a",gaps:["no_visible_text"],comments:[],eligible:true};
+    const partial=render(Detail,{devices:cfg.devices,data:{...data,items:[one]}});
+    assert.match(partial,/暂时无法判断/);
+    assert.match(partial,/用 A 补看这篇/);
+    assert.match(partial,/保存全部结果为表格/);
+    assert.doesNotMatch(render(Detail,{devices:cfg.devices,data:{...data,items:[{...one,eligible:false}]}}),/用 A 补看这篇/);
+});
+test("仅缺博主账号时先展示已有评论数量和作品，仍可直接存表",()=>{
+    const item={platform:"xhs",title:"视频",ref:"v",gaps:["author_id_unavailable"],
+        comments:[{text:"样本"}],eligible:true};
+    const html=render(Detail,{devices:cfg.devices,data:{...data,workflow:"xhs_feedback",
+        state:"partial",items:[item]}});
+    assert.match(html,/共采到 1 条评论/);
+    assert.match(html,/未读到博主账号/);
+    assert.match(html,/保存全部结果为表格/);
+    assert.match(html,/缺少账号/);
+    assert.doesNotMatch(html,/没读完|补看这篇/);
+    const mixed=render(Detail,{devices:cfg.devices,data:{...data,items:[item,
+        {...item,ref:"b",comments:[],gaps:["not_read"]}]}});
+    assert.match(mixed,/没读完/);
+});
+test("中断可以接着完成，原手机不在时不提供错误的继续按钮",()=>{
+    const props={data:{...data,state:"interrupted",status:"interrupted"},devices:[]};
+    assert.match(render(Detail,{...props,devices:cfg.devices}),/接着完成/);
+    assert.doesNotMatch(render(Detail,{...props,data:{...props.data,mode:"adb",device:"A"}}),/接着完成/);
+});
+test("首页空状态和运行状态均有清楚的下一步",()=>{
+    assert.match(render(Home,{cfg,list:[]}),/第一次查看评论/);
+    assert.match(render(Home,{cfg,list:[{...data,status:"running",state:"running"}]}),/停止本次任务/);
+    assert.match(render(Templates,{cfg,view:"templates"}),/还没有常用任务/);
+});
+test("按键编辑的设备标识只在更多设置内",()=>{
+    const html=render(BoardForm,{initial:{exists:true,profile:{id:"example-id",title:"练习",slots:["douyin_feed"],enabled:true,double_ms:350}},
+        data:{choices:{douyin_feed:"刷视频"},wires:{}}});
+    assert.doesNotMatch(html.split("<details")[0],/example-id|毫秒|board_id/);
+    assert.match(html,/按一下要做什么/);
+    assert.match(html,/保存设置/);
+});
+
+test("首页分成三个独立应用，评论数注明合计",()=>{
+    const html=render(Home,{cfg,list:[{...data,posts:5,comments:53}]});
+    assert.equal((html.match(/class="app-choice /g)||[]).length,3);
+    assert.match(html,/搜帖子和评论/);
+    assert.match(html,/搜视频和评论/);
+    assert.match(html,/选中 5 篇 · 共采到 53 条评论/);
+    assert.doesNotMatch(html,/→|->/);
+});
+test("新入口独立，旧组合可以查看但不会占首页和新任务目录",()=>{
+    const legacy={id:"kept",title:"旧周报模板",preset:"weekly_feedback",pinned:true,params:{keyword:"旧检索"}};
+    const named={...cfg,templates:[legacy],names:{...cfg.names,xhs_note_review:"笔记",douyin_review:"视频"}};
+    const home=render(Home,{cfg:named,list:[{...data,title:"旧周报记录"}]});
+    assert.match(home,/看小红书记录/);
+    assert.match(home,/看抖音记录/);
+    assert.match(home,/旧周报记录/);
+    assert.doesNotMatch(home,/小红书和抖音一起查|旧周报模板/);
+    const catalog=render(Templates,{cfg:named,view:"catalog"});
+    assert.match(catalog,/搜小红书帖子和评论/);
+    assert.match(catalog,/搜抖音视频和评论/);
+    assert.doesNotMatch(catalog,/两个平台|看看大家怎么评价/);
+    assert.match(render(Templates,{cfg:named,view:"templates"}),/旧周报模板/);
+});
+
+test("小红书历史不混入抖音和组合报告，表单不能切换平台",()=>{
+    const rows=[{...data,run_id:"x",workflow:"xhs_note_review",title:"原笔记",has_data:true},
+        {...data,run_id:"d",workflow:"douyin_review",title:"原视频",has_data:true},
+        {...data,run_id:"b",title:"旧组合",has_data:true}];
+    const sidebar=render(Sidebar,{rows,cfg,scope:"xhs",view:"results",filters:{query:"原",device:""}});
+    assert.match(sidebar,/小红书记录|搜小红书新内容/);
+    assert.match(sidebar,/原笔记/);
+    assert.doesNotMatch(sidebar,/原视频|旧组合|搜抖音/);
+    const xhs=render(Form,{cfg,initial:{preset:"xhs_note_review",params:{keyword:"山",posts:1,comment_limit:10}}});
+    assert.match(xhs,/搜小红书帖子和评论/);
+    assert.doesNotMatch(xhs,/抖音|两个都找/);
+});
+
+test("简单搜索默认只填关键词，仍可展开数量和高级设置",()=>{
+    const params={keyword:"",posts:5,screens:2,comment_screens:2,comment_limit:10,budget_s:120};
+    for(const preset of ["xhs_note_review", "douyin_review"]){
+        const html=render(Form,{cfg,initial:{preset,params}});
+        const above=html.split("<details")[0];
+        assert.equal((above.match(/<input/g) || []).length,1);
+        assert.doesNotMatch(above,/尽量采全|查多个关键词|最多选/);
+        assert.match(html,/<details class="fold"><summary>.*调整搜索范围/);
+        assert.match(html,/尽量采全/);
+        assert.match(html,/开始搜索/);
+        assert.doesNotMatch(html.split("<footer")[1],/存为常用任务/);
+    }
+});
+test("独立记录只保留一条新搜索入口，汇总让位给原文",()=>{
+    const sidebar=render(Sidebar,{rows:[],cfg,scope:"douyin",view:"tasks",filters:{query:"",device:""}});
+    assert.match(sidebar,/抖音记录/);
+    assert.equal((sidebar.match(/搜抖音新内容/g)||[]).length,1);
+    assert.doesNotMatch(sidebar,/全部任务|历史结果|所有应用记录/);
+    const item={platform:"douyin",title:"一段视频",ref:"d",gaps:[],comments:[{text:"原话"}],eligible:true};
+    const html=render(Detail,{compact:true,devices:cfg.devices,
+        data:{...data,feedback:false,workflow:"douyin_review",items:[item]}});
+    assert.match(html,/本次：1 个视频，共采到 1 条评论/);
+    assert.match(html,/评论原文/);
+    assert.doesNotMatch(html,/选中的视频|改数量再查一次/);
+});
+test("评论模式直接给出每篇与总数，旧翻页术语不会出现",()=>{
+    const params={keyword:"话题",posts:5,screens:4,comment_screens:2,threads:3,comment_limit:50};
+    const view = p=>render(Form,{cfg,initial:{preset:"xhs_feedback",params:{...params,...p}}});
+    assert.match(view({}),/每篇最多 50 条，合计最多 250 条/);
+    assert.match(view({comment_limit:7}),/每篇评论条数/);
+    assert.match(view({comment_limit:-1}),/直到没有新评论或时间用完/);
+    assert.doesNotMatch(view({}),/屏数|讨论串|毫秒|补采|命中/);
+    assert.match(view({comment_limit:0}),/快速看看/);
+    assert.match(view({}),/<\/details><\/div><p class="scope-summary"[^>]*>[^<]*合计最多 250 条/);
+    for (const value of ["", "-1", "0", 2.5, 10001]) {
+        const invalid=view({comment_limit:value});
+        assert.match(invalid,/每篇评论条数请填/);
+        assert.match(invalid,/aria-label="每篇评论条数"/);
+        assert.doesNotMatch(invalid,/每篇尽量采全。/);
+    }
+});
+test("结果把帖子显示总数与实际采到的条数分开，演示合计怎么算",()=>{
+    const items=[3,5].map((n,i)=>({title:"示例帖子",platform:"xhs",ref:String(i),
+        comments_total:168,comments:Array.from({length:n},()=>({text:"示例评论"})),gaps:[],read:true}));
+    const html=render(Detail,{devices:cfg.devices,data:{...data,items}});
+    assert.match(html,/3 \+ 5 = 8 条/);
+    assert.match(html,/本次共采到评论/);
+    assert.match(html,/平台显示共 168 条/);
+    assert.match(html,/这篇采到 3 条/);
+});
+
+test("只有输入历史搜索词才提供新建入口，不会直接执行",()=>{
+    const history=query=>render(Sidebar,{rows:[],filters:{device:"",query},cfg,view:"tasks"});
+    assert.doesNotMatch(history("  "), /搜小红书|搜抖音/);
+    assert.match(history("新话题"), /搜小红书.*搜抖音/s);
+    assert.doesNotMatch(history("新话题"), /开始任务|请选择设备/);
+});
+test("未知评论数、还没读取、确认零评论和只浏览分开",()=>{
+    const posts=[{comments_total:0},{comments_total:103},{read:false},{sample_requested:false}].map((p,i)=>({
+        ...p,title:"作品"+i,platform:"xhs",ref:String(i),comments:[],gaps:[]}));
+    const html=render(Detail,{devices:cfg.devices,data:{...data,items:posts,workflow:"xhs_feedback"}});
+    assert.match(html,/没有评论/);
+    assert.match(html,/未采到评论/);
+    assert.match(html,/还没读到/);
+    assert.match(html,/仅浏览/);
+    assert.doesNotMatch(html,/这篇采到 0 条|没发现明显的不满|全部平台/);
+    const only=render(Detail,{devices:cfg.devices,data:{...data,items:posts,workflow:"douyin_interests",
+        form:{params:{collect_limit:0,comment_limit:7}}}});
+    assert.doesNotMatch(only,/每篇最多|没读到评论|采到评论的|评论原文/);
+});
+
+
+test("无线保活在离线提示仍能关闭，不把等待重连显示成在运行",()=>{
+    const phone = {alias:"测试手机",status:"offline",keepalive:{supported:true,enabled:true,state:"running",last_ok:0}};
+    const html = render(ConnectionGate,{connection:{phones:[phone]},active:[]});
+    assert.match(html,/无线调试保活/);
+    assert.match(html,/等待手机重连/);
+    assert.match(html,/role="switch"[^>]*aria-checked="true"/);
+    assert.doesNotMatch(html,/后台运行中/);
+    const off = render(Keepalive,{phones:[{...phone, keepalive:{...phone.keepalive,enabled:false,state:"off"}}]});
+    assert.match(off,/已关闭/);
+    assert.match(off,/aria-checked="false"/);
+});
+
+test("保活开关有文字标签，运行状态不用通用 running 类",()=>{
+    const phone = {alias:"A",status:"ready",keepalive:{supported:true,enabled:true,state:"running",last_ok:100}};
+    const html = render(Keepalive,{phones:[phone]});
+    assert.match(html,/keepalive-control"><span aria-hidden="true">保活<\/span><button/);
+    assert.match(html,/class="keepalive-state" data-state="running"/);
+    assert.match(html,/class="keepalive-last">最近成功/);
+    assert.doesNotMatch(html,/class="keepalive-state running"/);
+});
+
+
+test("后台解锁默认不授权，选择后才显示本次密码输入及失效条件",()=>{
+    const html=render(SessionUnlockOption,{});
+    assert.match(html,/本次值守授权后台自动解锁（可选）/);
+    assert.doesNotMatch(html,/checked=""|type="password"/);
+    const authorized=render(SessionUnlockOption,{selected:true});
+    assert.match(authorized,/checked=""/);
+    assert.match(authorized,/type="password"/);
+    assert.match(authorized,/autoComplete="off"/i);
+    assert.match(authorized,/计划暂停、过期、一次解锁失败或控制台重启后失效/);
+    assert.match(authorized,/来电期间不会解锁/);
+    assert.doesNotMatch(render(SessionUnlockOption,{selected:false,busy:true}),/type="password"/);
+    assert.match(render(SessionUnlockOption,{busy:true}),/disabled=""/);
+});
+
+
+test("微信本轮消息标注与未知边界明确区分",()=>{
+    const messages=[{speaker:"operator",text:"旧答复"},{speaker:"customer",text:"新问题"},{speaker:"customer",text:"追加问题"}];
+    const known=render(ConversationMessages,{context:{messages,new_visible_start:1,current_turn_start:1}});
+    assert.match(known,/旧答复.*上次已处理记录之后.*本轮客户发言.*新问题.*追加问题/s);
+    assert.match(known,/尚不能精确确定微信原生未读边界/);
+    const unknown=render(ConversationMessages,{context:{messages,unclassified_lines:1,history_gap:true}});
+    assert.doesNotMatch(unknown,/本轮客户发言|上次已处理记录之后/);
+    assert.match(unknown,/部分内容无法识别发言方/);
+    assert.match(unknown,/前文可能不完整/);
+});
+
+
+test("后台近期运行记录区分等待、失败与已扫描",()=>{
+ const recent=[{due:2,status:"device_wait",reason:"手机锁屏等待",used_calls:0},{due:1,status:"partial",reason:"已完成有限范围扫描",used_calls:0}];
+ const html=render(RecentPlanRuns,{recent});assert.match(html,/最近运行记录（2 条）/);
+ assert.match(html,/等待手机恢复.*手机锁屏等待/s);assert.match(html,/已完成有限范围扫描/);
+ assert.doesNotMatch(render(RecentPlanRuns,{recent:[]}),/最近运行记录/);
+});

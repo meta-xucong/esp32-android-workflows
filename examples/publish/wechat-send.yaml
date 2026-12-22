@@ -1,0 +1,9 @@
+version: 1
+name: wechat_send
+steps:
+  - id: submit
+    action: wechat.send
+    args:
+      account: "$permit.account"
+      target: "$permit.target"
+      text: "$permit.text"

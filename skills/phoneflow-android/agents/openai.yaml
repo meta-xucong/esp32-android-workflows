@@ -1,0 +1,4 @@
+interface:
+  display_name: "PhoneFlow 手机自动化"
+  short_description: "按目标筛选本机资料、整理草稿，查找微信会话，做双平台调研和离线报表恢复"
+  default_prompt: "用 $phoneflow-android 在我的手机上运行一次指定主题的抖音和小红书联合调研，返回报告位置。"

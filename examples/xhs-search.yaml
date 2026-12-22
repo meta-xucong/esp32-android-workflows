@@ -1,0 +1,10 @@
+version: 1
+name: xhs_visible_posts
+params: { keyword: 城市骑行, screens: 4, posts: 5 }
+steps:
+  - id: posts
+    action: xhs.search
+    args: { keyword: "$params.keyword", screens: "$params.screens", sort: likes, limit: "$params.posts" }
+  - id: report
+    action: report.json
+    args: { rows: "$posts.items" }

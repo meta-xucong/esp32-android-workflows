@@ -1,0 +1,209 @@
+"""Single explicitly selected public work/comment interactions, disconnected from research."""
+import hashlib
+import json
+import sqlite3
+from contextlib import contextmanager
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from .. import archive, live, ownership, runtime
+from ..publishing import Permit
+from ..storage import open_store
+from .catalog import RequestError
+
+KINDS={"like","comment","reply","forward"}
+PASSIVE={"like","forward"}  # No draft; explicit positive action and recipient.
+FLOW="public_interaction"
+FIELDS=("platform","ref","legacy_ref","title","detail_title","author_name","author_ref",
+        "keyword","search_screens","origin")
+
+
+@contextmanager
+def drafts(work):
+    folder=work/".local"
+    folder.mkdir(parents=True,exist_ok=True)
+    db=sqlite3.connect(folder/"public-interactions.sqlite3",timeout=3)
+    try:
+        with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS drafts (
+                key TEXT PRIMARY KEY, revision TEXT NOT NULL, text TEXT NOT NULL)""")
+            if "knowledge_refs" not in {r[1] for r in db.execute("PRAGMA table_info(drafts)")}:
+                db.execute("ALTER TABLE drafts ADD COLUMN knowledge_refs TEXT NOT NULL DEFAULT '[]'")
+            yield db
+    finally:
+        db.close()
+
+
+def source(app,body):
+    alias,run,platform,ref,kind=(body.get(n) for n in ("device","source_run","platform","ref","kind"))
+    if platform not in {"xhs","douyin"} or kind not in KINDS or not all(
+            isinstance(v,str) and v.strip() for v in (run,ref)):
+        raise RequestError("请选择一个原作品或原评论。")
+    opts=app.access.binding(alias)
+    with open_store(app.work) as store:
+        snapshot=store.snapshot(run)
+        state=store.db.execute("SELECT status FROM runs WHERE run_id=?",(run,)).fetchone()
+    if (snapshot.get("device")!=alias or snapshot.get("mode")!="adb" or "permit_digest" in snapshot
+            or not state or state[0] not in {"completed","partial"}):
+        raise RequestError("请使用原手机的已完成作品记录。")
+    settings,_,_=live.binding(opts["config"],alias)
+    binding=settings["_binding"]
+    runtime.check_binding(snapshot,binding)
+    profile=settings.get("apps",{}).get(platform,{}).get("profile","current")
+    previous=snapshot.get("source_profiles",{}).get(platform)
+    if previous is not None and previous!=profile:
+        raise RequestError("当前平台账号设置变了，请重新采集。")
+    data=archive.snapshot(app.work,run)["data"]
+    choices=[p for p in data["items"] if p.get("platform")==platform and p.get("ref")==ref]
+    if len(choices)!=1:
+        raise RequestError("原作品找不到或不唯一。")
+    post=choices[0]
+    target={k:post[k] for k in FIELDS if k in post}
+    if not all(target.get(k) for k in ("keyword","search_screens","title","author_name")):
+        raise RequestError("这份记录没有足够信息重新定位原作品。请从搜索结果重新采集。")
+    args={"target":target}
+    comment_id=body.get("comment_id")
+    if kind=="reply":
+        if not isinstance(comment_id,str) or not comment_id:
+            raise RequestError("请选择原评论。")
+        rows=[r for r in data["rows"] if r.get("platform")==platform and r.get("post_ref")==ref and r.get("id")==comment_id]
+        # Exact repeated observations are okay; different contents with same ID are not.
+        identities={json.dumps({k:r.get(k) for k in ("id","text","commenter_name","post_ref")},sort_keys=True) for r in rows}
+        if len(identities)!=1 or not rows[0].get("text"):
+            raise RequestError("找不到能明确识别的原评论，不能改成普通评论。")
+        row=rows[0]
+        args["comment_ref"]={k:row[k] for k in ("id","text","commenter_name","post_ref","thread_ref","depth","screen") if k in row}
+    elif comment_id:
+        raise RequestError("当前动作不接受评论对象。")
+    recipient=body.get("recipient")
+    if kind=="forward":
+        from ..adapters.forward import valid_recipient
+        if not valid_recipient(recipient):
+            raise RequestError("请输入平台内要转发给的准确联系人昵称。")
+        args["recipient"]=recipient
+    elif recipient:
+        raise RequestError("本次动作不接受转发收件人。")
+    key=ownership.digest(binding,platform,profile,ref,kind,comment_id or recipient or "")
+    return opts,snapshot,binding,key,platform,kind,args
+
+
+def request_id(key,revision):
+    return str(uuid5(NAMESPACE_URL,"phoneflow/public/"+key+"/"+revision))
+
+
+def state(app,key,revision):
+    if not revision:
+        return None
+    with open_store(app.work) as store:
+        found=store.db.execute("""SELECT s.status FROM dispatches d LEFT JOIN steps s ON d.run_id=s.run_id
+            WHERE d.mode='adb' AND d.request_id=?""",(request_id(key,revision),)).fetchone()
+    return (found[0] if found and found[0] in {"submitted","unknown"} else "unknown") if found else None
+
+
+def current(app,key,kind):
+    if kind in PASSIVE:
+        return {"revision":kind,"text":"","state":state(app,key,kind),"knowledge_refs":[],"knowledge_stale":False}
+    with drafts(app.work) as db:
+        row=db.execute("SELECT revision,text,knowledge_refs FROM drafts WHERE key=?",(key,)).fetchone()
+    rev,text,raw=row if row else (None,"","[]")
+    refs=json.loads(raw)
+    from ..assistant.knowledge import references_valid
+    return {"revision":rev,"text":text,"state":state(app,key,rev),"knowledge_refs":refs,"knowledge_stale":bool(refs and not references_valid(app.work,refs))}
+
+
+def get(app,body):
+    _,_,_,key,platform,kind,args=source(app,body)
+    post=args["target"]
+    comment=args.get("comment_ref")
+    from ..assistant import records
+    return {"key":key,"platform":platform,"kind":kind,
+            "target":{"title":post["title"],"author":post["author_name"],
+                      **({"comment":comment["text"],"commenter":comment.get("commenter_name") or ""} if comment else {}),
+                      **({"recipient":args["recipient"]} if kind=="forward" else {})},
+            **current(app,key,kind),"profiles":records.preferences(app.work,"profiles",{})}
+
+
+def save(app,body):
+    _,_,_,key,_,kind,_=source(app,body)
+    if kind in PASSIVE:
+        raise RequestError("本次动作不需要草稿。")
+    text=body.get("text")
+    if not isinstance(text,str) or len(text)>1000 or not text.strip() or not text.replace(" ","").isprintable():
+        raise RequestError("请写一条非空的单行公开评论。")
+    with app.lock:
+        if body.get("device") in app.busy:
+            raise RequestError("手机正执行任务，请完成后再修改这条草稿。")
+    old=current(app,key,kind)
+    if body.get("revision")!=old["revision"]:
+        raise RequestError("草稿已有改动，请先刷新。")
+    if old["state"]=="unknown":
+        raise RequestError("前一次提交结果不确定，请先到平台核对，不自动换草稿重发。")
+    refs=body.get("knowledge_refs",old["knowledge_refs"])
+    from ..assistant.knowledge import references_valid
+    if not references_valid(app.work,refs):raise RequestError("引用的业务资料已变化，请重新查询并拟稿。")
+    if old["text"]!=text or refs!=old["knowledge_refs"]:
+        revision=uuid4().hex
+        with drafts(app.work) as db:
+            # CAS check protects two concurrently editing browser tabs.
+            prev=db.execute("SELECT revision FROM drafts WHERE key=?",(key,)).fetchone()
+            if (prev[0] if prev else None)!=old["revision"]:
+                raise RequestError("草稿已有改动，请先刷新。")
+            db.execute("""INSERT INTO drafts(key,revision,text,knowledge_refs) VALUES (?,?,?,?) ON CONFLICT(key)
+                DO UPDATE SET revision=excluded.revision,text=excluded.text,knowledge_refs=excluded.knowledge_refs""",
+                (key,revision,text,json.dumps(refs,ensure_ascii=False)))
+    return get(app,body)
+
+
+def start(app,body):
+    opts,original,binding,key,platform,kind,args=source(app,body)
+    saved=current(app,key,kind)
+    if (body.get("confirm") is not True or body.get("revision")!=saved["revision"]
+            or not saved["revision"] or saved["state"]):
+        raise RequestError("请核对本次动作；已提交或结果不确定的内容不能重复提交。")
+    if saved["knowledge_stale"]:
+        raise RequestError("引用的业务资料已变化，请重新查询并拟稿。")
+    if kind not in PASSIVE:
+        if not saved["text"] or body.get("text")!=saved["text"]:
+            raise RequestError("请先保存本次要发送的草稿。")
+        args["text"]=saved["text"]
+    grant=Permit(request_id(key,saved["revision"]),platform+"."+kind,args,
+                 scope=ownership.enroll(app.work,binding))
+    rid=uuid4().hex
+    snap={"source_run_id":body["source_run"],"public_interaction":{"key":key,"revision":saved["revision"]},
+          "flow":{"name":FLOW,"version":1,"steps":[{"id":"submit","action":grant.action,
+                  "args":{k:"$permit."+k for k in args}}]}}
+    def callback(identity):
+        if identity!=binding:
+            raise RequestError("原手机绑定有变更。")
+        _,_,_,latest_key,_,_,_=source(app,body)
+        latest=current(app,key,kind)
+        if latest_key!=key or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest["text"]!=saved["text"]:
+            raise RequestError("来源、账号或草稿已变化，请重新确认。")
+        def reference_check():
+            entry=current(app,key,kind)
+            return entry["revision"]==saved["revision"] and not entry["knowledge_stale"]
+        return live.execute(app.work,alias=body["device"],config=opts["config"],snapshot=snap,
+                            expected_binding=identity,permit=grant,reserved_id=rid,
+                            reference_check=reference_check if saved["knowledge_refs"] else None)
+    app._enqueue(rid,body["device"],callback,original)
+    return {"run_id":rid,"key":key}
+
+
+def status(app,body):
+    alias,rid=body.get("device"),body.get("id")
+    app.access.binding(alias)
+    with open_store(app.work) as store:
+        row=store.db.execute("SELECT status,snapshot FROM runs WHERE run_id=?",(rid,)).fetchone()
+        if row:
+            run_state,raw=row
+            snap=json.loads(raw)
+            if (snap.get("mode")!="adb" or snap.get("device")!=alias or
+                    snap["flow"]["name"]!=FLOW or "permit_digest" not in snap):
+                raise RequestError("该任务不属于平台互动。")
+            s=store.db.execute("SELECT status FROM steps WHERE run_id=? AND step_id='submit'",(rid,)).fetchone()
+            return {"status":run_state,"send_state":s[0] if s else "not_submitted"}
+    with app.lock:
+        if app.busy.get(alias,{}).get("run_id")==rid:
+            return {"status":"running"}
+        if rid in app.failures:
+            raise RequestError(app.failures[rid])
+    raise RequestError("未找到这次互动。")

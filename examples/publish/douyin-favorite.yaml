@@ -1,0 +1,7 @@
+version: 1
+name: douyin_favorite
+steps:
+  - id: request
+    action: douyin.favorite
+    args:
+      target: "$permit.target"

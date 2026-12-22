@@ -1,0 +1,6 @@
+# Explicit ADB mode only. Open system settings, then go home.
+version: 1
+name: settings_and_home
+steps:
+  - { id: settings, action: android.settings }
+  - { id: home, action: android.home }

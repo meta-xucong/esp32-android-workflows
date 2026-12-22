@@ -1,0 +1,21 @@
+version: 1
+name: wechat_recent
+params:
+  account: main
+  target: ""
+  kind: any
+  limit: 10
+  screens: 3
+  sender: ""
+  keyword: ""
+steps:
+  - id: chat
+    action: wechat.recent
+    args:
+      account: "$params.account"
+      target: "$params.target"
+      kind: "$params.kind"
+      limit: "$params.limit"
+      screens: "$params.screens"
+      sender: "$params.sender"
+      keyword: "$params.keyword"

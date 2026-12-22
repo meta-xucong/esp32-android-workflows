@@ -5,24 +5,28 @@
 ## Windows / PowerShell
 
 ```powershell
-git clone https://github.com/meta-xucong/esp32-android-workflows.git
-Set-Location esp32-android-workflows
+git clone --branch release/m9.8 --single-branch https://github.com/meta-xucong/esp32-android-workflows.git phoneflow-m98
+Set-Location phoneflow-m98
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe tools/check_materials.py
+.\.venv\Scripts\python.exe tools/check_release.py
 ```
 
 ## macOS / Linux 离线开发
 
 ```bash
-git clone https://github.com/meta-xucong/esp32-android-workflows.git
-cd esp32-android-workflows
+git clone --branch release/m9.8 --single-branch https://github.com/meta-xucong/esp32-android-workflows.git phoneflow-m98
+cd phoneflow-m98
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python tools/check_materials.py
+.venv/bin/python tools/check_release.py
 ```
 
 其他文档中的 `python` 表示当前虚拟环境的解释器。可以激活环境，也可以像上文一样写出完整路径。材料检查将读取相对链接、动作目录、样例、配置和 SQL，在内存中创建临时数据库。它不会执行手机操作。
+
+下载 M9.8 源码包后可直接在解压目录从创建虚拟环境开始。`python -m phoneflow --version` 应显示 `PhoneFlow 1.0.0-rc.2`。需要在无网络环境安装、备份进度或回退时，按[交付说明](release-m98.md)操作。
 
 ## 本地设置
 
