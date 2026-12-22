@@ -19,7 +19,8 @@ const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
-const {ConversationMessages} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const {ConversationMessages,ImageDraftOption} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
     names:{weekly_feedback:"反馈周报"},defaults:{weekly_feedback:{keyword:"城市骑行",posts:2,threads:2,seconds:180,screens:2,comment_screens:1,extra_screens:3,repair_limit:1,reserve_s:15,draft:0}}};
@@ -277,3 +278,17 @@ test("模型连接诊断显示安全结果及耗时，不将协议自检当生�
  const html=render(ConversationMessages,{context:{messages:[{speaker:"customer",type:"voice",text:null},{speaker:"customer",type:"unreadable",text:null}],unclassified_lines:1}});
  assert.match(html,/语音（正文未读取）/);assert.match(html,/无法读取的气泡（正文未读取）/);assert.match(html,/部分内容或发言方无法识别/);
  });
+
+
+test("微信图片拟稿明确选择且默认关闭，不自动发送，独立请求时限",()=>{
+ const model={ready:true,allow_private:true};
+ const off=render(ImageDraftOption,{available:true,model});
+ assert.match(off,/拟稿时参考本轮图片/);assert.doesNotMatch(off,/checked=""/);
+ assert.match(off,/不会下载原文件或自动发送/);
+ assert.match(render(ImageDraftOption,{available:true,model,selected:true}),/checked=""/);
+ assert.equal(render(ImageDraftOption,{available:false,model}),"");
+ assert.equal(render(ImageDraftOption,{available:true,model:{ready:true,allow_private:false}}),"");
+ assert.equal(requestTimeout("wechat-ai-draft",{inspect_image:true}),90000);
+ assert.equal(requestTimeout("wechat-ai-draft",{}),30000);
+ assert.equal(requestTimeout("public-ai-draft",{inspect_image:true}),30000);
+});

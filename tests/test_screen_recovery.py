@@ -104,6 +104,72 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(runner.invoke({"action":"xhs.read"},Action(lambda ctx:{"status":"ok"},device=True),None,{}),{"status":"ok"})
         runner.recover_screen.assert_not_called()
 
+    def test_visual_wait_releases_lock_and_rechecks_full_screen(self):
+        p=Phone(page([LATER,"old"]),page([LATER,"changed"]))
+        events=[]
+        lease=Mock()
+        lease.release.side_effect=lambda:events.append("release")
+        lease.acquire.side_effect=lambda c:events.append("acquire")
+        provider=Mock()
+        def complete(*args):
+            events.append("model")
+            return answer("dismiss",LATER)
+        provider.complete.side_effect=complete
+        recovery=r.ScreenRecovery(p,Path("."),provider=provider,capture=lambda *_:"data:image/jpeg;base64,ZmFrZQ==",foreground=lease)
+        self.assertFalse(recovery("xhs.forward",LayoutUnavailable()))
+        self.assertEqual(events,["release","model","acquire"])
+        self.assertFalse(p.taps)
+
+    def test_keyboard_dismiss_only_when_visible_and_same_activity(self):
+        p=Phone(page(["editor"],editor=True))
+        p.keyboard_visible=Mock(side_effect=[True,True,False])
+        p.focused_component=Mock(return_value=(b"0",b"Chat"))
+        result,provider,cap,recover=self.run_case(p,"hold")
+        self.assertTrue(result);self.assertEqual(p.keys,["BACK"])
+        self.assertEqual(p.control.metrics["screen_keyboard_recoveries"],1)
+        provider.complete.assert_not_called();cap.assert_not_called()
+        self.assertFalse(recover("xhs.forward",LayoutUnavailable()))
+
+    def test_keyboard_uncertain_transition_never_replays(self):
+        p=Phone(page(["editor"],editor=True))
+        p.keyboard_visible=Mock(side_effect=[True,False])
+        p.focused_component=Mock(return_value=(b"0",b"Chat"))
+        result,provider,cap,_=self.run_case(p,"hold")
+        self.assertFalse(result);self.assertFalse(p.keys)
+        provider.complete.assert_not_called()
+        p=Phone(page(["editor"],editor=True))
+        p.keyboard_visible=Mock(side_effect=[True,True,False])
+        p.focused_component=Mock(side_effect=[(b"0",b"Chat"),(b"0",b"Chat"),(b"0",b"Other")])
+        self.assertFalse(self.run_case(p,"hold")[0]);self.assertEqual(p.keys,["BACK"])
+        self.assertEqual(p.control.metrics["screen_keyboard_recoveries"],0)
+
+    def test_keyboard_failure_after_key_never_repeats_same_recovery(self):
+        p=Phone(page(["editor"],editor=True))
+        p.keyboard_visible=Mock(side_effect=[True,True])
+        p.focused_component=Mock(side_effect=[(b"0",b"Chat"),(b"0",b"Chat"),LayoutUnavailable()])
+        result,provider,cap,recovery=self.run_case(p,"hold")
+        self.assertFalse(result);self.assertEqual(p.keys,["BACK"])
+        self.assertFalse(recovery("xhs.forward",LayoutUnavailable()))
+        self.assertEqual(p.keys,["BACK"])
+
+    def test_wechat_unsupported_only_explicit_marker_recovers(self):
+        from phoneflow.runner import RecoverableLayout
+        runner=object.__new__(Runner);runner.control=Control();runner.recover_screen=Mock(return_value=True)
+        execute=Mock(side_effect=[RecoverableLayout(count=0,unsupported=1),{"count":2}])
+        action=Action(execute,device=True,retry_safe=False)
+        outcome=runner.invoke({"action":"wechat.inbox_scan"},action,None,{})
+        self.assertEqual(outcome,{"count":2});self.assertEqual(execute.call_count,2)
+        self.assertIsInstance(runner.recover_screen.call_args.args[1],LayoutUnavailable)
+        self.assertEqual(runner.control.metrics["screen_resume_completed"],1)
+        execute=Mock(return_value=RecoverableLayout(count=0,unsupported=1))
+        self.assertEqual(runner.invoke({"action":"wechat.inbox_context"},Action(execute,device=True,retry_safe=False),None,{}),{"count":0,"unsupported":1})
+        self.assertEqual(execute.call_count,2)
+        self.assertEqual(runner.control.metrics["screen_resume_failed"],1)
+        runner.recover_screen.reset_mock()
+        execute=Mock(return_value={"count":0,"unsupported":1})
+        runner.invoke({"action":"wechat.inbox_context"},Action(execute,device=True,retry_safe=False),None,{})
+        runner.recover_screen.assert_not_called()
+
     def test_harness_roundtrip_scrubs_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp);config=model.Settings("local://harness","test",allow_private=True,provider="harness")

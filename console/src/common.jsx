@@ -16,9 +16,16 @@ export const platform = { xhs: "小红书", douyin: "抖音", wechat: "微信" }
 export const ongoing = (row) => ["running", "stop_requested"].includes(row?.status);
 export const source = row => "手机 · " + row.device;
 
+export function requestTimeout(path,body) {
+    return path === "wechat-ai-draft" && body?.inspect_image === true ? 90000 : 30000;
+}
+
 export async function api(path, body) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 30000);
+    // One explicitly requested visual draft can use a bounded phone read and
+    // model call; ordinary operations preserve the original 30-second limit.
+    const wait = requestTimeout(path,body);
+    const timer = setTimeout(() => ctrl.abort(), wait);
     try {
         const res = await fetch(base + path, {
             method: body ? "POST" : "GET",

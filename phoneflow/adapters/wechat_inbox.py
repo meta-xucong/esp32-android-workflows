@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from ..device.android import LayoutUnavailable
 from ..device.views import bounds, centre, label, size
-from ..runner import Action
+from ..runner import Action, RecoverableLayout
 from ..ownership import digest
 from .wechat_views import editor, visible
 
@@ -196,25 +196,27 @@ def save_scope(work, device, account, names):
 
 
 def known_messages(data):
-    """Only exact, classified visible text; never infer a missing/native unread marker."""
+    """Keep positions across explicit media; media never supplies an anchor."""
+    from .wechat_context_visual import text_anchor,message_shape
     if data.get("unclassified_lines",0):return None
     rows=data.get("messages",[])
-    if not rows or any(not isinstance(m,dict) or m.get("speaker") not in {"customer","operator"}
-                      or m.get("type","text")!="text" or not isinstance(m.get("text"),str) or not m["text"].strip() for m in rows):return None
-    return [(m["speaker"],m["text"]) for m in rows]
+    if not rows or any(message_shape(row) is None for row in rows):return None
+    return [text_anchor(row) for row in rows]
 
 
 def new_after_handled(old,current):
-    """Unique overlap with the prior handled snapshot, not the native unread count."""
+    """Unique readable suffix of prior handled snapshot, not native unread."""
     before,after=known_messages(old),known_messages(current)
     if not before or not after:return None
     for length in range(min(4,len(before),len(after)),1,-1):
         anchor=before[-length:]
+        if None in anchor or len(set(anchor))<2:continue
         matches=[i for i in range(len(after)-length+1) if after[i:i+length]==anchor]
         if len(matches)>1:return None
         if len(matches)==1:
             end=matches[0]+length
-            return end if end<len(after) and any(role=="customer" for role,_ in after[end:]) else None
+            return end if end<len(after) and any(
+                row.get("speaker")=="customer" for row in current["messages"][end:]) else None
     return None
 
 
@@ -320,7 +322,9 @@ def context_action(phone,launch,settings,device):
                 data={"messages":[{"speaker":"operator" if r["sender"]=="我" else
                     "customer" if r["sender"]==target else "unknown","text":r.get("text"),"type":r["type"]}
                     for r in messages],"coverage":"bounded_recent","unread_boundary":"unknown","unclassified_lines":0}
-        except (LayoutUnavailable,ImportError):
+        except LayoutUnavailable:
+            return RecoverableLayout(count=0,unsupported=1)
+        except ImportError:
             return {"count":0,"unsupported":1}
         store_context(work,device,account,target,data)
         return {"count":len(data["messages"]),"partial":1}
@@ -369,7 +373,9 @@ def action(phone, launch, settings, device):
                 flags, pages, limited, jumped = scan(phone, ctx, launch, account, names)
             else:
                 flags, pages, limited = scan_phone(phone, launch, ctx, account, names)
-        except (LayoutUnavailable, ImportError):
+        except LayoutUnavailable:
+            return RecoverableLayout(count=0,screens=0,partial=1,unsupported=1)
+        except ImportError:
             return {"count": 0, "screens": 0, "partial": 1, "unsupported": 1}
         mark(work, device, account, flags)
         # Task/console history does not contain customer names or message metadata.

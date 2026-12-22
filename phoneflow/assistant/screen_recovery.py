@@ -61,14 +61,32 @@ def image_url(phone,package):
 
 
 class ScreenRecovery:
-    def __init__(self,phone,work,*,provider=None,capture=image_url):
+    def __init__(self,phone,work,*,provider=None,capture=image_url,foreground=None):
         self.phone,self.work,self.provider,self.capture=phone,work,provider,capture
+        self.foreground=foreground
         self.attempted=set()
         self.limit=2
 
     def _tree(self):
         try:return self.phone.layout(timeout=6)
         except LayoutUnavailable:return None
+
+    def _keyboard(self,action,package):
+        # Only the normal IME dismiss gesture. No typing, clearing, or
+        # generic Back when the keyboard is not confirmed visible.
+        phone=self.phone
+        visible=getattr(phone,"keyboard_visible",None)
+        component=getattr(phone,"focused_component",None)
+        if not callable(visible) or not callable(component) or visible() is not True:return None
+        # Consume this recovery opportunity before any possible Android key.
+        self.attempted.add(action)
+        before=component(package)
+        phone.guard_call(force=True)
+        if component(package)!=before or visible() is not True:return False
+        phone.key("BACK");phone.pause(.45)
+        if component(package)!=before or visible() is not False:return False
+        phone.control.metrics["screen_keyboard_recoveries"]+=1
+        return True
 
     def __call__(self,action,error):
         if not isinstance(error,(LayoutUnavailable,TargetUnavailable)):return False
@@ -89,6 +107,8 @@ class ScreenRecovery:
                 p.guard_call(force=True);p.require_focus(package);p.tap(*recognized[1]);p.pause(.6)
                 p.control.metrics["screen_rule_recoveries"]+=1
                 return True
+            keyboard=self._keyboard(action,package)
+            if keyboard is not None:return keyboard
             # The normal adapter has failed; only this exceptional path may
             # ask AI, with two intervention attempts per live run.
             if p.control.remaining()<12:return False
@@ -101,7 +121,15 @@ class ScreenRecovery:
                  "back_allowed":back_allowed(tree,package)}],
                  "image":self.capture(p,package)}
             p.control.metrics["screen_ai_requests"]+=1
-            ans=model.validate(provider.complete(req,time.monotonic()+min(32,p.control.remaining()-3)),"screen_recovery",{1})[0]
+            deadline=time.monotonic()+min(32,p.control.remaining()-3)
+            # An independent model need not monopolize the phone. Release only
+            # during the decision, then acquire the same lease and re-identify
+            # the original screen before making a recovery gesture.
+            if self.foreground:self.foreground.release()
+            try:
+                ans=model.validate(provider.complete(req,deadline),"screen_recovery",{1})[0]
+            finally:
+                if self.foreground:self.foreground.acquire(p.control)
             if ans["choice"]=="hold":return False
             p.guard_call(force=True);p.require_focus(package)
             if ans["choice"]=="wait":
@@ -113,7 +141,8 @@ class ScreenRecovery:
             else:
                 word=ans["label"]
                 fresh=self._tree()
-                if word not in options or candidates(fresh,package).get(word)!=options[word]:return False
+                if (word not in options or candidates(fresh,package).get(word)!=options[word]
+                        or view_words(fresh,package)!=view_words(tree,package)):return False
                 p.guard_call(force=True);p.require_focus(package);p.tap(*options[word]);p.pause(.6)
             p.control.metrics["screen_ai_recoveries"]+=1
             return True

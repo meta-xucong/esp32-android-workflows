@@ -29,6 +29,10 @@ class Context:
     previous: dict | None = None
 
 
+class RecoverableLayout(dict):
+    """A read-only adapter failed before storing results; keep its public summary."""
+
+
 @dataclass(frozen=True)
 class Action:
     execute: Callable[..., dict | Callable[[], None]]
@@ -119,18 +123,37 @@ class Runner:
         return result.output
 
     def invoke(self,step,action,ctx,args):
+        """Recover a failed pre-dispatch action once, never the dispatch itself."""
+        def resume():
+            self.control.remaining()
+            self.control.metrics["screen_resume_attempts"]+=1
+            try:
+                result=action.execute(ctx,**args)
+            except Exception:
+                self.control.metrics["screen_resume_failed"]+=1
+                raise
+            if isinstance(result,dict) and result.get("unsupported"):
+                self.control.metrics["screen_resume_failed"]+=1
+            else:
+                # A publish preparation is not a successful external send.
+                metric="screen_resume_prepared" if action.publish else "screen_resume_completed"
+                self.control.metrics[metric]+=1
+            return result
+
         try:
-            return action.execute(ctx,**args)
+            result=action.execute(ctx,**args)
         except (StopRequested,BudgetExpired,UserActionRequired,DeviceOffline):
             raise
         except Exception as exc:
-            # All publishing here is still preparation. No recovery hook is
-            # ever called after the durable claim or during dispatch().
             if (self.recover_screen and action.device and (action.retry_safe or action.publish)
                     and self.recover_screen(step["action"],exc)):
-                self.control.remaining()
-                return action.execute(ctx,**args)
+                return resume()
             raise
+        if self.recover_screen and action.device and not action.publish and isinstance(result,RecoverableLayout):
+            from .device.android import LayoutUnavailable
+            if self.recover_screen(step["action"],LayoutUnavailable()):
+                return resume()
+        return result
 
     def perform(self, step, action, scope, key="-"):
         previous = self.results.get((step["id"], key))

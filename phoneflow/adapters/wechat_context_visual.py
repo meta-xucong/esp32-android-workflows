@@ -83,7 +83,7 @@ def media_regions(w,h,lines,data):
     return regions
 
 
-def extract(w,h,lines,data,limit=20):
+def extract(w,h,lines,data,limit=20,*,with_regions=False):
     media=media_regions(w,h,lines,data)
     def overlaps(side,top,bottom):
         return any(s==side and top<=b and bottom>=a for s,a,b,_ in media)
@@ -106,30 +106,52 @@ def extract(w,h,lines,data,limit=20):
         grouped.setdefault(matches[0],[]).append(text.strip())
     # An actual detected bubble without readable characters is not an empty
     # conversation or a known image/voice. Keep an explicit placeholder.
-    rows=[]
+    rows=[];regions=[]
     for side,top,bottom,kind in sorted(media+[(side,top,bottom,None) for side,items in bands.items()
                                              for top,bottom in items],key=lambda item:item[1]):
+        regions.append((side,top,bottom,kind))
         if kind:
             rows.append({"speaker":side,"type":kind,"text":None})
             continue
         values=grouped.get((side,top,bottom))
         if values:rows.append({"speaker":side,"text":"\n".join(values)})
         else:rows.append({"speaker":side,"type":"unreadable","text":None});missed+=1
+    if with_regions:return rows[-limit:],missed,regions[-limit:]
     return rows[-limit:],missed
 
 
+def text_anchor(row):
+    """Only described, readable text from a classified participant is evidence."""
+    if (not isinstance(row,dict) or row.get("speaker") not in {"customer","operator"}
+            or row.get("type","text")!="text" or not isinstance(row.get("text"),str)
+            or not row["text"].strip()):
+        return None
+    return row["speaker"],row["text"]
+
+
+def message_shape(row):
+    anchor=text_anchor(row)
+    if anchor is not None:return ("text",*anchor)
+    if isinstance(row,dict) and row.get("speaker") in {"customer","operator"} and row.get("type") in {
+            "image","file","voice","video","sticker"} and row.get("text") is None:
+        return (row["type"],row["speaker"],None)
+    return None
+
+
 def join_older(older,newer):
-    """Join adjacent, completely classified text pages only with unique overlap."""
+    """Join only a unique text overlap; media may safely lie outside it."""
     if not older or not newer or older==newer:return None
-    if any(m.get("type","text")!="text" or not isinstance(m.get("text"),str) or not m["text"].strip()
-           for m in older+newer):return None
+    a=[message_shape(row) for row in older];b=[message_shape(row) for row in newer]
+    if None in a or None in b:return None
     overlaps=[]
-    for n in range(2,min(len(older),len(newer))+1):
-        if older[-n:]==newer[:n]:overlaps.append(n)
+    # Include lookalike media shapes when assessing ambiguity, but never
+    # use a media shape as positive evidence that the two messages match.
+    for n in range(2,min(len(a),len(b))+1):
+        if a[-n:]==b[:n]:overlaps.append(n)
     if len(overlaps)!=1:return None
     n=overlaps[0]
-    anchor={(m.get("speaker"),m.get("text")) for m in newer[:n]}
-    if len(anchor)<2 or len(older)<=n:return None
+    anchors=[text_anchor(m) for m in newer[:n]]
+    if None in anchors or len(set(anchors))<2 or len(older)<=n:return None
     return older[:-n]+newer
 
 
@@ -178,7 +200,7 @@ def select_point(name, lines, refine, w,h):
     return groups[0][-1] if len(groups)==1 else None
 
 
-def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3):
+def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view=None):
     from ..device.windows_ocr import locations,pixels
     def screenshot():
         png=phone.capture(PKG)
@@ -248,7 +270,12 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3):
             raise LayoutUnavailable
     # Include the newest visible conversation, but not the composer. Only
     # fetch older text if the customer's messages extend beyond this viewport.
-    messages,missed=extract(w,h,ocr(png,(.10,.12,.80,.825)),data)
+    lines=ocr(png,(.10,.12,.80,.825))
+    if latest_view is None:
+        messages,missed=extract(w,h,lines,data)
+    else:
+        messages,missed,regions=extract(w,h,lines,data,with_regions=True)
+        if messages:latest_view(w,h,data,messages,missed,regions)
     if not messages:raise LayoutUnavailable
     swipes=0;restorable=True
     def fetch_older():

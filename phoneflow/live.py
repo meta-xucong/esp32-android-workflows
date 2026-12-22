@@ -139,11 +139,12 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
         return result
 
     from .assistant.screen_recovery import ScreenRecovery
+    foreground=Foreground(settings["_lock_key"])
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, reserved_id=reserved_id, mode="adb", alias=alias,
-        recover_screen=ScreenRecovery(phone,work_dir),
+        recover_screen=ScreenRecovery(phone,work_dir,foreground=foreground),
         build_actions=actions,
-        control=control, foreground=Foreground(settings["_lock_key"]), permit=permit, part=part,
+        control=control, foreground=foreground, permit=permit, part=part,
         binding=settings["_binding"],
         recover_device=(lambda: phone.reconnect_once(wait)) if wait and service and not permit else None,
     )

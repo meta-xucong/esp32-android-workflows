@@ -115,13 +115,23 @@ def message_page(tree, candidate):
             pending_time = clock
             continue
         pending_time = None
-        own = bool(avatars and centre(avatars[0])[0] > width * .5)
-        sender = "我" if own else (candidate.name if candidate.kind == "contact" else None)
-        if not own and candidate.kind == "group":
-            if len(values) > 1 and not media(values[0], label(values[0])):
-                sender = label(values.pop(0))
-            elif avatars:
-                sender = label(avatars[0]).removesuffix("头像").removesuffix("的") or None
+        # An embedded reply/quote can itself contain an avatar: only the
+        # actual outer left/right message rail is sender evidence.
+        outer=[n for n in avatars if centre(n)[0]<width*.16 or centre(n)[0]>width*.84]
+        avatar=outer[0] if len(outer)==1 else None
+        own=avatar is not None and centre(avatar)[0]>width*.84
+        sender="我" if own else None
+        if avatar is not None and not own:
+            if candidate.kind=="contact":sender=candidate.name
+            else:
+                name=label(avatar).removesuffix("头像").removesuffix("的").strip()
+                if name and name not in {"我","群成员","联系人","用户"}:
+                    sender=name
+                    # Never mistake the first line of a multiline message or
+                    # a quoted speaker for its author. Strip an explicit
+                    # displayed nickname only when the avatar agrees.
+                    if len(values)>1 and label(values[0])==sender and not media(values[0],label(values[0])):
+                        values.pop(0)
         kind = next((m for n in values if (m := media(n, label(n)))), "text")
         text = "\n".join(label(n) for n in values) if kind == "text" else None
         if not avatars and len(values) == 1 and abs(centre(values[0])[0] - width * .5) < width * .07:

@@ -243,6 +243,21 @@ class Android:
         if activity and activity.encode() not in focus:
             raise LayoutUnavailable
 
+    def focused_component(self, package):
+        """Exact foreground activity for exception-only keyboard recovery."""
+        windows=self.shell("dumpsys","window")
+        lines=[line for line in windows.splitlines() if b"mCurrentFocus=" in line]
+        if len(lines)!=1:raise LayoutUnavailable
+        match=re.search(rb"\bu(\d+)\s+"+re.escape(package.encode())+rb"/([A-Za-z0-9_.$]+)(?:\s|\})",lines[0])
+        if not match:raise LayoutUnavailable
+        return match.group(1),match.group(2)
+
+    def keyboard_visible(self):
+        """Read only the Android IME visibility bit. Unknown is never false."""
+        data=self.shell("dumpsys","input_method")
+        states=re.findall(rb"\bmInputShown=(true|false)\b",data)
+        return states[0]==b"true" if states and len(set(states))==1 else None
+
     def capture(self, package, *, activity=None):
         """Capture only the requested foreground UI, without writing any file."""
         self.require_focus(package, activity=activity)

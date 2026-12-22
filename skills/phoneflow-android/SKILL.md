@@ -84,3 +84,6 @@ description: 用 PhoneFlow 操作已配置的 Android 手机，搜索微信联�
 ## 界面异常恢复
 
 常规动作优先调用 PhoneFlow 确定性流程以节省 Token。遇到未知 UI、异常弹窗或适配器无法定位时，先检查当前预期 App；共享运行器必要时生成 screen_recovery 请求。配置本机助手时，处理 python -m phoneflow.assistant_bridge pending 中的该阶段，按原请求 ID 读回。截图为 request.image（JPEG data URL）；只在需要时临时解码到本机、查看并清除，避免将整段 Base64 输出到聊天。回复仅使用 {"items":[{"number":1,"choice":"hold","reason":"原因"}]}；可选 wait、back（必须 back_allowed=true）、dismiss（同时带 label 且必须是 dismiss_candidates 内的准确控件）。已确认退出后由原工作流再次定位，禁止在视觉恢复阶段自行发送、转发或重试已登记的提交。若当前助手不在线，已配置且获准处理屏幕的视觉 API 可以替换；超时保持原安全失败结果。
+
+
+微信客服中，当前本轮恰有一张可见客户图片时，控制台可明确勾选「拟稿时参考本轮图片」再使用 AI 拟稿。当前助手收到带 image 的 wechat 决策时只参考该裁剪预览，使用 visual_preview_message_index 对应当前消息，visual_preview_resolution 区分已核对的大图查看器或缩略图；模糊处不能猜，不声称阅读原附件，不自动外发。若未选图片或无法匹配当前原话，仍按非文字内容未知处理。已知输入法遮挡仅在 Android 明确报告可见且同一应用活动页时执行一次标准关闭，不清空草稿；自动恢复后仍由原动作重定位。
