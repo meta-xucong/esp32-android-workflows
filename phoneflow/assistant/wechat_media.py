@@ -29,6 +29,21 @@ def image_index(current):
     return found[0] if len(found)==1 else None
 
 
+def attachment_index(current,kind):
+    """An explicitly chosen current voice/file may coexist with other gaps."""
+    from ..adapters.wechat_message_meta import readable_file
+    rows=current.get("messages",[]);start=current.get("current_view_start",0)
+    if (kind not in {"voice","file"} or not isinstance(rows,list) or type(start) is not int
+            or not 0<=start<len(rows) or any(not isinstance(r,dict) for r in rows)):return None
+    last_operator=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get("speaker")=="operator"),start)
+    first=max(start,last_operator)
+    found=[i for i in range(first,len(rows)) if rows[i].get("speaker")=="customer" and rows[i].get("type")==kind]
+    if len(found)!=1:return None
+    idx=found[0]
+    if kind=="file" and not readable_file(rows[idx].get("filename")):return None
+    return idx
+
+
 def pixel(w,data,x,y):
     i=4*(y*w+x)
     return data[i:i+3]

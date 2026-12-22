@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from ..device.android import LayoutUnavailable
 from ..device.views import bounds, centre, label, size
+from . import wechat_message_meta as meta
 
 PACKAGE = "com.tencent.mm"
 SECTIONS = {"联系人": "contact", "群聊": "group"}
@@ -132,11 +133,23 @@ def message_page(tree, candidate):
                     # displayed nickname only when the avatar agrees.
                     if len(values)>1 and label(values[0])==sender and not media(values[0],label(values[0])):
                         values.pop(0)
+        quotes=[(n,q) for n in values if (q:=meta.semantic_quote(n))]
+        quote=quotes[0][1] if len(quotes)==1 else None
+        if quote:values=[n for n in values if n is not quotes[0][0]]
+        if not values:continue
         kind = next((m for n in values if (m := media(n, label(n)))), "text")
         text = "\n".join(label(n) for n in values) if kind == "text" else None
         if not avatars and len(values) == 1 and abs(centre(values[0])[0] - width * .5) < width * .07:
             sender = None
             if kind == "text":
                 kind = "system"
-        rows.append({"time": clock, "sender": sender, "type": kind, "text": text})
+        record={"time":clock,"sender":sender,"type":kind,"text":text}
+        if quote:record["quote_text"]=quote
+        if kind=="file":
+            visible_name=meta.filename([label(n) for n in values])
+            if visible_name:record["filename"]=visible_name
+        if kind=="voice":
+            seconds=meta.duration([label(n) for n in values])
+            if seconds is not None:record["duration_seconds"]=seconds
+        rows.append(record)
     return rows, bounds(region)

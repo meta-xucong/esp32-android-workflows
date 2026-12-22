@@ -366,7 +366,7 @@ class InboxTests(unittest.TestCase):
         lines=[("附件.xlsx",(130,135)),("37KB未下载",(130,175)),
                ("截图内的旧字",(260,290)),("改成12件",(110,482)),("图片里的字",(150,610))]
         rows,missed=extract(w,h,lines,data)
-        self.assertEqual(rows,[{"speaker":"customer","type":"file","text":None},
+        self.assertEqual(rows,[{"speaker":"customer","type":"file","text":None,"filename":"附件.xlsx"},
                                {"speaker":"operator","type":"image","text":None},
                                {"speaker":"customer","text":"改成12件"},
                                {"speaker":"customer","type":"image","text":None}])

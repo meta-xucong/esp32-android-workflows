@@ -111,11 +111,13 @@ def context(app, body):
     data=wechat_inbox.get_context(app.work,device,account,name)
     if data:
         data["send_state"]=submission(app,device,account,name,data["revision"])
-        from ..assistant.wechat_media import image_index
+        from ..assistant.wechat_media import image_index,attachment_index
         options=app.access.binding(body.get("device"))
         settings,_,_=live.binding(options["config"],body.get("device"))
-        data["image_preview_available"]=(settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"
-                                         and image_index(data) is not None)
+        visual=settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"
+        data["image_preview_available"]=visual and image_index(data) is not None
+        data["voice_preview_available"]=visual and attachment_index(data,"voice") is not None
+        data["file_preview_available"]=visual and attachment_index(data,"file") is not None
     from .one_shot import model_view
     return {"context":data,"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
@@ -148,6 +150,31 @@ def capture_thumbnail(app,body,ident,account,name,current):
                 raise RequestError("图片预览读取超时，原会话和草稿未修改；未上传图片。") from None
     except (LayoutUnavailable,ImportError,ValueError,TimeoutError):
         raise RequestError("没有可靠定位当前的单张图片，或会话已经变化。请重新读取会话；没有上传其他图片。") from None
+
+
+def capture_attachment(app,body,ident,account,name,current,kind):
+    """One exact selected media attachment; release foreground before AI."""
+    from types import SimpleNamespace
+    from ..assistant import wechat_document,wechat_voice
+    from ..device import screen
+    from ..device.android import LayoutUnavailable
+    from ..device.commands import BudgetExpired,CommandTimeout
+    from ..adapters import wechat
+    if kind not in {"voice","file"}:raise RequestError("请指定本轮语音或文件。")
+    alias=body.get("device");options,expected,device,expected_account=target(app,alias)
+    if (device,expected_account)!=(ident,account):raise RequestError("会话绑定已变化。")
+    settings,_,_=live.binding(options["config"],alias);wx=settings.get("apps",{}).get("wechat",{})
+    if wx.get("search_mode")!="windows_ocr":raise RequestError("当前微信适配方式暂不支持原生媒体预览。")
+    reader=wechat_document if kind=="file" else wechat_voice
+    with app.access.target(alias,writing=True,timeout=90 if kind=="file" else 55) as (phone,binding):
+        if binding!=expected or wechat_inbox.identity(binding,wx)!=ident:raise RequestError("手机或账号绑定已变化。")
+        if screen.read_screen(phone).status!="ready":raise RequestError("请先解锁手机，再读取当前附件。")
+        launch=wechat.registry(phone,wx)["wechat.open"].execute
+        try:return reader.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current)
+        except (LayoutUnavailable,ImportError,ValueError,TimeoutError,IndexError):
+            raise RequestError("未能可靠识别指定附件、原生预览或当前会话变化。未上传未确认内容。") from None
+        except (BudgetExpired,CommandTimeout):
+            raise RequestError("本轮附件预览读取超时，原草稿未修改。") from None
 
 
 def draft(app, body):

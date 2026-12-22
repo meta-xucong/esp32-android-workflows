@@ -320,7 +320,8 @@ def context_action(phone,launch,settings,device):
                 source.open(candidate)
                 messages=source.recent(candidate,20,3)
                 data={"messages":[{"speaker":"operator" if r["sender"]=="我" else
-                    "customer" if r["sender"]==target else "unknown","text":r.get("text"),"type":r["type"]}
+                    "customer" if r["sender"]==target else "unknown","text":r.get("text"),"type":r["type"],
+                    **{k:r[k] for k in ("quote_text","filename","duration_seconds") if k in r}}
                     for r in messages],"coverage":"bounded_recent","unread_boundary":"unknown","unclassified_lines":0}
         except LayoutUnavailable:
             return RecoverableLayout(count=0,unsupported=1)

@@ -17,7 +17,9 @@ export const ongoing = (row) => ["running", "stop_requested"].includes(row?.stat
 export const source = row => "手机 · " + row.device;
 
 export function requestTimeout(path,body) {
-    return path === "wechat-ai-draft" && body?.inspect_image === true ? 90000 : 30000;
+    if(path==="wechat-ai-draft"&&body?.inspect_file===true)return 125000;
+    if(path==="wechat-ai-draft"&&(body?.inspect_image===true||body?.inspect_voice===true))return 90000;
+    return 30000;
 }
 
 export async function api(path, body) {

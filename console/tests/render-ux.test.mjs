@@ -292,3 +292,9 @@ test("微信图片拟稿明确选择且默认关闭，不自动发送，独立�
  assert.equal(requestTimeout("wechat-ai-draft",{}),30000);
  assert.equal(requestTimeout("public-ai-draft",{inspect_image:true}),30000);
 });
+
+ test("微信转写与引用是可核对的独立资料",()=>{
+ const html=render(ConversationMessages,{context:{messages:[{speaker:"customer",type:"voice",transcript:"总结文件"},{speaker:"customer",type:"file",filename:"材料.pdf"},{speaker:"customer",type:"text",text:"这是什么",quote_text:"旧内容"}]}});
+ assert.match(html,/语音（已原生转写）.*总结文件/s);assert.match(html,/文件名：材料.pdf/);assert.match(html,/引用消息（不是本轮新正文）：旧内容/);
+ assert.equal(requestTimeout("wechat-ai-draft",{inspect_voice:true}),90000);assert.equal(requestTimeout("wechat-ai-draft",{inspect_file:true}),125000);
+ });
