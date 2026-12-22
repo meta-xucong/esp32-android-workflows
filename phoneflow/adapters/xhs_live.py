@@ -13,6 +13,7 @@ from .composer import Composer, reply_target, title_matches
 from .cards import NoteUnavailable, SearchList
 from . import xhs_ui as ui, xhs_threads
 from .xhs_ranking import rank
+from .xhs_interactions import Likes
 
 PACKAGE = "com.xingin.xhs"
 HINTS = {"说点什么...", "说点什么…", "留下你的想法吧", "友善的人总是带着善意"}
@@ -27,6 +28,7 @@ class Xiaohongshu(SearchList):
     def registry(self):
         return {
             **Composer(self, "xhs", PACKAGE, HINTS).registry(),
+            **Likes(self).registry(),
             "xhs.search": Action(self.search, "items", device=True),
             "xhs.comments": Action(self.comments, device=True),
             "xhs.author": Action(self.author, "authors", device=True),
@@ -64,10 +66,20 @@ class Xiaohongshu(SearchList):
         raise TargetUnavailable
 
     def reply_rows(self, target):
+        return next(self.reply_pages(target, 1))
+
+    def reply_pages(self, target, screens):
         _, panel = self.comment_detail(target)
         self.phone.tap(*panel)
         self.phone.pause(.8)
-        return ui.comment_targets(self.phone.layout(), target["ref"])
+        for page in range(screens):
+            if page:
+                x = int(self.width * .62)
+                # Stay within either the video comment sheet or a full note panel.
+                self.phone.swipe(x, self.height * .82, x, self.height * .51, 600)
+                self.phone.pause(.6)
+            tree = self.phone.layout()
+            yield ui.comment_targets(tree, target["ref"])
 
     def comment_entry(self, target, reply):
         if reply is not None:

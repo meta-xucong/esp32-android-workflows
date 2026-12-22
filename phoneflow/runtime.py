@@ -27,8 +27,15 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
     fence = ownership.Fence(work_dir, binding, permit) if permit and mode == "adb" else None
     if fence:
         fence.available()
-    if reserved_id is not None and (run_id is not None or permit or UUID(reserved_id).hex != reserved_id):
-        raise ValueError("Reserved IDs are for new read tasks only")
+    inbox_send=(permit is not None and permit.action=="wechat.inbox_send" and snapshot is not None
+                and snapshot.get("flow",{}).get("name")=="wechat_inbox_send"
+                and bool(snapshot.get("wechat_inbox_identity")))
+    public_send=(permit is not None and permit.action in {"douyin.like","douyin.comment","douyin.reply",
+                 "xhs.like","xhs.comment","xhs.reply","douyin.forward","xhs.forward"} and snapshot is not None and
+                 snapshot.get("flow",{}).get("name")=="public_interaction" and bool(snapshot.get("source_run_id"))
+                 and bool(snapshot.get("public_interaction")))
+    if reserved_id is not None and (run_id is not None or (permit and not (inbox_send or public_send)) or UUID(reserved_id).hex != reserved_id):
+        raise ValueError("Invalid reserved run ID")
     identity = run_id or reserved_id or uuid4().hex
     completed = None
     with tasks.ownership(work_dir, identity), open_store(work_dir) as store:

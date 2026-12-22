@@ -55,3 +55,28 @@ def locations(png, region, timeout, language="zh-Hans-CN"):
 
 def recognize(png, region, timeout):
     return [text for text, _ in locations(png, region, timeout)]
+
+
+def pixels(png, timeout):
+    """Decode BGRA bytes for bounded visual recognition, never on disk."""
+    async def decode():
+        from winrt.windows.storage.streams import Buffer
+        with closing(InMemoryRandomAccessStream()) as stream:
+            with closing(DataWriter(stream)) as writer:
+                writer.write_bytes(png)
+                await writer.store_async()
+                writer.detach_stream()
+            stream.seek(0)
+            decoder = await BitmapDecoder.create_async(stream)
+            w,h=decoder.pixel_width,decoder.pixel_height
+            if not (0<w<=3600 and 0<h<=3600):
+                raise ValueError("Invalid mobile screenshot size")
+            bitmap=await decoder.get_software_bitmap_async(BitmapPixelFormat.BGRA8,BitmapAlphaMode.IGNORE)
+            with closing(bitmap):
+                data=Buffer(w*h*4)
+                data.length=w*h*4
+                bitmap.copy_to_buffer(data)
+                return w,h,bytes(memoryview(data))
+    async def run():
+        return await asyncio.wait_for(decode(),timeout)
+    return asyncio.run(run())

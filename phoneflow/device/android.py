@@ -6,7 +6,7 @@ import time
 from copy import copy
 from xml.etree import ElementTree
 
-from .commands import CommandError, Control, DeviceOffline, Process, Transport
+from .commands import CommandError, Control, DeviceOffline, Process, Transport, PhoneCallActive, PhoneCallStateUnknown
 
 
 class LayoutUnavailable(CommandError):
@@ -38,12 +38,39 @@ def authorized_endpoint(service, services, devices):
     return matches.pop()
 
 
+def verified_endpoint(service, services, devices, read_serial):
+    """Handle a single already-authenticated mDNS name with Android's collision suffix."""
+    try:
+        return authorized_endpoint(service, services, devices)
+    except DeviceOffline:
+        if not re.fullmatch(r"adb-[A-Za-z0-9]+-[A-Za-z0-9]+",service):
+            raise
+        advertisements={p[2] for line in services.decode("utf-8","replace").splitlines()
+                        if len(p:=line.split())==3 and p[0]==service and
+                        p[1].rstrip(".")=="_adb-tls-connect._tcp"}
+        if len(advertisements)>1:
+            raise
+        pattern=re.compile(re.escape(service)+r" \([1-9][0-9]*\)\._adb-tls-connect\._tcp\.?")
+        names={name for line in devices.decode("utf-8","replace").splitlines()
+               if (parts:=line.rsplit(None,1)) and len(parts)==2 and parts[1]=="device"
+               and pattern.fullmatch(name:=parts[0])}
+        if len(names)!=1:
+            raise
+        name=names.pop()
+        if read_serial(name).decode("utf-8","replace").strip()!=service.split("-")[1]:
+            raise DeviceOffline
+        return name
+
+
 class Android:
-    def __init__(self, transport: Transport, control: Control, reconnect=None):
+    def __init__(self, transport: Transport, control: Control, reconnect=None, *, guard_calls=None):
         self.transport = transport
         self.control = control
         self.reconnect = reconnect
         self.disconnected = False
+        self.guard_calls=guard_calls
+        self._call_checked=0.0
+        self._call_state=None
 
     @classmethod
     def adb(cls, path, serial, control, *, wireless_service=None):
@@ -67,9 +94,10 @@ class Android:
                 delay = .35
                 while True:
                     try:
-                        target = authorized_endpoint(wireless_service,
-                                                     host("mdns", "services", until=until),
-                                                     host("devices", until=until))
+                        target = verified_endpoint(wireless_service,
+                                                   host("mdns", "services", until=until),
+                                                   host("devices", until=until),
+                                                   lambda name: host("-s",name,"shell","getprop","ro.serialno",until=until))
                     except CommandError:
                         if until is None or time.monotonic() >= until:
                             raise DeviceOffline from None
@@ -91,6 +119,7 @@ class Android:
     def reconnect_once(self, seconds=0):
         if self.disconnected and self.reconnect:
             self.disconnected = False
+            self._call_state=None
             self.control.metrics["reconnects"] += 1
             try:
                 if seconds:
@@ -100,9 +129,40 @@ class Android:
             except CommandError as exc:
                 raise DeviceOffline from exc
 
+    def guard_call(self, *, force=False):
+        # Real transport supports the device query; injected/offline transports
+        # retain their existing bounded sequences unless explicitly simulating call guard.
+        if self.guard_calls is False or (self.guard_calls is None and getattr(self.transport,"supports_android_call_query",False) is not True):return
+        from . import call_state
+        now=time.monotonic()
+        if force or self._call_state is None or now-self._call_checked>=.8:
+            control=copy(self.control)
+            control.call_timeout=min(control.call_timeout,5)
+            self.control.metrics["call_checks"]+=1
+            try:self._call_state=call_state.parse(self.transport.run(("shell","-T",call_state.QUERY),control).output)
+            except DeviceOffline:raise
+            except CommandError:self._call_state="unknown"
+            self._call_checked=time.monotonic()
+        if self._call_state=="active":raise PhoneCallActive
+        if self._call_state!="idle":raise PhoneCallStateUnknown
+
+    @staticmethod
+    def _interactive(args,stdin):
+        if stdin is not None:return True
+        if not args:return False
+        if args[0]=="exec-out":return True
+        if args[0]!="shell":return False
+        cmd=args[-1]
+        return (cmd.startswith(("input ","am start","am force-stop","wm dismiss-keyguard","uiautomator "))
+                or "input tap " in cmd or "input keyevent " in cmd or "input swipe " in cmd)
+
     def _send(self, args, *, timeout=None, stdin=None):
         self.reconnect_once()
         try:
+            if self._interactive(args,stdin):
+                # Never reuse a cached idle result for a blind tap or credential entry.
+                read_only=args[0]=="exec-out" or args[-1].startswith("uiautomator dump")
+                self.guard_call(force=stdin is not None or not read_only)
             control = self.control
             if timeout is not None:
                 control = copy(control)

@@ -148,11 +148,13 @@ class SearchList:
             self.scroll(direction)
         raise NoteUnavailable
 
-    def address_post(self, target):
+    def address_post(self, target, *, recovery_keyword=None):
         """Find a specific author and title again, never use previously saved coordinates."""
-        for attempt in range(2):
-            self.open_search(target["keyword"])
-            for screen in range(min(6, target["search_screens"])):
+        keyword = target["keyword"]
+        for lookup in (keyword, recovery_keyword or keyword):
+            self.open_search(lookup)
+            budget = target["search_screens"] if lookup == keyword else max(3, target["search_screens"])
+            for screen in range(min(6, budget)):
                 if screen:
                     self.scroll(1)
                 tree = self.phone.layout()

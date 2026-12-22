@@ -283,6 +283,10 @@ class ConsoleTests(unittest.TestCase):
                         finally:
                             conn.close()
                 self.assertEqual(request("/api/start",{"preset":"douyin_feed"},Origin="http://example.invalid")[0],403)
+                for _ in range(16):
+                    self.assertEqual(request("/api/start",{"preset":"douyin_feed"},Origin="http://example.invalid")[0],403)
+                    self.assertEqual(request("/api/demo/start",{"preset":"douyin_feed"})[0],404)
+                    self.assertEqual(request("/api/start",{"preset":"douyin_feed"},**{"X-PhoneFlow":""})[0],403)
                 self.assertEqual(request("/api/history",Host="example.invalid")[0],403)
                 self.assertEqual(request("/api/history",**{"X-PhoneFlow":""})[0],403)
                 self.assertEqual(request("/../config/local.toml")[0],404)

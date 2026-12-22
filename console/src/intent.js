@@ -1,12 +1,12 @@
 // User choices are deliberately separate from the fields accepted by the runner.
 export const goals = {
     weekly_feedback: "看看大家怎么评价",
-    xhs_feedback: "搜小红书帖子和评论",
-    douyin_feedback: "搜抖音视频和评论",
+    xhs_feedback: "找小红书评价线索",
+    douyin_feedback: "找抖音评价线索",
     cross_platform_feedback: "对比两个平台的评价",
     cross_platform_review: "整理两个平台的评论",
-    xhs_note_review: "整理小红书评论",
-    douyin_review: "整理抖音评论",
+    xhs_note_review: "搜小红书帖子和评论",
+    douyin_review: "搜抖音视频和评论",
     xhs_visible_posts: "找小红书热门作品",
     douyin_feed: "浏览抖音",
     douyin_creator: "查看抖音博主的作品",

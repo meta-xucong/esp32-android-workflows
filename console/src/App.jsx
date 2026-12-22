@@ -17,30 +17,34 @@ import { Form, Templates } from "./Templates";
 import { Boards } from "./Boards";
 import { Assistant } from "./Assistant";
 
-import { ConnectionGate, PhoneStatus, Unlock, online, usePhones } from "./Phone";
+import { ConnectionGate, Keepalive, PhoneStatus, Unlock, online, usePhones } from "./Phone";
 import { Home } from "./Home";
+import { WechatInbox } from "./WechatInbox";
 import { formatFor, goals, suggestedTitle, historyCounts, taskParams } from "./intent";
 
-import { matches, readRoute, routeLink, taskTitle } from "./navigation";
-const navItems = {home:"首页", tasks:"我的任务", assistant:"我的助手", boards:"按键设置"};
+import { belongsToPlatform, firstRecord, matches, platformNames, platformOf, platformSearch, readRoute, routeLink, taskTitle } from "./navigation";
+const navItems = {home:"首页", tasks:"任务记录", assistant:"我的助手"};
 const defaults = { query:"", device:"" };
-export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view, changeView, loadMore, show }) {
+export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view, changeView, loadMore, show, scope = "" }) {
     const topic = filters.query.trim();
     const aliases = [...new Set([...cfg.devices.map(d => d.alias), ...rows.map(r => r.device)])];
-    const shown = rows.filter((r) => matches(r, filters));
+    const shown = rows.filter(r => matches(r, {...filters, scope}));
     return (
         <aside className="sidebar">
             <div className="task-tools">
-                <div className="scope-tabs">
+                {scope ? <>
+                    <h2>{platformNames[scope]}记录</h2>
+                    <button className="primary" onClick={() => show({preset:platformSearch[scope],topic})}>搜{platformNames[scope]}新内容</button>
+                </> : <div className="scope-tabs">
                     <button aria-pressed={view === "tasks"} onClick={() => changeView("tasks")}>全部任务</button>
                     <button aria-pressed={view === "results"} onClick={() => changeView("results")}>查看历史结果</button>
-                </div>
+                </div>}
                 <label className="search"><MagnifyingGlass />
                     <input type="search" aria-label="搜索任务" value={filters.query}
-                        placeholder="搜索做过的任务" maxLength={256}
+                        placeholder={scope ? "在本平台记录里找" : "搜索做过的任务"} maxLength={256}
                         onChange={e => setFilters({...filters,query:e.target.value})} />
                 </label>
-                {topic && <section className="new-topic" aria-label="用这个词新建任务">
+                {topic && !scope && <section className="new-topic" aria-label="用这个词新建任务">
                     <p>想用这个词搜新内容？</p>
                     <div>
                         <button className="quiet" onClick={() => show({preset:"xhs_feedback", topic})}>搜小红书</button>
@@ -173,6 +177,8 @@ export function App() {
     const { phones, refresh } = connection;
     const available = phones?.some(online);
     const [unlock, askUnlock] = useState(null);
+    const [wechatScan, setWechatScan] = useState(null);
+    const [publicStarted,setPublicStarted]=useState(null);
     const cfg = config && {...config, devices: config.devices.map(d => ({
         ...d, status:phones?.find(p => p.alias === d.alias)?.status || "offline",
     }))};
@@ -181,6 +187,7 @@ export function App() {
         if (unlock && !online(unlocking)) askUnlock(null);
     }, [unlock, unlocking]);
     const [view, navigate] = useState(() => readRoute(location.search).view);
+    const [scope, setScope] = useState(() => readRoute(location.search).scope || "");
     const isTasks = view === "tasks" || view === "results";
     const nav = isTasks ? "tasks" : ["boards","assistant"].includes(view) ? view : "home";
     const [list, setList] = useState([]);
@@ -196,9 +203,9 @@ export function App() {
     const [mobileDetail, focus] = useState(!!id);
     const [tick, update] = useState(0);
     useEffect(() => {
-        const title = {templates:"我的常用任务", catalog:"更多任务", results:"历史结果"}[view] || navItems[view];
-        document.title = "PhoneFlow · " + title;
-    }, [view]);
+        const title = {wechat:"微信客服", templates:"我的常用任务", catalog:"更多工具", boards:"按键设置", results:"历史结果"}[view] || navItems[view];
+        document.title = "PhoneFlow · " + (scope ? platformNames[scope] + " · " : "") + title;
+    }, [view, scope]);
     const pages = useRef(1);
     const pane = useRef(null);
     const lastRow = useRef(null);
@@ -217,7 +224,8 @@ export function App() {
         setConfig((c) => ({ ...c, templates }));
     }
     function show(item, edit = false) {
-        const preset = item?.preset || "weekly_feedback";
+        const preset = item?.preset;
+        if (!preset || !cfg.defaults[preset]) return;
         setForm({
             ...item,
             pinned: edit ? item?.pinned ?? true : true,
@@ -229,26 +237,28 @@ export function App() {
             edit,
         });
     }
-    function follow(page, rid = null) {
-        const link = routeLink(location.search, page, rid);
+    function follow(page, rid = null, nextScope = scope) {
+        const link = routeLink(location.search, page, rid, nextScope);
         if (location.pathname + location.search !== link) history.pushState(null,"",link);
     }
-    function go(rid) {
+    function go(rid, nextScope = "") {
         setForm(null);
         setFilters(defaults);
         navigate("tasks");
+        setScope(nextScope);
         setError("");
-        follow("tasks",rid);
+        follow("tasks", rid, nextScope);
         select(rid);
         focus(true);
         update(n => n+1);
     }
-    function changeView(name) {
-        if (!isTasks || name === "results" && !list.find(r => r.run_id === id)?.has_data) select(null);
+    function changeView(name, nextScope = "") {
+        select(null);
         setFilters(defaults);
         setError("");
         navigate(name);
-        follow(name);
+        setScope(nextScope);
+        follow(name, null, nextScope);
         focus(false);
     }
     useEffect(() => {
@@ -260,18 +270,19 @@ export function App() {
             askUnlock(null);
             setError("");
             navigate(route.view);
+            setScope(route.scope || "");
             select(route.id);
             focus(!!route.id);
         }
         window.addEventListener("popstate", restore);
         return () => window.removeEventListener("popstate", restore);
     }, []);
-    const rows = view === "results" ? list.filter(r => r.has_data) : list;
+    const rows = list.filter(r => belongsToPlatform(r, scope) && (view !== "results" || scope || r.has_data));
     function filterList(value) {
         setFilters(value);
         if (!rows.some((r) => r.run_id === id && matches(r, value))) {
             select(rows.find(r => matches(r,value))?.run_id || null);
-            history.replaceState(null,"",routeLink(location.search, view, null));
+            history.replaceState(null,"",routeLink(location.search, view, null, scope));
         }
     }
 
@@ -303,14 +314,13 @@ export function App() {
                 }
                 if (sequence !== pid.current) return;
                 if (configuration) setConfig(configuration);
-                setError(detail?.unavailable || "");
+                const wrongScope = detail && !detail.waiting && !detail.unavailable && !belongsToPlatform(detail, scope);
+                setError(detail?.unavailable || (wrongScope ? "这条记录不属于当前平台。" : ""));
                 setList(rows);
                 setNext(cursor);
-                const first = rows.find(
-                    (r) => (view !== "results" || r.has_data) && matches(r, latestFilters.current),
-                );
+                const first = firstRecord(rows, view, latestFilters.current, scope);
                 if (!id && first && isTasks) select(first.run_id);
-                if (detail && !detail.unavailable) {
+                if (detail && !detail.unavailable && !wrongScope) {
                     lastRow.current = detail;
                     setRow(detail);
                 }
@@ -335,15 +345,18 @@ export function App() {
             pid.current++;
             document.removeEventListener("visibilitychange", visible);
         };
-    }, [id, view, tick, !!cfg]);
+    }, [id, view, scope, tick, !!cfg]);
     useEffect(() => {
         if (pane.current) pane.current.scrollTop = 0;
     }, [id, view]);
     async function runOnPhone(name, body) {
         try {
             const result = await api(name, body);
+            if (["wechat-scan","wechat-read","wechat-send"].includes(name)) { setWechatScan({device:body.device, id:result.run_id, kind:name}); return; }
+            if (name === "public-send") { setPublicStarted({id:result.run_id,key:result.key}); return; }
             if (name === "repair") notify("已安排单篇补看，原报告保留");
-            if (name === "start" || selected.current === body.run_id) go(result.run_id);
+            if (name === "start") go(result.run_id, platformOf(body.preset));
+            else if (selected.current === body.run_id) go(result.run_id, name === "repair" ? "" : scope);
             else update(n => n+1);
         } catch (e) {
             if (["locked", "manual", "unknown"].includes(e.phone)) {
@@ -362,7 +375,7 @@ export function App() {
             if (name !== "stop") return await runOnPhone(name, body);
             const r = await api("stop", body);
             notify(r.status === "stop_requested" ? "已收到停止请求" : "任务已结束");
-            if (isTasks && selected.current === from) go(r.run_id);
+            if (isTasks && selected.current === from) go(r.run_id, scope);
             else update(n => n+1);
         } catch (e) {
             notify(e.message);
@@ -372,7 +385,7 @@ export function App() {
         }
     }
     if (!phones) return <div className="app"><Empty title="正在检查手机连接…" /></div>;
-    const current = row?.run_id === id && !row.waiting ? row : null;
+    const current = row?.run_id === id && !row.waiting && belongsToPlatform(row, scope) ? row : null;
     return (
         <>
         <div className="app" inert={!available}>
@@ -394,9 +407,10 @@ export function App() {
                 </nav>
                 {available && <PhoneStatus phones={phones} />}
                 <button disabled={!cfg || !available} className="primary" onClick={() => changeView(view === "catalog" ? "home" : "catalog")}>
-                    {view === "catalog" ? "返回首页" : <><Plus />更多任务</>}
+                    {view === "catalog" ? "返回首页" : <><Plus />更多工具</>}
                 </button>
             </header>
+            {available && <Keepalive phones={phones} refresh={refresh} />}
             {error && (
                 <div role="alert" className="error-line">
                     {error}
@@ -419,6 +433,8 @@ export function App() {
                 <Home {...{ list, show, go, changeView, cfg, pending }} stop={target => action("stop", {}, target)} />
             ) : view === "templates" || view === "catalog" ? (
                 <Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }} />
+            ) : view === "wechat" ? (
+                <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone} />
             ) : view === "assistant" ? (
                 !cfg.assistant ? <Empty title="更新控制台后可以查看助手任务" /> :
                     available ? <Assistant /> : null
@@ -435,7 +451,7 @@ export function App() {
                             focus(true);
                         }}
                         setFilters={filterList}
-                        {...{ filters, cfg, view, changeView, show }}
+                        {...{ filters, cfg, view, scope, changeView, show }}
                         loadMore={
                             next
                                 ? () => {
@@ -452,6 +468,7 @@ export function App() {
                                 data={current}
                                 devices={cfg.devices.filter(online)}
                                 results={view === "results"}
+                                compact={!!scope} interactionStarted={publicStarted} runOnPhone={runOnPhone}
                                 exportFile={(direct) => {
                                     // Triggered only by the click, never by a render or StrictMode effect.
                                     const request = direct ? api("export", { run_id: current.run_id, format: formatFor(current) }) : null;
@@ -469,7 +486,9 @@ export function App() {
                                             : "正在读取任务"
                                         : filters.query || filters.device
                                           ? "没找到匹配的历史记录"
-                                          : view === "results"
+                                          : scope
+                                            ? "还没有" + platformNames[scope] + "记录"
+                                            : view === "results"
                                             ? "暂无采集结果"
                                             : "开始第一项任务"
                                 }
@@ -490,9 +509,8 @@ export function App() {
                                         清除筛选
                                     </button>
                                 ) : (
-                                    <button className="quiet" onClick={() => changeView("catalog")}>
-                                        选择任务
-                                    </button>
+                                    scope ? <p className="hint">点左侧「搜{platformNames[scope]}新内容」开始。</p> :
+                                        <button className="quiet" onClick={() => changeView("home")}>返回首页</button>
                                 )}
                             </Empty>
                         )}
@@ -512,7 +530,11 @@ export function App() {
             {exportRow && <ExportDialog {...exportRow} close={() => exportFile(null)} />}
             {unlock && online(unlocking) && <Unlock request={unlock} refresh={refresh}
                 ready={unlocking.status === "ready"} close={() => askUnlock(null)}
-                onDone={r => { askUnlock(null); go(r.run_id); }} />}
+                onDone={r => { askUnlock(null);
+                    if (["wechat-scan","wechat-read","wechat-send"].includes(unlock.name)) { setWechatScan({device:unlock.body.device,id:r.run_id,kind:unlock.name}); return; }
+                    if (unlock.name==="public-send") {setPublicStarted({id:r.run_id,key:r.key});return;}
+                    go(r.run_id, unlock.name === "start" ? platformOf(unlock.body.preset) :
+                    unlock.name === "repair" ? "" : scope); }} />}
             {toast && (
                 <div role="status" className="toast">
                     {toast}

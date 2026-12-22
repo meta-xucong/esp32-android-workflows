@@ -17,7 +17,7 @@ class DeviceNotConfigured(Exception):
     """The requested local alias has no enabled ADB binding."""
 
 
-def registry(phone, apps):
+def registry(phone, apps, inbox_device=None):
     def settings(ctx):
         phone.start("-a", "android.settings.SETTINGS")
         phone.pause(0.5)
@@ -31,11 +31,16 @@ def registry(phone, apps):
         phone.key("BACK")
         return {"status": "submitted"}
 
+    from .adapters.forward import Forward
+    dy=Douyin(phone, apps.get("douyin", {}))
+    xhs=Xiaohongshu(phone, apps.get("xhs", {}))
     return {
         **local.registry(),
-        **wechat.registry(phone, apps.get("wechat", {})),
-        **Douyin(phone, apps.get("douyin", {})).registry(),
-        **Xiaohongshu(phone, apps.get("xhs", {})).registry(),
+        **wechat.registry(phone, apps.get("wechat", {}), inbox_device),
+        **dy.registry(),
+        **Forward(dy,"douyin","com.ss.android.ugc.aweme").registry(),
+        **xhs.registry(),
+        **Forward(xhs,"xhs","com.xingin.xhs").registry(),
         "android.settings": Action(settings, device=True),
         "android.home": Action(home, device=True),
         "android.back": Action(back, device=True, retry_safe=False),
@@ -88,7 +93,7 @@ def recovery_seconds(settings, *, default=15):
 
 
 def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None,
-            expected_binding=None, reserved_id=None):
+            expected_binding=None, reserved_id=None, reference_check=None):
     settings, serial, service = binding(config, alias)
     if expected_binding is not None and expected_binding != settings["_binding"]:
         raise runtime.DeviceMismatch
@@ -102,9 +107,37 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
                       call_timeout=limits.get("call_timeout_s", 10))
     wait = recovery_seconds(settings)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
+    from .adapters.wechat_inbox import identity
+    device = identity(settings["_binding"], settings.get("apps", {}).get("wechat", {}))
+    if service and snapshot is not None and (snapshot.get("wechat_inbox_identity") == device or
+                                             snapshot.get("public_interaction")):
+        # The earlier screen check may have resolved an mDNS alias. Use the same verified route.
+        from .device import screen
+        phone.transport = screen.connected_phone(settings, serial, service).transport
+    def actions(frozen):
+        inbox_device = frozen.get("wechat_inbox_identity")
+        if inbox_device is not None and inbox_device != device:
+            raise runtime.DeviceMismatch
+        result=registry(phone, settings.get("apps", {}), inbox_device)
+        if reference_check is not None:
+            from dataclasses import replace
+            from .publishing import TargetUnavailable
+            if not permit or not result[permit.action].publish:
+                raise ValueError("A reference check must accompany a single publish request")
+            original=result[permit.action]
+            def guarded(ctx,**kwargs):
+                if not reference_check():raise TargetUnavailable
+                dispatch=original.execute(ctx,**kwargs)
+                def send():
+                    if not reference_check():raise TargetUnavailable
+                    dispatch()
+                return send
+            result[permit.action]=replace(original,execute=guarded)
+        return result
+
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, reserved_id=reserved_id, mode="adb", alias=alias,
-        build_actions=lambda _: registry(phone, settings.get("apps", {})),
+        build_actions=actions,
         control=control, foreground=Foreground(settings["_lock_key"]), permit=permit, part=part,
         binding=settings["_binding"],
         recover_device=(lambda: phone.reconnect_once(wait)) if wait and service and not permit else None,

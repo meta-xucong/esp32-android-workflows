@@ -3,6 +3,8 @@ import { goals, collectsComments } from "./intent.js";
 const interruptions = {
     XhsVerificationRequired: "请在手机上完成小红书安全验证，再接着完成任务",
     DeviceOffline: "手机断开了，重新连接后再继续",
+    PhoneCallActive: "手机正在通话；后台计划会等待结束，手动任务可在电话结束后继续",
+    PhoneCallStateUnknown: "暂时无法确认通话状态，稍后继续",
     DeviceLocked: "请先解锁原来的手机",
     DeviceMismatch: "原来使用的手机已更换，请先选回原来的手机",
     StopRequested: "已停止",

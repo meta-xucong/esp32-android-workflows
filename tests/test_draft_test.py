@@ -198,6 +198,60 @@ class DraftTests(unittest.TestCase):
         with self.assertRaises(TargetUnavailable):
             self.run_case(kind="reply", target_file=path)
 
+    def test_locate_only_stops_before_opening_or_typing_in_the_editor(self):
+        for platform in draft_test.APPS:
+            with self.subTest(platform=platform):
+                ref = reference(SAMPLE_AUTHOR, TITLE)
+                args = dict(target=dict(platform=platform, ref=ref, author_name=SAMPLE_AUTHOR, title=TITLE,
+                                        keyword="湖景", search_screens=1),
+                            comment_ref=dict(id=reference(ref, "示例网友", "好风景"), text="好风景", post_ref=ref))
+                path = self.root / "locate.json"
+                path.write_text(json.dumps(args), encoding="utf-8")
+                fake = self.scripted(platform, "reply")
+                with patch("phoneflow.draft_test.helper_input", side_effect=AssertionError), patch(
+                        "phoneflow.draft_test.open_editor", side_effect=AssertionError):
+                    result = self.run_case(platform, "reply", target_file=path, locate_only=True)
+                self.assertEqual((result["status"], result["stage"], result["draft"]),
+                                 ("completed", "located", "untouched"))
+                self.assertFalse(any(fake.inputs))
+                good = panel(platform)
+                other = good.replace("示例网友".encode(), "同文另一人".encode())
+                missing = page("")
+                pre = [b"", results(platform), b""] + ([b""] if platform == "douyin" else [])
+                pre += [detail(platform), b""]
+                # The same words from a different comment cannot capture the reply.
+                fake = self.process.return_value = Scripted(*pre, other, b"", good)
+                with patch("phoneflow.draft_test.open_editor", side_effect=AssertionError):
+                    result = self.run_case(platform, "reply", target_file=path, locate_only=True)
+                self.assertEqual(result["stage"], "located")
+                self.assertEqual(sum("input swipe" in c[-1] for c in fake.calls), 1)
+                self.assertFalse(any(fake.inputs))
+                fake = self.process.return_value = Scripted(*pre, other, b"", missing, b"", other)
+                result = self.run_case(platform, "reply", target_file=path, locate_only=True)
+                self.assertEqual((result["stage"], result["error"]), ("entry", "TargetUnavailable"))
+                self.assertEqual(sum("input swipe" in c[-1] for c in fake.calls), 2)
+                self.assertFalse(any(fake.inputs))
+
+    def test_locate_only_xhs_retries_by_caption_without_switching_post(self):
+        title = TITLE + "映着群山"
+        ref = reference(SAMPLE_AUTHOR, title)
+        path = self.root / "target.json"
+        path.write_text(json.dumps(dict(target=dict(platform="xhs", ref=ref, author_name=SAMPLE_AUTHOR,
+                                                    title=title, keyword="湖景", search_screens=1),
+                                        comment_ref=dict(id=reference(ref, "示例网友", "好风景"),
+                                                         text="好风景", post_ref=ref))), encoding="utf-8")
+        card = results("xhs").replace(TITLE.encode(), title.encode())
+        form = detail("xhs").replace(TITLE.encode(), title.encode())
+        fake = self.process.return_value = Scripted(b"", results("xhs"), b"", card, b"", form, b"", panel("xhs"))
+        self.assertEqual(self.run_case("xhs", "reply", target_file=path, locate_only=True)["stage"], "located")
+        self.assertEqual(sum("xhsdiscover://" in op[-1] for op in fake.calls), 2)
+        self.assertFalse(any(fake.inputs))
+
+    def test_locate_only_disallows_keyword_fallback(self):
+        with self.assertRaisesRegex(ValueError, "exact saved target"):
+            self.run_case(kind="reply", locate_only=True)
+        self.process.assert_not_called()
+
     def test_busy_cancelled_or_missing_jar_never_touches_device(self):
         fake = self.scripted("xhs", "comment")
         with patch.object(self.lock, "try_acquire", return_value=False):

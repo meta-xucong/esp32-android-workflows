@@ -16,6 +16,16 @@
 - 已有指定作品时，用 `--target-file .local/draft-target.json` 替代 `--keyword`。文件中的 `target` 采用 [M5 作品定位字段](publishing.md)。回复测试另提供 `comment_ref`，至少含 `id` 和 `text`。找不到对应作品或评论时跳过，不改选其他对象。
 - 只在测试时使用。运行期间让手机空闲，避免手动切换输入框。该入口与普通工作流共用设备互斥。不要根据测试结果发起真实发布。
 
+## M19.14 只读定位
+
+从已有公开报告取原作品和原评论，用 `--target-file` 指定。同一台已配置手机上运行：
+
+```powershell
+.\.venv\Scripts\python.exe -m phoneflow draft-test --configured --platform xhs --kind reply --target-file .local/draft-target.json --locate-only
+```
+
+`completed / located` 表示已重新找到原作品及指定的评论回复入口，没有点开编辑框，也不需要输入组件。抖音同样适用。找不到时在作品或入口阶段停止，不换作品或评论，不能使用关键词自动选人。小红书原搜索未找到时，可用保存的标题缩小搜索范围，仍要求原作品标识、作者、标题一致。评论排序变化时，只读定位最多查看同一作品的前三屏；每屏都按原评论标识和原文匹配，不展开讨论串，也不点回复按钮。前三屏没找到不代表评论已删除。输入、清空和实际发布均不包含在这次定位中。
+
 ## 输入和退出
 
 [桌面端](../phoneflow/draft_test.py)从应用适配器取得评论或回复入口，打开并定位目标编辑框。输入阶段的最后一条设备命令固定调用 `FocusedInput#testDraft`。手机只接受这两个应用的包名，生成带随机短标识的中文样本。[手机端](../android/input/DraftProbe.java)在同一输入框读回完整样本后才清空。遇到清空无效，只在样本仍然完全相同时再清空一次。不会自动重写、整页全选、使用回车、切换输入法或操作剪贴板。

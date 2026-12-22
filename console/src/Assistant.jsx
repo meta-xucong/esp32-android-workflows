@@ -1,3 +1,5 @@
+import {Plans} from "./Plans";
+import {Knowledge} from "./Knowledge";
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowClockwise, CheckCircle, ChatText, Pause, Play, Sparkle } from "@phosphor-icons/react";
 import { api, platform, time } from "./common";
@@ -183,8 +185,11 @@ export function Assistant() {
     const [receipt, report] = useState("");
     const [busy, wait] = useState(false);
     const profiles = tab==="profiles";
+    const knowledge = tab==="knowledge";
+    const plans = tab==="plans";
     useEffect(()=>{
         let disposed = false;
+        if(knowledge||plans)return;
         async function load() {
             fail("");
             if (profiles) return await api("assistant?view=profiles");
@@ -234,11 +239,11 @@ export function Assistant() {
                     "在 Codex 里说出要求，在这里看结果。草稿只保存在电脑上，不会自动发送。"}
             </p>
             <nav className="helper-tabs" aria-label="助手内容">
-                {[["all","最近任务"],["attention","待我处理"],["kept","已保留的草稿"],["profiles","人设与偏好"]].map(([k,label])=>
+                {[["all","最近任务"],["attention","待我处理"],["kept","已保留的草稿"],["profiles","人设与偏好"],["knowledge","业务资料"],["plans","独立 AI 计划"]].map(([k,label])=>
                     <button key={k} disabled={busy} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}
             </nav>
             {error && <p className="helper-question" role="alert">{error}</p>}
-            {!data ? !error && <p role="status">正在查找电脑上的记录…</p> :
+            {plans ? <Plans refreshKey={tick}/> : knowledge ? <Knowledge refreshKey={tick}/> : !data ? !error && <p role="status">正在查找电脑上的记录…</p> :
                 profiles ? <Profiles profiles={data.profiles}/> :
                 !data.list.length ? offset>0 ? <button className="quiet" onClick={()=>switchTab(tab)}>回到最新任务</button> :
                 tab==="kept" ? <section className="helper-empty">

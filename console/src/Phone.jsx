@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { ArrowClockwise, Plug, CheckCircle, DeviceMobile, LockKey, WifiSlash, WifiHigh } from "@phosphor-icons/react";
 import { api, Modal } from "./common";
 
-export const online = d => ["ready","locked","sleeping"].includes(d?.status);
-export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", offline:"未连接", unknown:"状态未知"};
+export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
+export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知"};
 
 export function usePhones() {
     const [phones, setPhones] = useState(null);
@@ -51,7 +51,7 @@ export function usePhones() {
 export function PhoneStatus({ phones }) {
     const connected = phones.filter(online);
     const phone = connected[0];
-    const locked = phone?.status === "locked";
+    const locked = ["locked","call"].includes(phone?.status);
     const Icon = locked ? LockKey : DeviceMobile;
     return <span className={"phone-status " + (locked ? "warn" : "good")} role="status">
         <Icon weight="duotone" />
@@ -59,9 +59,78 @@ export function PhoneStatus({ phones }) {
     </span>;
 }
 
+const keepaliveLabels = {off:"已关闭", starting:"正在启动", running:"后台运行中",
+    waiting:"等待手机重连", busy:"手机忙 · 暂避", error:"后台未启动"};
+const lastPulse = value => value ? new Date(value * 1000).toLocaleString("zh-CN",
+    {month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false}) : "";
+
+export function Keepalive({ phones, refresh, compact = false }) {
+    const [busy, wait] = useState("");
+    const [error, fail] = useState("");
+    const [confirmed, setConfirmed] = useState({});
+    useEffect(() => {
+        setConfirmed(old => Object.keys(old).length ? {} : old);
+    }, [phones]);
+    const available = phones.filter(d => d.keepalive?.supported || d.keepalive?.enabled);
+    if (!available.length) return null;
+    async function toggle(phone, enabled) {
+        if (busy) return;
+        wait(phone.alias);
+        fail("");
+        try {
+            const value = await api("keepalive", {device:phone.alias, enabled});
+            setConfirmed({[phone.alias]:value});
+            refresh();
+        } catch (e) {
+            fail(e.message);
+        } finally {
+            wait("");
+        }
+    }
+    return <section className={"keepalive-panel" + (compact ? " compact" : "")} aria-label="无线调试保活">
+        <div className="keepalive-intro"><strong>无线调试保活</strong>
+            {!compact && <small>关掉网页也会继续。不唤醒手机，不替你打开无线调试。</small>}</div>
+        <div className="keepalive-devices">
+            {available.map(phone => {
+                const status = confirmed[phone.alias] || phone.keepalive;
+                const state = status.enabled && !online(phone) && status.state === "running" ? "waiting" : status.state;
+                const label = keepaliveLabels[state] || keepaliveLabels.starting;
+                return <div className="keepalive-device" key={phone.alias}>
+                    <div className="keepalive-readout">
+                        <span className="keepalive-state" data-state={state} role="status">
+                            <i aria-hidden="true" />{available.length > 1 ? phone.alias + " · " : ""}{label}
+                        </span>
+                        {!!status.last_ok && <small className="keepalive-last">最近成功 {lastPulse(status.last_ok)}</small>}
+                    </div>
+                    <div className="keepalive-control">
+                        <span aria-hidden="true">保活</span>
+                        <button className="keepalive-switch" type="button" role="switch"
+                            aria-label={"无线调试保活 · " + phone.alias} aria-checked={status.enabled}
+                            disabled={!!busy} onClick={() => toggle(phone, !status.enabled)}>
+                            <span aria-hidden="true" />{status.enabled ? "开" : "关"}
+                        </button>
+                    </div>
+                </div>;
+            })}
+        </div>
+        {error && <p className="bad" role="alert">{error}</p>}
+    </section>;
+}
+
 export function ConnectionGate({ connection, active, stop, pending }) {
     const { phones, failed, checking, refresh } = connection;
     const dialog = useRef(null);
+    const [planCount,setPlanCount]=useState(0),[stoppingPlans,stopPlans]=useState(false),[planError,setPlanError]=useState("");
+    useEffect(()=>{
+        let live=true;let timer;
+        async function poll(){try{const r=await api("plans-status");if(live)setPlanCount(r.enabled)}catch{}finally{if(live)timer=setTimeout(poll,3000)}}
+        poll();return ()=>{live=false;clearTimeout(timer)}
+    },[]);
+    async function pausePlans(){
+        stopPlans(true);setPlanError("");
+        try{await api("plans-stop",{});setPlanCount(0)}catch(e){setPlanError(e.message)}
+        finally{stopPlans(false)}
+    }
     useLayoutEffect(() => {
         const el = dialog.current;
         // A browser may dispatch a non-cancelable close request on Escape.
@@ -102,9 +171,12 @@ export function ConnectionGate({ connection, active, stop, pending }) {
             </div>
             {!phones.length && <p>首次使用需要先在电脑上配对并添加手机，然后重新打开控制台。</p>}
         </>}
+        {!failed && <Keepalive phones={phones} refresh={refresh} compact />}
         {active.map(row => <button className="quiet danger" key={row.run_id}
             onClick={() => stop(row)} disabled={pending || row.status === "stop_requested"}>
             停止任务 · {row.title}</button>)}
+        {planCount>0&&<p><button className="quiet danger" onClick={pausePlans} disabled={stoppingPlans}>暂停全部后台 AI 计划（{planCount}）</button></p>}
+        {planError&&<p role="alert">{planError}</p>}
         <footer><span role="status"><i />{checking ? "正在检查连接" : "每 5 秒自动检查"}</span>
             <button type="button" disabled={checking} onClick={refresh} className="primary">
                 <ArrowClockwise className={checking ? "spin" : ""} />重新检测</button></footer>

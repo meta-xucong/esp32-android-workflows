@@ -1,6 +1,7 @@
 """Standalone comment / reply editor exercise. No grant, publishing action or arbitrary text."""
 
 import json
+import re
 
 from .adapters import douyin_live, xhs_live
 from .adapters.composer import open_editor, reply_target
@@ -58,7 +59,19 @@ def _reply_entry(app, target, selected):
     return reply_target(rows, selected)
 
 
-def run(config, alias, *, platform, kind, keyword=None, target_file=None, stop=None):
+def _locate_reply(app, target, selected):
+    # Comment order can change between collection and read-only relocation.
+    for rows in app.reply_pages(target, 3):
+        matches = [item for item in rows
+                   if item[0]["id"] == selected["id"] and item[0]["text"] == selected["text"]]
+        if matches:
+            return reply_target(matches, selected)
+    raise TargetUnavailable
+
+
+def run(config, alias, *, platform, kind, keyword=None, target_file=None, locate_only=False, stop=None):
+    if locate_only and not target_file:
+        raise ValueError("Read-only location requires an exact saved target file")
     target, selected = _selection(platform, kind, keyword, target_file)
     settings, serial, service = binding(config, alias)
     adapter, package = APPS[platform]
@@ -70,19 +83,26 @@ def run(config, alias, *, platform, kind, keyword=None, target_file=None, stop=N
     if not lock.try_acquire():
         return {**result, "status": "failed", "error": "DeviceBusy"}
     try:
-        result["stage"] = "helper"
-        payload = helper_input(package)
+        if not locate_only:
+            result["stage"] = "helper"
+            payload = helper_input(package)
         app = adapter(phone, settings.get("apps", {}).get(platform, {}))
         result["stage"] = "post"
         if target is None:
             target = _select_visible(app, keyword)
+        elif locate_only and platform == "xhs":
+            caption = re.split(r"[。！？!?\n]", target["title"], 1)[0][:20].strip()
+            app.address_post(target, recovery_keyword=caption if len(caption) >= 6 else None)
         else:
             app.address_post(target)
         result["stage"] = "entry"
         if kind == "reply":
-            point, name = _reply_entry(app, target, selected)
+            point, name = (_locate_reply(app, target, selected) if locate_only
+                           else _reply_entry(app, target, selected))
         else:
             point, name = app.comment_entry(target, None)
+        if locate_only:
+            return {**result, "status": "completed", "stage": "located"}
         result["stage"] = "editor"
         # Both apps rotate the focused editor's placeholder. Require an inactive Send
         # control for a top-level draft. Android then distinguishes a hint from text.

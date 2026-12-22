@@ -21,6 +21,14 @@ class UserActionRequired(Exception):
     """Pause at an app prompt and release the device until the owner resumes."""
 
 
+class PhoneCallActive(UserActionRequired):
+    """Do not interact with the device while a call is ringing or in progress."""
+
+
+class PhoneCallStateUnknown(UserActionRequired):
+    """Call state could not be verified; do not issue a device operation."""
+
+
 class CommandError(Exception):
     """A failed invocation. Do not expose command lines or private output."""
 
@@ -80,6 +88,7 @@ def _feed(stream, data):
 
 class Process:
     """Execute a bound program in its own process, without a host shell."""
+    supports_android_call_query=True
 
     def __init__(self, *prefix: str):
         self.prefix = prefix

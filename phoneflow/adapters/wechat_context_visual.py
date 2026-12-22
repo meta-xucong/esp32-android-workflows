@@ -1,0 +1,228 @@
+"""Read only the selected WeChat chat's currently visible text bubbles."""
+from collections import Counter
+from ..device.android import LayoutUnavailable
+from ..device.commands import CommandTimeout
+from .wechat_inbox_visual import PKG, button, REGIONS
+
+
+def title_matches(lines,name):
+    return sum(t==name for t,_ in lines)==1
+
+
+def rgb(data,w,x,y):
+    i=4*(y*w+x)
+    return tuple(data[i:i+3])
+
+
+def runs(w,h,data,side):
+    rail=(.181,.189,.197) if side=="customer" else (.803,.811,.819)
+    background=Counter(rgb(data,w,round(w*.50),y) for y in range(round(h*.12),round(h*.94),5)).most_common(1)[0][0]
+    out=[]
+    for y in range(round(h*.12),round(h*.945)):
+        colors=[rgb(data,w,round(w*x),y) for x in rail]
+        def bubble(v):
+            b,g,r=v
+            delta=max(abs(a-c) for a,c in zip(v,background))
+            if side=="customer":
+                return max(v)-min(v)<=9 and 15<=delta<=90
+            return g-r>=23 and g-b>=27 and delta>=25
+        if sum(bubble(v) for v in colors)>=2:
+            if out and y-out[-1][-1]<=4:
+                out[-1].append(y)
+            else:
+                out.append([y])
+    return [(a[0],a[-1]) for a in out if len(a)>=h*.012]
+
+
+def extract(w,h,lines,data,limit=20):
+    bands={side:runs(w,h,data,side) for side in ("customer","operator")}
+    grouped={}
+    missed=0
+    for text,(x,y) in sorted(lines,key=lambda row:row[1][1]):
+        if not text.strip() or not h*.13<y<h*.943:
+            continue
+        matches=[(side,top,bottom) for side,items in bands.items() for top,bottom in items
+                 if top<=y<=bottom and (.17*w<x<.80*w)]
+        if len(matches)!=1:
+            if not (.40*w<x<.60*w):
+                missed+=1
+            continue
+        grouped.setdefault(matches[0],[]).append(text.strip())
+    rows=[{"speaker":side,"text":"\n".join(values)} for (side,top,bottom),values in
+          sorted(grouped.items(),key=lambda item:item[0][1])]
+    return rows[-limit:],missed
+
+
+def join_older(older,newer):
+    """Join adjacent, completely classified text pages only with unique overlap."""
+    if not older or not newer or older==newer:return None
+    overlaps=[]
+    for n in range(2,min(len(older),len(newer))+1):
+        if older[-n:]==newer[:n]:overlaps.append(n)
+    if len(overlaps)!=1:return None
+    n=overlaps[0]
+    anchor={(m.get("speaker"),m.get("text")) for m in newer[:n]}
+    if len(anchor)<2 or len(older)<=n:return None
+    return older[:-n]+newer
+
+
+def collect_history(messages,missed,fetch_older,*,max_screens=3,limit=20):
+    """Keep the latest view even if the older view or its overlap is uncertain."""
+    initial=list(messages[-limit:]);rows=initial;views=1
+    def needs_older():
+        return bool(rows and rows[-1].get("speaker")=="customer" and
+                    not any(m.get("speaker")=="operator" for m in rows))
+    while needs_older() and not missed and len(rows)<limit and views<max_screens:
+        page=fetch_older()
+        if page is None:break
+        views+=1
+        older,unknown=page
+        if unknown:break
+        combined=join_older(older,rows)
+        if combined is None:break
+        rows=combined[-limit:]
+    return {"messages":rows,"unclassified_lines":missed,
+            "coverage":"bounded_recent" if len(rows)>len(initial) else "visible_only",
+            "unread_boundary":"unknown","context_screens":views,
+            "history_gap":needs_older(),"current_view_start":len(rows)-len(initial)}
+
+
+def select_point(name, lines, refine, w,h):
+    exact=[]
+    for text,(x,y) in lines:
+        if not (.16*w<x<.73*w and .095*h<y<.86*h):
+            continue
+        if text==name:
+            exact.append((x,y))
+        elif "_" in name and text in {name.replace("_"," "),name.replace("_","")}:
+            for offset,width,height in ((.032,.41,.056),(.018,.30,.036)):
+                results=[p for t,p in refine((.14,max(.08,y/h-offset),width,height),"en-US")
+                         if t==name and abs(p[1]-y)<=h*.02]
+                if results:
+                    exact.extend(results)
+                    break
+    exact=sorted(exact,key=lambda p:p[1])
+    groups=[]
+    for p in exact:
+        if not groups or abs(groups[-1][-1][1]-p[1])>h*.012:
+            groups.append([p])
+        else:
+            groups[-1].append(p)
+    return groups[0][-1] if len(groups)==1 else None
+
+
+def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3):
+    from ..device.windows_ocr import locations,pixels
+    def screenshot():
+        png=phone.capture(PKG)
+        w,h,data=pixels(png,min(4,ctx.control.remaining()))
+        return png,w,h,data
+    def ocr(png,region,language="zh-Hans-CN"):
+        return locations(png,region,min(4,ctx.control.remaining()),language)
+    def title(png):
+        return title_matches(ocr(png,(.27,.039,.46,.052),"en-US"),name) or title_matches(
+            ocr(png,(.12,.02,.76,.105),"zh-Hans-CN"),name)
+    launch(ctx,account=account)
+    phone.pause(.7)
+    searched=False
+    png,w,h,data=screenshot()
+    if not title(png):
+        from .wechat_inbox_visual import recover_list
+        def confirmed_list(png,w,h,data):
+            return recover_list(phone,ctx,png,w,h,data)
+        try:
+            png,w,h,data=confirmed_list(png,w,h,data)
+        except LayoutUnavailable:
+            # A failed exact search may still be on its own verified overlay.
+            # Exit it, never press Back on an arbitrary screen.
+            for attempt in range(2):
+                phone.require_focus(PKG,activity="FTSMainUI")
+                phone.key("BACK")
+                phone.pause(.55)
+                try:
+                    png,w,h,data=confirmed_list(*screenshot())
+                    break
+                except LayoutUnavailable:
+                    if attempt==1:raise
+        def find_on_view():
+            button(ocr(png,(0,.89,1,.11)),w,h)
+            for region in REGIONS:
+                rows=ocr(png,region,"en-US")+ocr(png,region,"zh-Hans-CN")
+                pt=select_point(name,rows,lambda reg,lang:ocr(png,reg,lang),w,h)
+                if pt is not None:return pt
+            return None
+        pt=find_on_view()
+        if pt is None:
+            # A returning conversation can lose its unread badge and be off-screen.
+            # Search known list viewports before using an IME-dependent search field.
+            for direction in (1,1,1,-1,-1,-1,-1):
+                phone.require_focus(PKG,activity="LauncherUI")
+                start,end=(round(h*.31),round(h*.76)) if direction==1 else (round(h*.76),round(h*.31))
+                phone.swipe(w//2,start,w//2,end,430)
+                phone.pause(.6)
+                png,w,h,data=confirmed_list(*screenshot())
+                pt=find_on_view()
+                if pt is not None:break
+        if pt is None:
+            # Reuse exact configured contact search rather than tapping a stale row.
+            if not settings or settings.get("search_mode")!="windows_ocr":raise LayoutUnavailable
+            from .wechat_dialog import Handset,locate
+            source=Handset(phone,launch,settings)
+            _,candidate,state=locate(source,ctx,account,name,"contact")
+            if state!="unique" or candidate is None:raise LayoutUnavailable
+            source.open(candidate)
+            searched=True
+        else:
+            phone.require_focus(PKG,activity="LauncherUI")
+            phone.tap(*pt)
+        phone.pause(.7)
+        png,w,h,data=screenshot()
+        if not title(png):
+            raise LayoutUnavailable
+    # Include the newest visible conversation, but not the composer. Only
+    # fetch older text if the customer's messages extend beyond this viewport.
+    messages,missed=extract(w,h,ocr(png,(.10,.12,.80,.825)),data)
+    if not messages:raise LayoutUnavailable
+    swipes=0;restorable=True
+    def fetch_older():
+        nonlocal swipes,restorable
+        if ctx.control.remaining()<12:return None
+        try:
+            phone.require_focus(PKG)
+            phone.swipe(w//2,round(h*.34),w//2,round(h*.76),600)
+            swipes+=1
+            phone.pause(.65)
+            older_png,ow,oh,older_data=screenshot()
+            if not title(older_png):
+                restorable=False
+                return None
+        except (LayoutUnavailable,CommandTimeout,TimeoutError):
+            # The current screen is no longer confirmed. Preserve previously
+            # observed text without moving on an uncertain interface.
+            restorable=False
+            return None
+        try:return extract(ow,oh,ocr(older_png,(.10,.12,.80,.825)),older_data)
+        except TimeoutError:return None
+    result=collect_history(messages,missed,fetch_older,max_screens=max_screens)
+    if not restorable:return result
+    # Return to the latest area after our own bounded older-page gestures;
+    # don't issue extra verification captures or press into another app.
+    for _ in range(swipes):
+        try:
+            phone.require_focus(PKG)
+            phone.swipe(w//2,round(h*.76),w//2,round(h*.34),600)
+            phone.pause(.4)
+        except (LayoutUnavailable,CommandTimeout):
+            # Optional viewport restoration cannot discard already read text
+            # or authorize guessed recovery gestures.
+            return result
+    phone.key("BACK")
+    phone.pause(.4)
+    if searched:
+        # Exit a verified search-results overlay, not an unrelated window.
+        try:phone.require_focus(PKG,activity="FTSMainUI")
+        except LayoutUnavailable:pass
+        else:
+            phone.key("BACK")
+            phone.pause(.4)
+    return result

@@ -8,6 +8,7 @@ from . import history, records, reports, sources
 
 OPERATIONS = (
     "capabilities",
+    "knowledge-lookup",
     "reports",
     "session",
     "sequence",
@@ -141,6 +142,10 @@ def execute(work, operation, payload):
     if operation == "capabilities":
         records.fields(payload, ())
         data = sources.capabilities()
+    elif operation == "knowledge-lookup":
+        from . import knowledge
+        records.fields(payload,{"scope","question"},{"at"})
+        data={"knowledge":knowledge.operation(work,"lookup",payload)}
     elif operation in {"profiles", "save-profile", "delete-profile", "remember"}:
         data = records.preferences(work, operation, payload)
     elif operation in {"sequence", "sequences"}:

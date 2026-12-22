@@ -1,0 +1,151 @@
+"""Single recipient native in-platform forwarding. No contact export or bulk send."""
+from ..device.views import bounds, centre, label, size
+from ..device.text_input import prepare_text
+from ..publishing import TargetUnavailable, unique
+from ..device.android import LayoutUnavailable
+from ..runner import Action
+
+
+def valid_recipient(name):
+    return isinstance(name, str) and name.strip()==name and 0<len(name)<=80 and name.isprintable()
+
+
+def parents(tree):
+    return {c:n for n in tree.iter("node") for c in n.findall("node")}
+
+
+def clickable(node, package):
+    return (node.get("package")==package and node.get("clickable")=="true"
+            and node.get("enabled")!="false" and len(bounds(node))==4)
+
+
+def ancestor(node, links, package):
+    while node is not None and node.get("package")==package:
+        if clickable(node,package):
+            return node
+        node=links.get(node)
+    raise TargetUnavailable
+
+
+def option(tree, package, word):
+    links=parents(tree)
+    return unique({centre(ancestor(n,links,package)) for n in tree.iter("node")
+                   if n.get("package")==package and label(n)==word and len(bounds(n))==4})
+
+
+def search_field(tree,package):
+    return unique(n for n in tree.iter("node") if n.get("package")==package
+                  and n.get("class","").endswith("EditText") and len(bounds(n))==4
+                  and n.get("enabled")!="false")
+
+
+def picker(tree,package,platform):
+    field=search_field(tree,package)
+    # A generic search box is not enough: private-share controls distinguish it.
+    words={label(n) for n in tree.iter("node") if n.get("package")==package and len(bounds(n))==4}
+    if platform=="douyin":
+        if "分享" not in words:
+            raise LayoutUnavailable
+    elif "取消" not in words:
+        raise LayoutUnavailable
+    return field
+
+
+def recipient_row(tree,package,platform,name):
+    """Find the unique exact visible result, not the first fuzzy search result."""
+    width,height=size(tree)
+    classes={"douyin":"ViewGroup","xhs":"RelativeLayout"}
+    candidates=[]
+    for n in tree.iter("node"):
+        if not clickable(n,package) or not n.get("class","").endswith(classes[platform]):
+            continue
+        left,top,right,bottom=bounds(n)
+        if not (left<=width*.1 and right>=width*.9 and 0<top<bottom<=height
+                and .035*height<=bottom-top<=.18*height):
+            continue
+        if any(label(c)==name and c.get("class","").endswith("TextView")
+               for c in n.iter("node") if c.get("package")==package and len(bounds(c))==4):
+            candidates.append(n)
+    return unique(candidates)
+
+
+def final_point(row,package):
+    # The observed Douyin private share sheet has one labeled share button per row.
+    links=parents(row)
+    node=unique({ancestor(n,links,package) for n in row.iter("node")
+                 if n.get("package")==package and label(n)=="分享" and len(bounds(n))==4})
+    if node is row:
+        raise TargetUnavailable
+    return centre(node)
+
+
+def xhs_confirm(tree,package,name):
+    # Accept a named confirmation dialog, not a generic '发送' found on another screen.
+    # If this build instead uses a multi-select sheet, retain unknown until a real
+    # single-recipient confirmation can be positively identified.
+    width,height=size(tree)
+    names=[n for n in tree.iter("node") if n.get("package")==package and label(n)==name and len(bounds(n))==4]
+    send=[n for n in tree.iter("node") if n.get("package")==package and label(n) in {"发送","发送(1)","发送（1）"}
+          and len(bounds(n))==4 and n.get("enabled")!="false"]
+    n=unique(names); button=unique(send)
+    links=parents(tree)
+    for parent in iter_ancestors(button,links):
+        if parent is n or n not in set(parent.iter("node")) or len(bounds(parent))!=4:
+            continue
+        l,t,r,b=bounds(parent)
+        labels={label(c) for c in parent.iter("node") if c.get("package")==package}
+        if ((r-l)<width*.97 and (b-t)<height*.55 and label(button)=="发送"
+                and labels & {"发送给","发送给：","分享给","确认分享"}):
+            return centre(ancestor(button,links,package))
+    raise TargetUnavailable
+
+
+def iter_ancestors(node,links):
+    while node in links:
+        node=links[node]
+        yield node
+
+
+class Forward:
+    def __init__(self,app,platform,package):
+        self.app,self.phone,self.platform,self.package=app,app.phone,platform,package
+
+    def registry(self):
+        return {self.platform+".forward":Action(self.prepare,device=True,publish=True)}
+
+    def prepare(self,ctx,*,target,recipient):
+        from ..share_probe import open_panel
+        if not valid_recipient(recipient) or not isinstance(target,dict) or target.get("platform")!=self.platform:
+            raise TargetUnavailable
+        tree=open_panel(self.app,self.platform,target)
+        self.phone.tap(*option(tree,self.package,"私信" if self.platform=="douyin" else "私信好友"))
+        self.phone.pause(.7)
+        tree=self.phone.layout()
+        field=picker(tree,self.package,self.platform)
+        try:
+            row=recipient_row(tree,self.package,self.platform,recipient)
+        except TargetUnavailable:
+            # Search only in the verified native recipient field. Never search
+            # an unrestricted social feed or click a fuzzy match.
+            if field.get("text") not in ("","搜索"):
+                raise TargetUnavailable
+            write=prepare_text(self.phone,self.package,recipient)
+            self.phone.tap(*centre(field))
+            self.phone.pause(.35)
+            write()
+            self.phone.pause(.85)
+            tree=self.phone.layout()
+            search_field(tree,self.package)
+            row=recipient_row(tree,self.package,self.platform,recipient)
+        if self.platform=="douyin":
+            point=final_point(row,self.package)
+            return lambda:self.phone.tap(*point)
+        # A selection may itself send on some versions: reserve the request
+        # before the first recipient tap. A missing confirmation is unknown,
+        # not a reason to retry or try a second contact.
+        pt=centre(row)
+        def dispatch():
+            self.phone.tap(*pt)
+            self.phone.pause(.65)
+            self.phone.tap(*xhs_confirm(self.phone.layout(),self.package,recipient))
+        return dispatch

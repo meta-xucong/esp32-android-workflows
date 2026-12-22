@@ -18,6 +18,13 @@
 .app-choice.xhs {--accent:#ffb2be;--tint:#f46a85;}
 .app-choice.wechat {--accent:#96e5c4;--tint:#46d4a3;}
 .home .app-choice h2 {font-size:1.32rem;gap:.8rem;}
+.task-tools > h2 {margin:0;font-size:1.08rem;line-height:1.35;}
+.recents > .hint {margin:0;padding:.85rem 1.25rem;}
+.home-columns.no-favorites {grid-template-columns:minmax(0,1fr);}
+.quick-search > .fold .comment-choice {margin-top:.75rem;}
+form:has(.quick-search) .modal-actions {justify-content:flex-end;}
+.sample-total.compact-total {padding:.85rem 1rem;}
+.sample-total.compact-total p {margin:.25rem 0 0;}
 .app-choice h2 span {display:grid;place-items:center;width:2.65rem;height:2.65rem;border-radius:.85rem;
     background:color-mix(in srgb,var(--tint) 16%,transparent);}
 .home .app-choice h2 svg {font-size:1.7rem;color:var(--accent);}
@@ -291,3 +298,26 @@ form > .scope-summary {flex:none;margin:0;background:#27436057;color:#d9ecff;pad
 @media (min-width:621px) {
     .filters.single-source .search {grid-column:auto;}
 }
+
+.wechat-scope-input { display: grid; gap: .4rem; max-width: 38rem; }
+.wechat-scope-input textarea { width: 100%; box-sizing: border-box; padding: .65rem; border: 1px solid #b8c3d0; border-radius: .5rem; font: inherit; }
+
+.interaction-options {display:flex;justify-content:flex-end;gap:.55rem;flex-wrap:wrap;margin-top:.25rem}
+.public-interaction label {display:grid;gap:.35rem}
+.public-interaction textarea {width:100%;box-sizing:border-box;padding:.65rem;border:1px solid #596b80;border-radius:.5rem;font:inherit;resize:vertical}
+.public-interaction h3,.public-interaction blockquote {overflow-wrap:anywhere}
+.public-interaction blockquote {margin:0;border-left:3px solid #8aa6cc;padding-left:.75rem}
+@media(max-width:650px){.interaction-options{justify-content:flex-start}}
+
+
+.knowledge-panel {max-width: 760px; margin-top: 12px}
+.knowledge-scope {display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:10px 0}
+.knowledge-scope label {flex:1;min-width:160px;margin:0}
+.knowledge-form,.knowledge-detail {border:1px solid var(--line,#dce2ec);border-radius:12px;padding:16px;margin:12px 0}
+.knowledge-form label,.knowledge-panel label {display:block;font-weight:600}
+.knowledge-panel input,.knowledge-panel textarea {display:block;box-sizing:border-box;width:100%;margin:6px 0 10px}
+.knowledge-document {display:flex;justify-content:space-between;align-items:center;text-align:left;gap:18px;width:100%;padding:12px;border:1px solid var(--line,#dce2ec);border-radius:10px;background:transparent;margin:6px 0}
+.knowledge-document[aria-pressed="true"] {outline:2px solid #7497e8}
+.knowledge-document small {display:block;word-break:break-all}
+.knowledge-detail pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+.knowledge-detail p {overflow-wrap:anywhere}

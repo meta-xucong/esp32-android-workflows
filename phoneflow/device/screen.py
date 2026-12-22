@@ -2,8 +2,9 @@
 import re
 from dataclasses import dataclass
 
-from .android import Android, authorized_endpoint
-from .commands import CommandError, Control, DeviceOffline, Process
+from .android import Android, verified_endpoint
+from .commands import CommandError, CommandTimeout, Control, DeviceOffline, Process
+from .call_state import BLOCK_SHELL
 
 # One read per check. Never dump applications, window titles or trust-agent history.
 STATE = ("dumpsys power | grep -E '^[[:space:]]*mWakefulness='; "
@@ -15,7 +16,7 @@ FOCUS = ("dumpsys window </dev/null | grep -m1 'mCurrentFocus=' | "
 # The host command line is constant. Read one key per line on stdin and stop on
 # loss of the system lock window. Never put the PIN in a shell command or clipboard.
 KEYS = ("while IFS= read -r key; do case \"$key\" in [0-9]) ;; *) exit 1;; esac; "
-        + FOCUS + " || exit 1; "
+        + BLOCK_SHELL + FOCUS + " || exit 1; "
         "input keyevent KEYCODE_\"$key\" </dev/null || exit 1; done")
 
 
@@ -24,6 +25,7 @@ class Screen:
     awake: bool
     locked: bool
     obstructed: bool
+    sim_secure: bool=False
 
     @property
     def status(self):
@@ -40,32 +42,41 @@ def read_screen(phone):
     if power not in ("Awake", "Asleep", "Dozing", "Dreaming") or not keys or set(keys) - {"true", "false"}:
         raise CommandError
     blocked = any(fields.get(k) == "true" for k in ("occluded", "mKeyguardOccluded", "simSecure"))
-    return Screen(power == "Awake", "true" in keys, blocked)
+    return Screen(power == "Awake", "true" in keys, blocked, fields.get("simSecure")=="true")
 
 
-def connected_phone(settings, serial, service, *, timeout=5):
+def connected_phone(settings, serial, service, *, timeout=5, stop=None):
     """Resolve only an already-authorized transport for this binding, never auto-pair."""
     path = settings["device"].get("adb_path", "adb")
-    control = Control(run_timeout=timeout, call_timeout=min(timeout, 7))
+    control = Control(run_timeout=timeout, call_timeout=min(timeout, 7), stop=stop)
     host = Process(path)
     rows = host.run(("devices",), control).output
     online = {p[0] for line in rows.decode("utf-8", "replace").splitlines()
               if len(p := line.split()) >= 2 and p[1] == "device"}
     if serial not in online:
-        if not online or not service:
+        if not service:
             raise DeviceOffline
-        serial = authorized_endpoint(service, host.run(("mdns", "services"), control).output, rows)
+        serial = verified_endpoint(service, host.run(("mdns", "services"), control).output, rows,
+                                   lambda name: Process(path,"-s",name).run(
+                                       ("shell","getprop","ro.serialno"),control).output)
     return Android(Process(path, "-s", serial), control)
 
 
 def prepare(phone, *, prompted=False):
     """Wake on explicit task launch only. A secure lock still requires the owner."""
+    phone.guard_call(force=True)
     screen = read_screen(phone)
     if not screen.awake:
         prompted = False
         phone.key("WAKEUP")
         phone.pause(.45)
         screen = read_screen(phone)
+    if screen.obstructed and not screen.sim_secure:
+        # A call or lock-screen transition can temporarily occlude keyguard.
+        # Only one read-only settle; a protected/unknown screen is never dismissed.
+        phone.pause(.7)
+        phone.guard_call(force=True)
+        screen=read_screen(phone)
     if not prompted and screen.awake and screen.locked and not screen.obstructed:
         phone.shell("wm", "dismiss-keyguard")
         phone.pause(.55)
@@ -73,14 +84,18 @@ def prepare(phone, *, prompted=False):
     return screen
 
 
-def pin_screen(phone):
+def pin_screen(phone, *, require_empty=False):
     """Never type into an app, notification, SIM prompt or unrecognized lock."""
-    tree = phone.layout(timeout=4)
+    tree = phone.layout(timeout=6)
     ids = {n.get("resource-id", "").split("/")[-1] for n in tree.iter("node")
            if n.get("package") == "com.android.systemui"}
     if (not ids.intersection({"pinEntry", "pin_entry", "keyguard_pin_view", "keyguard_pin_entry"})
             or any("sim" in name.lower() for name in ids if "pin" in name.lower() or "puk" in name.lower())):
         return False
+    entries=[n for n in tree.iter("node") if n.get("package")=="com.android.systemui" and
+             n.get("resource-id","").split("/")[-1] in {"pinEntry","pin_entry","keyguard_pin_entry"}]
+    if entries and any(n.get("enabled")=="false" or n.get("focused")=="false" for n in entries):return False
+    if require_empty and any(n.get("text","") for n in entries):return False
     screen = read_screen(phone)
     if not screen.awake or not screen.locked or screen.obstructed:
         return False
@@ -88,17 +103,36 @@ def pin_screen(phone):
     return True
 
 
-def enter_pin(phone, pin):
+def recognize_pin_screen(phone, *, require_empty=False):
+    """One read-only recovery before any digits are sent; never retry credential entry."""
+    try:
+        return pin_screen(phone, require_empty=require_empty)
+    except CommandTimeout:
+        state=prepare(phone)
+        if not state.awake or not state.locked or state.obstructed:
+            return False
+        return pin_screen(phone, require_empty=require_empty)
+
+
+def enter_pin(phone, pin, *, on_attempt=None):
     """Try just once, then require a positive unlocked, awake state."""
-    if not re.fullmatch(r"[0-9]{4,16}", pin) or not pin_screen(phone):
+    if not re.fullmatch(r"[0-9]{4,16}", pin) or not recognize_pin_screen(phone, require_empty=True):
         return False
-    phone._send(("shell", "-T", KEYS), stdin=("\n".join(pin) + "\n").encode("ascii"))
+    phone.guard_call(force=True)
+    if on_attempt is not None:on_attempt()
+    try:phone._send(("shell", "-T", KEYS), stdin=("\n".join(pin) + "\n").encode("ascii"))
+    except CommandError:
+        # If a call interrupted credential input, preserve the uncertainty;
+        # never submit or retry the remaining digits.
+        phone.guard_call(force=True)
+        raise
     phone.pause(.55)
     screen = read_screen(phone)
     if screen.status == "ready":
         return True  # Some phones auto-confirm. Don't press Enter in the next app.
     if not screen.locked or not pin_screen(phone):
         return False
-    phone._send(("shell", "-T", FOCUS + " && input keyevent KEYCODE_ENTER"))
+    phone.guard_call(force=True)
+    phone._send(("shell", "-T", BLOCK_SHELL + FOCUS + " && input keyevent KEYCODE_ENTER"))
     phone.pause(.65)
     return read_screen(phone).status == "ready"

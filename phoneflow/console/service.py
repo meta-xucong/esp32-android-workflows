@@ -9,12 +9,13 @@ from uuid import uuid4
 
 from .. import archive, entry, quality, repair, tasks
 from ..storage import open_store
+from ..resident_keepalive import CONFIG_ERRORS, Resident
 from .access import Access
 from .catalog import (NAMES, EXTRA, DEFAULTS, RANGES, RequestError, Templates,
                       copied, devices, launch_options, normalize, text)
 
 ACTIVE = {"running", "stop_requested"}
-KNOWN = {**NAMES, **EXTRA}
+KNOWN = {**NAMES, **EXTRA, "wechat_inbox_scan": "微信未读扫描", "wechat_inbox_context": "微信会话读取"}
 ERRORS = {
     "DeviceMismatch": "设备绑定已改变，请在原设备配置下继续。",
     "DeviceNotConfigured": "手机设置不可用，请检查本机配置。",
@@ -52,6 +53,10 @@ class Console:
         configs = tuple(configs)
         self.devices = devices(configs)
         self.access = Access(self.devices)
+        from .session_unlock import SessionUnlocks
+        self.session_unlocks=SessionUnlocks()
+        self.unlock_broker_url=None
+        self.keepalive = Resident(self.work)
         self.board_panel = Boards(self.work, configs)
         self.templates = Templates(self.work)
         self.lock = Lock()
@@ -60,6 +65,18 @@ class Console:
         self.files = {}
         with open_store(self.work):
             pass
+
+    def keepalive_states(self):
+        return {alias: self.keepalive.status(config, alias) for alias, (config, _) in self.devices.items()}
+
+    def toggle_keepalive(self, body):
+        alias, enabled = body.get("device"), body.get("enabled")
+        if not isinstance(alias, str) or alias not in self.devices or type(enabled) is not bool:
+            raise RequestError("请选择手机并指定开启或关闭。")
+        try:
+            return self.keepalive.toggle(self.devices[alias][0], alias, enabled)
+        except CONFIG_ERRORS:
+            raise RequestError("这台手机没有可用的无线配对配置。") from None
 
     def options(self):
         defaults = {k: {n: "" if n in ("keyword", "creator", "include") else v for n, v in params.items()}
@@ -147,6 +164,9 @@ class Console:
                                              "author_ref", "likes", "comments_total", "gaps", "pinned",
                                              "ranked_by", "interest_hits", "sample_requested",
                                              "comment_limit", "comment_stop", "read") if k in note}
+                item["interaction_available"] = bool(snapshot.get("mode") == "adb" and "permit_digest" not in snapshot
+                    and note.get("platform") in {"xhs", "douyin"}
+                    and all(note.get(k) for k in ("ref", "keyword", "search_screens", "title", "author_name")))
                 if note.get("comment_limit"):
                     from ..comment_sampling import stop_label
                     item["comment_reason"] = stop_label(note, len(note["comments"]))
@@ -260,7 +280,7 @@ class Console:
         if body.get("device") != alias:
             raise RequestError("请明确选择原设备，无法切换执行目标。")
         binding = self.access.binding(alias)
-        if action == "resume" and state == "interrupted":
+        if action == "resume" and state == "interrupted" and info.get("workflow") not in {"wechat_inbox_scan","wechat_inbox_context"}:
             return self._enqueue(rid, alias, lambda identity: entry.launch(
                 self.work, run_id=rid, expected_binding=identity, **binding), snapshot)
         if action == "repair" and state in ("completed", "partial"):

@@ -44,7 +44,16 @@ class Douyin(SearchList):
         return self.phone.layout()
 
     def reply_rows(self, target):
-        return ui.comment_targets(self.comment_panel(target), target["ref"])
+        return next(self.reply_pages(target, 1))
+
+    def reply_pages(self, target, screens):
+        tree = self.comment_panel(target)
+        for page in range(screens):
+            if page:
+                self.scroll_panel()
+                tree = self.phone.layout()
+            self.width, self.height = ui.size(tree)
+            yield ui.comment_targets(tree, target["ref"])
 
     def comment_entry(self, target, reply):
         if reply is not None:

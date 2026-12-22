@@ -1,0 +1,376 @@
+"""Bounded, opt-in WeChat unread discovery. No conversation taps or body collection."""
+import re
+import sqlite3
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+from ..device.android import LayoutUnavailable
+from ..device.views import bounds, centre, label, size
+from ..runner import Action
+from ..ownership import digest
+from .wechat_views import editor, visible
+
+# Explicit semantic cues only. A number in a message preview is not a badge.
+COUNT = re.compile(r"([1-9][0-9]{0,3})(\+)?\s*条未读消息")
+TITLE = {"conversation_title", "conversation_name", "chat_name"}
+BADGE = {"unread_count", "unread_badge", "unread_dot"}
+LIST = {"conversation_list", "chat_list"}
+TABS = {"微信", "通讯录", "发现", "我"}
+MAX_SCREENS = 3
+
+
+def identity(binding, settings):
+    return digest(binding, {k: settings[k] for k in ("component", "chooser", "chooser_tap", "profile")
+                            if k in settings})
+
+
+def rid(node):
+    return node.get("resource-id", "").rsplit("/", 1)[-1]
+
+
+def scan_page(tree, names):
+    nodes = list(visible(tree))
+    if not nodes or any(editor(n) for n in nodes):
+        raise LayoutUnavailable
+    _, height = size(tree)
+    tabs = {label(n) for n in nodes if centre(n)[1] > height * .78}
+    if not TABS <= tabs:
+        raise LayoutUnavailable
+    containers = [n for n in nodes if n.get("class", "").endswith(("ListView", "RecyclerView"))]
+    named = [n for n in containers if rid(n) in LIST]
+    candidates = named or containers
+    if len(candidates) != 1:
+        raise LayoutUnavailable
+    region = candidates[0]
+    found = {}
+    identifiable = 0
+    for row in region.findall("node"):
+        fields = list(visible(row))
+        titles = [label(n) for n in fields if rid(n) in TITLE and label(n)]
+        if len(titles) != 1:
+            continue
+        identifiable += 1
+        name = titles[0]
+        if name not in names:
+            continue
+        # Collect identity even for read rows, to detect same-name ambiguity.
+        markers = []
+        for n in fields:
+            desc = n.get("content-desc", "").strip()
+            val = label(n)
+            if rid(n) not in BADGE and (n is not row or n.get("text", "").strip()):
+                continue
+            match = COUNT.fullmatch(desc)
+            if match:
+                markers.append(int(match[1]) if not match[2] else None)
+            elif desc in {"有未读消息", "未读消息"}:
+                markers.append(None)
+            elif rid(n) in BADGE:
+                match = COUNT.fullmatch(val)
+                if match and not match[2]:
+                    markers.append(int(match[1]))
+                elif re.fullmatch(r"[1-9][0-9]{0,3}", val):
+                    markers.append(int(val))
+                elif rid(n) == "unread_dot" or val in {"99+", "有未读消息", "未读消息"}:
+                    markers.append(None)
+        kind = row.get("content-desc", "").strip()
+        # A name alone does not prove that the row is a private chat.
+        found.setdefault(name, []).append((bool(markers), markers[0] if len(set(markers)) == 1 else None,
+                                           kind in {"单聊", "私聊", "联系人"}))
+    if not identifiable and (region.findall("node") or not named):
+        raise LayoutUnavailable
+    return found, bounds(region)
+
+
+def scan_phone(phone, launch, ctx, account, names):
+    launch(ctx, account=account)
+    phone.pause(.85)
+    seen = defaultdict(list)
+    pages = 0
+    limited = False
+    for i in range(MAX_SCREENS):
+        ctx.control.remaining()
+        try:
+            rows, (left, top, right, bottom) = scan_page(phone.layout(), names)
+        except LayoutUnavailable:
+            if not pages:
+                raise
+            limited = True
+            break
+        pages += 1
+        # Beyond the first page a repeated name has no verifiable stable identity;
+        # treat repeats as ambiguous rather than merging into the wrong customer.
+        for name, hits in rows.items():
+            seen[name].extend(hits)
+        if i + 1 < MAX_SCREENS:
+            x = (left + right) // 2
+            phone.swipe(x, bottom - (bottom - top) // 7, x, top + (bottom - top) // 7, 430)
+            phone.pause(.55)
+    flags = {}
+    for name, hits in seen.items():
+        marked = [count for unread, count, _ in hits if unread]
+        if marked:
+            flags[name] = (marked[0] if len(hits) == 1 else None,
+                           "pending" if len(hits) == 1 and hits[0][2] else "needs_review")
+    return flags, pages, limited
+
+
+@contextmanager
+def ledger(work):
+    directory = work / ".local"
+    directory.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(directory / "wechat-inbox.sqlite3", timeout=3)
+    try:
+        with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS unread (
+                device TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL,
+                count INTEGER, state TEXT NOT NULL, seen TEXT NOT NULL,
+                PRIMARY KEY(device,account,name))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS scope (device TEXT NOT NULL, account TEXT NOT NULL,
+                name TEXT NOT NULL, PRIMARY KEY(device,account,name))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS customer_context (
+                device TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL,
+                revision TEXT NOT NULL, data TEXT NOT NULL, draft TEXT NOT NULL DEFAULT '',
+                draft_revision TEXT DEFAULT NULL, refresh_required INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(device,account,name))""")
+            if "refresh_required" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
+                db.execute("ALTER TABLE customer_context ADD COLUMN refresh_required INTEGER NOT NULL DEFAULT 0")
+            if "review_reason" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
+                db.execute("ALTER TABLE customer_context ADD COLUMN review_reason TEXT NOT NULL DEFAULT ''")
+            if "knowledge_refs" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
+                db.execute("ALTER TABLE customer_context ADD COLUMN knowledge_refs TEXT NOT NULL DEFAULT '[]'")
+            yield db
+    finally:
+        db.close()
+
+
+def mark(work, device, account, flags):
+    if not flags:
+        return
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    with ledger(work) as db:
+        for name in flags:
+            # A new visible badge after a handled reply is independent evidence
+            # even when the new message text is identical to the previous one.
+            db.execute("""UPDATE customer_context SET refresh_required=1
+                WHERE device=? AND account=? AND name=? AND EXISTS(
+                SELECT 1 FROM unread WHERE device=? AND account=? AND name=? AND state='handled')""",
+                (device,account,name,device,account,name))
+        db.executemany("""INSERT INTO unread VALUES (?,?,?,?,?,?)
+            ON CONFLICT(device,account,name) DO UPDATE SET count=excluded.count,
+            state=CASE WHEN unread.state IN ('needs_review','send_unknown') THEN unread.state ELSE excluded.state END,
+            seen=excluded.seen""",
+            [(device, account, name, count, state, now) for name, (count, state) in flags.items()])
+
+
+def pending(work, device, account, names, *, handled=False):
+    if not names:
+        return []
+    with ledger(work) as db:
+        rows = db.execute("SELECT name,count,state,seen FROM unread WHERE device=? AND account=? ORDER BY seen DESC,name",
+                          (device, account))
+        return [{"name": name, "count": count, "state": state, "seen": seen}
+                for name, count, state, seen in rows if name in names and (state=="handled")==handled]
+
+
+def finish(work,device,account,name,revision,state):
+    if state not in {"submitted","unknown"}:
+        return
+    with ledger(work) as db:
+        db.execute("""UPDATE unread SET state=? WHERE device=? AND account=? AND name=?
+            AND EXISTS(SELECT 1 FROM customer_context WHERE device=? AND account=? AND name=? AND revision=?)""",
+            ("handled" if state=="submitted" else "send_unknown",device,account,name,device,account,name,revision))
+
+
+def scope(work, device, account):
+    with ledger(work) as db:
+        return tuple(n for (n,) in db.execute("SELECT name FROM scope WHERE device=? AND account=? ORDER BY name",
+                                              (device, account)))
+
+
+def save_scope(work, device, account, names):
+    with ledger(work) as db:
+        db.execute("DELETE FROM scope WHERE device=? AND account=?", (device, account))
+        db.executemany("INSERT INTO scope VALUES (?,?,?)", [(device, account, n) for n in names])
+
+
+def known_messages(data):
+    """Only exact, classified visible text; never infer a missing/native unread marker."""
+    if data.get("unclassified_lines",0):return None
+    rows=data.get("messages",[])
+    if not rows or any(not isinstance(m,dict) or m.get("speaker") not in {"customer","operator"}
+                      or not isinstance(m.get("text"),str) or not m["text"].strip() for m in rows):return None
+    return [(m["speaker"],m["text"]) for m in rows]
+
+
+def new_after_handled(old,current):
+    """Unique overlap with the prior handled snapshot, not the native unread count."""
+    before,after=known_messages(old),known_messages(current)
+    if not before or not after:return None
+    for length in range(min(4,len(before),len(after)),1,-1):
+        anchor=before[-length:]
+        matches=[i for i in range(len(after)-length+1) if after[i:i+length]==anchor]
+        if len(matches)>1:return None
+        if len(matches)==1:
+            end=matches[0]+length
+            return end if end<len(after) and any(role=="customer" for role,_ in after[end:]) else None
+    return None
+
+
+def visible_customer_turn(data):
+    """Identify only the trailing customer turn after a visible operator message."""
+    rows=known_messages(data)
+    if not rows:return None
+    for i in range(len(rows)-1,-1,-1):
+        if rows[i][0]=="operator":return i+1 if i+1<len(rows) else None
+    return None
+
+
+def store_context(work,device,account,name,data):
+    import json
+    from uuid import uuid4
+    data={k:v for k,v in data.items() if k!="new_visible_start"}
+    with ledger(work) as db:
+        if not db.execute("SELECT 1 FROM scope WHERE device=? AND account=? AND name=?",
+                          (device,account,name)).fetchone():
+            raise ValueError("Customer scope changed")
+        old=db.execute("SELECT revision,data,refresh_required FROM customer_context WHERE device=? AND account=? AND name=?",
+                       (device,account,name)).fetchone()
+        if old:
+            prior=json.loads(old[1]);raw={k:v for k,v in prior.items() if k!="new_visible_start"}
+            if raw==data and not old[2]:return old[0]
+            if old[2]:
+                index=new_after_handled(prior,data)
+                if index is not None:data["new_visible_start"]=index
+        payload=json.dumps(data,ensure_ascii=False,separators=(",",":"))
+        revision=uuid4().hex
+        db.execute("""INSERT INTO customer_context(device,account,name,revision,data) VALUES(?,?,?,?,?)
+            ON CONFLICT(device,account,name) DO UPDATE SET revision=excluded.revision,data=excluded.data,refresh_required=0,review_reason=''""",
+            (device,account,name,revision,payload))
+        return revision
+
+
+def get_context(work,device,account,name):
+    import json
+    with ledger(work) as db:
+        row=db.execute("""SELECT revision,data,draft,draft_revision,refresh_required,knowledge_refs,review_reason FROM customer_context
+            JOIN scope USING(device,account,name) WHERE device=? AND account=? AND name=?""",
+                       (device,account,name)).fetchone()
+    if row is None:
+        return None
+    revision,data,draft,draft_revision,refresh_required,raw_refs,review_reason=row
+    refs=json.loads(raw_refs)
+    from ..assistant.knowledge import references_valid
+    knowledge_stale=bool(refs and not references_valid(work,refs))
+    content=json.loads(data)
+    return {**content,"current_turn_start":visible_customer_turn(content),"revision":revision,"draft":draft,"refresh_required":bool(refresh_required),
+            "knowledge_refs":refs,"knowledge_stale":knowledge_stale,"review_reason":review_reason,
+            "draft_stale": bool(draft and (revision!=draft_revision or refresh_required or knowledge_stale))}
+
+
+def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expected_draft=None):
+    import json
+    from ..assistant.knowledge import references_valid
+    if knowledge_refs is not None and not references_valid(work,knowledge_refs):raise LookupError("知识资料已变化")
+    with ledger(work) as db:
+        if not db.execute("SELECT 1 FROM scope WHERE device=? AND account=? AND name=?",(device,account,name)).fetchone():
+            raise ValueError("Customer scope changed")
+        if expected_draft is not None:
+            prior=db.execute("SELECT draft FROM customer_context WHERE device=? AND account=? AND name=?",(device,account,name)).fetchone()
+            if not prior or prior[0]!=expected_draft:raise LookupError("草稿已由另一轮修改")
+        if knowledge_refs is None:
+            old=db.execute("SELECT draft_revision,knowledge_refs FROM customer_context WHERE device=? AND account=? AND name=?",
+                           (device,account,name)).fetchone()
+            knowledge_refs=json.loads(old[1]) if old and old[0]==revision else []
+        cur=db.execute("""UPDATE customer_context SET draft=?,draft_revision=?,knowledge_refs=?,review_reason=''
+            WHERE device=? AND account=? AND name=? AND revision=? AND refresh_required=0""",
+            (text,revision,json.dumps(knowledge_refs,ensure_ascii=False),device,account,name,revision))
+        if cur.rowcount!=1:
+            raise LookupError("Context changed")
+
+
+def review_reason(work,device,account,name,revision,reason):
+    with ledger(work) as db:
+        result=db.execute("UPDATE customer_context SET review_reason=? WHERE device=? AND account=? AND name=? AND revision=?",
+                          (str(reason)[:600],device,account,name,revision))
+        if result.rowcount!=1:raise LookupError("会话内容已变化")
+
+
+def context_action(phone,launch,settings,device):
+    def run(ctx,*,account,target):
+        work=ctx.output_dir.parent.parent
+        if target not in scope(work,device,account) or account!=settings.get("profile","main"):
+            raise ValueError("Missing WeChat scope")
+        if not pending(work,device,account,{target}):
+            raise ValueError("No unread item")
+        try:
+            if settings.get("search_mode")=="windows_ocr":
+                from .wechat_context_visual import read
+                data=read(phone,ctx,launch,account,target,settings)
+            else:
+                from .wechat_dialog import Handset, locate
+                source=Handset(phone,launch,settings)
+                _,candidate,_=locate(source,ctx,account,target,"contact")
+                if candidate is None:
+                    raise LayoutUnavailable
+                source.open(candidate)
+                messages=source.recent(candidate,20,3)
+                data={"messages":[{"speaker":"operator" if r["sender"]=="我" else
+                    "customer" if r["sender"]==target else "unknown","text":r.get("text"),"type":r["type"]}
+                    for r in messages],"coverage":"bounded_recent","unread_boundary":"unknown","unclassified_lines":0}
+        except (LayoutUnavailable,ImportError):
+            return {"count":0,"unsupported":1}
+        store_context(work,device,account,target,data)
+        return {"count":len(data["messages"]),"partial":1}
+    return Action(run,device=True,retry_safe=False)
+
+
+def send_action(phone,launch,settings,device,prepare):
+    from ..publishing import TargetUnavailable
+    def run(ctx,*,account,target,revision,text):
+        work=ctx.output_dir.parent.parent
+        current=get_context(work,device,account,target)
+        if (current is None or current["revision"]!=revision or current["draft_stale"] or current["refresh_required"]
+                or current["draft"]!=text or not text.strip()):
+            raise TargetUnavailable
+        if settings.get("search_mode")!="windows_ocr":
+            # The accessibility variant is not yet accepted for the customer-service send flow.
+            raise LayoutUnavailable
+        from .wechat_context_visual import read
+        latest=read(phone,ctx,launch,account,target,settings,max_screens=1)
+        start=current.get("current_view_start",0)
+        if type(start) is not int or not 0<=start<len(current["messages"]):start=0
+        if latest["messages"]!=current["messages"][start:] or latest["unclassified_lines"]!=current["unclassified_lines"]:
+            store_context(work,device,account,target,latest)
+            raise TargetUnavailable
+        dispatch=prepare(ctx,account=account,target=target,text=text)
+        def submit():
+            from ..assistant.knowledge import references_valid
+            if not references_valid(work,current["knowledge_refs"]):
+                raise TargetUnavailable
+            dispatch()
+        return submit
+    return Action(run,device=True,publish=True,retry_safe=False)
+
+
+def action(phone, launch, settings, device):
+    def run(ctx, *, account):
+        work = ctx.output_dir.parent.parent
+        names = scope(work, device, account)
+        if not names or account != settings.get("profile", "main"):
+            raise ValueError("Missing WeChat customer scope")
+        visual = settings.get("search_mode") == "windows_ocr"
+        jumped = False
+        try:
+            if visual:
+                from .wechat_inbox_visual import scan
+                flags, pages, limited, jumped = scan(phone, ctx, launch, account, names)
+            else:
+                flags, pages, limited = scan_phone(phone, launch, ctx, account, names)
+        except (LayoutUnavailable, ImportError):
+            return {"count": 0, "screens": 0, "partial": 1, "unsupported": 1}
+        mark(work, device, account, flags)
+        # Task/console history does not contain customer names or message metadata.
+        return {"count": len(flags), "screens": pages, "partial": int(limited), "native_jump": int(jumped)}
+    return Action(run, device=True, retry_safe=False)

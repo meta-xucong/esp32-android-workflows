@@ -16,7 +16,7 @@ from phoneflow.console.catalog import RequestError
 from phoneflow.console.service import Console
 from phoneflow.device import screen
 from phoneflow.device.android import Android
-from phoneflow.device.commands import CommandError, Control, DeviceOffline, Result, Scripted
+from phoneflow.device.commands import CommandError, CommandTimeout, Control, DeviceOffline, Result, Scripted
 from phoneflow.device.queue import Foreground
 
 AWAKE = b"  mWakefulness=Awake\n   showing=false\n   occluded=false\n"
@@ -69,6 +69,26 @@ class ScreenTests(unittest.TestCase):
             screen.enter_pin(d, digits())
         self.assertFalse(any(d.transport.inputs))
 
+    def test_pin_input_marker_fires_only_after_system_focus_and_before_digits(self):
+        marks=[]
+        d=phone(OTHER)
+        self.assertFalse(screen.enter_pin(d,digits(),on_attempt=lambda:marks.append("started")))
+        self.assertEqual(marks,[])
+        d=phone(PIN,LOCK,b"",b"",AWAKE)
+        def mark():
+            self.assertFalse(any(d.transport.inputs))
+            marks.append("started")
+        self.assertTrue(screen.enter_pin(d,digits(),on_attempt=mark))
+        self.assertEqual(marks,["started"])
+
+    def test_pin_recognition_timeout_recovers_once_before_digits(self):
+        d=phone(CommandTimeout(),LOCK,b"",LOCK,PIN,LOCK,b"",b"",AWAKE)
+        self.assertTrue(screen.enter_pin(d,digits()))
+        self.assertEqual(sum(bool(p) for p in d.transport.inputs),1)
+        d=phone(CommandTimeout(),LOCK,b"",LOCK,CommandTimeout())
+        with self.assertRaises(CommandTimeout):screen.enter_pin(d,digits())
+        self.assertFalse(any(d.transport.inputs))
+
     def test_no_enter_after_auto_confirmation_and_nothing_in_host_arguments(self):
         pin = digits()
         d = phone(PIN, LOCK, b"", b"", AWAKE)
@@ -93,7 +113,9 @@ class ScreenTests(unittest.TestCase):
             self.skipTest("POSIX test shell unavailable")
         # Shell functions stand in for Android commands. No device, no network.
         setup = ("count=0; input() { count=$((count+1)); echo sent; }; "
-                 "dumpsys() { if [ $count -lt $limit ]; then echo 'mCurrentFocus=Window{abc u0 NotificationShade}'; "
+                 "dumpsys() { if [ \"$1\" = telephony.registry ]; then echo 'mCallState=0'; return; fi; "
+                 "if [ \"$1\" = audio ]; then printf 'Audio mode:\nMODE_NORMAL\n'; return; fi; "
+                 "if [ $count -lt $limit ]; then echo 'mCurrentFocus=Window{abc u0 NotificationShade}'; "
                  "else echo 'mCurrentFocus=Window{abc u0 com.other/App}'; fi; }; ")
         for limit in (0, 2, 6):
             run = subprocess.run([bash, "--noprofile", "--norc", "-c", f"limit={limit}; " + setup + screen.KEYS],
@@ -159,6 +181,18 @@ class AccessTests(unittest.TestCase):
             info = {"mode":"adb", "device":"A", "status":state}
             with patch.object(self.app, "_load", return_value=(info,snapshot)), self.assertRaises(AccessError):
                 self.app.action(action, dict(device="A", run_id="test", ref="abc", platform="xhs"))
+
+    def test_bound_ready_accepts_snapshot_from_same_device_and_rejects_change_before_touch(self):
+        from phoneflow import runtime
+        identity=screen_identity(self.config)
+        snapshot={"mode":"adb","binding":identity}
+        self.device.return_value=phone(AWAKE)
+        self.assertEqual(self.app.access.ready("A",original=snapshot),identity)
+        self.device.reset_mock()
+        self.config.write_text(self.config.read_text().replace("bound-test","new-test"),encoding="utf-8")
+        with self.assertRaises(runtime.DeviceMismatch):
+            self.app.access.ready("A",original=snapshot)
+        self.device.assert_not_called()
 
     def test_poll_never_wakes_and_unknown_screen_cannot_run(self):
         d = phone(ASLEEP, b"unknown")

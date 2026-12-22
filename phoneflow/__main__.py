@@ -129,6 +129,8 @@ def parse_args(argv, *, channel="cli"):
     source = draft.add_mutually_exclusive_group(required=True)
     source.add_argument("--keyword", help="Pick a visible public post and, for replies, one visible comment")
     source.add_argument("--target-file", type=Path, help="Address an existing target and optional comment_ref")
+    draft.add_argument("--locate-only", action="store_true",
+                       help="Locate a saved target without opening or writing the editor")
     info.add_argument("--config", type=Path, default=Path("config/local.toml"))
     listen.add_argument("--replay", type=Path, help="Offline only, JSON array of serial events")
     listen.add_argument("--seconds", type=int, default=300, help="Serial listening window")
@@ -259,7 +261,7 @@ def dispatch(args):
     if args.command == "draft-test":
         from .draft_test import run
         return run(args.config, args.device, platform=args.platform, kind=args.kind,
-                   keyword=args.keyword, target_file=args.target_file)
+                   keyword=args.keyword, target_file=args.target_file, locate_only=args.locate_only)
     if args.command == "repair":
         from .repair import start
         return start(args.work_dir, args.run_id, limit=args.limit, screens=args.comment_screens,

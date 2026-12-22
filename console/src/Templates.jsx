@@ -13,9 +13,9 @@ import {
 import { online, phoneLabel } from "./Phone";
 import { api, Modal, Select, platform } from "./common";
 
-import { goals, fieldsFor, planText, commentChoice, hasComments, opinionPresets, switchScope, suggestedTitle } from "./intent";
-import { CommentChoice, PlatformChoice } from "./CommentChoice";
-import { groups } from "./navigation";
+import { goals, fieldsFor, planText, commentChoice, hasComments, suggestedTitle } from "./intent";
+import { CommentChoice } from "./CommentChoice";
+import { groups, legacyPresets, platformSearch } from "./navigation";
 const fields = {
     keyword: "想查什么？",
     creator: "博主完整昵称",
@@ -49,7 +49,7 @@ function expandSettings(event) {
         el.querySelector("summary")?.scrollIntoView({block:"start"});
 }
 
-function Field({ name: k, preset, params, cfg, update }) {
+function Field({ name: k, preset, params, cfg, update, quick }) {
     const value = params[k];
     const range = cfg.ranges[k];
     const label = preset === "weekly_feedback" && k === "seconds" ? "最多用时（秒）" :
@@ -79,7 +79,7 @@ function Field({ name: k, preset, params, cfg, update }) {
                 preset === "douyin_interests" && k === "count" ? 0 : range?.[0]}
             max={range?.[1]} maxLength={256}
             onChange={e => update(k, range && e.target.value !== "" ? Number(e.target.value) : e.target.value)} />
-        {k === "keyword" && params.budget_s !== undefined && <small>查多个关键词时，用逗号分开。</small>}
+        {!quick && k === "keyword" && params.budget_s !== undefined && <small>查多个关键词时，用逗号分开。</small>}
         {small[k] && preset !== "weekly_feedback" && <small>{small[k]}</small>}
         {preset === "douyin_interests" && k === "count" && <small>填 0 时只按时长浏览。</small>}
     </label>;
@@ -116,28 +116,25 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
     const [saving, setSaving] = useState(!!initial.edit);
     const [waiting, setWaiting] = useState(false);
     const [error, setError] = useState("");
-    const [saved, keep] = useState({});
     const { preset, params } = form;
     const [main, range, extra] = fieldsFor(preset, params);
-    const adjust = opinionPresets.includes(preset) && !form.id;
+    const quick = !saving && Object.values(platformSearch).includes(preset);
     const sampling = hasComments(preset, params);
     const primary = sampling ? range.filter(k=>k === "posts" || k === "sort") : [];
     const interests = preset === "douyin_interests";
     if (interests) primary.push("collect_limit");
     const optional = [...range, ...extra].filter(k=>!primary.includes(k));
-    function changePlatform(next) {
-        if (next === preset) return;
-        keep({ ...saved, [preset]: params });
-        setForm(switchScope(form, next, cfg.defaults, saved));
-        setError("");
-    }
     const title = saving ? (form.id ? "编辑常用任务" : "存为常用任务") : form.origin ? form.title : goals[preset];
     function update(k, v) {
         setForm({ ...form, params: { ...params, [k]: v } });
         setError("");
     }
     function fields(names) {
-        return names.map(name => <Field key={preset+name} {...{ name, preset, params, cfg, update }} />);
+        return names.map(name => <Field key={preset+name} {...{ name, preset, params, cfg, update, quick }} />);
+    }
+    function savePreset() {
+        setSaving(true);
+        setForm({...form, title:(form.title || suggestedTitle(preset, params)).slice(0,40)});
     }
     async function submit(e) {
         e.preventDefault();
@@ -161,7 +158,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
     }
     return <Modal title={title} close={() => !waiting && close()}>
         <form onSubmit={submit}>
-            <div className="form-scroll goal-form">
+            <div className={"form-scroll goal-form" + (quick ? " quick-search" : "")}>
                 {saving && <label>常用任务名称
                     <input value={form.title || ""} maxLength={40} required placeholder="例如，城市骑行评价"
                         onChange={e => setForm({ ...form, title: e.target.value })} />
@@ -169,13 +166,16 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                 {(saving || form.origin) && <p className="hint">{goals[preset]} · {saving ? "只保存做法，不会启动任务。" : "可以调整这一次的设置。"}</p>}
                 {!saving && <Destination {...{ cfg, device, setDevice, preset }} />}
                 {fields(main)}
-                {adjust && <PlatformChoice preset={preset} onChange={changePlatform} />}
-                {primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
-                {sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
-                {optional.length > 0 && <details className="fold" onToggle={expandSettings}>
-                    <summary><ArrowRight />更多设置（可选）</summary>
-                    <div className="params">{fields(optional)}</div>
-                </details>}
+                {!quick && primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
+                {!quick && sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
+                {(optional.length > 0 || quick && (primary.length > 0 || sampling)) &&
+                    <details className="fold" onToggle={expandSettings}>
+                        <summary><ArrowRight />{quick ? "调整搜索范围" : "更多设置（可选）"}</summary>
+                        {quick && primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
+                        {quick && sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
+                        {optional.length > 0 && <div className="params">{fields(optional)}</div>}
+                        {quick && <button type="button" className="text-btn" onClick={savePreset}><BookmarkSimple />存为常用任务</button>}
+                    </details>}
                 {saving && <label className="check">
                     <input type="checkbox" checked={!!form.pinned}
                         onChange={e => setForm({ ...form, pinned: e.target.checked })} />在首页优先显示
@@ -185,11 +185,11 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
             {error && <p className="bad form-error" role="alert">{error}</p>}
             <footer className="modal-actions">
                 {saving ? <button type="button" className="quiet" onClick={() => initial.edit ? close() : setSaving(false)}>取消</button> :
-                    <button type="button" className="text-btn" onClick={() => { setSaving(true); setForm({...form, title: (form.title || suggestedTitle(preset,params)).slice(0,40)}); }}><BookmarkSimple />存为常用任务</button>}
+                    !quick && <button type="button" className="text-btn" onClick={savePreset}><BookmarkSimple />存为常用任务</button>}
                 <button className="primary" disabled={waiting || (!saving && !connected)}>
                     {saving ? <Star /> : <Play />}
                     {waiting ? "处理中…" : saving ? "保存常用任务" : !device ? "请选择手机" :
-                        !connected ? "手机未连接" : selected.status === "locked" ? "下一步，解锁手机" : "开始任务"}
+                        !connected ? "手机未连接" : selected.status === "locked" ? "下一步，解锁手机" : quick ? "开始搜索" : "开始任务"}
                 </button>
             </footer>
         </form>
@@ -216,10 +216,13 @@ export function Templates({ cfg, setTemplates, show, notify, changeView, view })
     }
     return <main className="library choices">
         <div className="section-head">
-            <h1>{library ? "我的常用任务" : "想做什么？"}</h1>
-            <button className="quiet" onClick={() => changeView(library ? "catalog" : "templates")}>
-                {library ? <><Plus />选择新任务</> : <><Star />管理常用任务</>}
-            </button>
+            <h1>{library ? "我的常用任务" : "更多工具"}</h1>
+            <div className="actions">
+                {!library && <button className="quiet" onClick={() => changeView("boards")}>按键设置</button>}
+                <button className="quiet" onClick={() => changeView(library ? "catalog" : "templates")}>
+                    {library ? <><Plus />选择新任务</> : <><Star />管理常用任务</>}
+                </button>
+            </div>
         </div>
         {library ? <>
             <p className="intro">点“使用”后可以再调整。保存或编辑不会启动任务，也不会改变已有报告。</p>
@@ -231,6 +234,7 @@ export function Templates({ cfg, setTemplates, show, notify, changeView, view })
             {cfg.templates.map(row => <article className="template" key={row.id}>
                 <div>
                     <h3>{row.title}</h3>
+                    {legacyPresets.has(row.preset) && <small className="hint">旧组合模板 · 仅保留兼容</small>}
                     <p>{[goals[row.preset],row.params.keyword || row.params.creator || row.params.include || row.params.match,
                         row.params.count && row.params.count + " 条", hasComments(row.preset,row.params) && commentChoice(row.params.comment_limit,row.preset.startsWith("douyin_"))].filter(Boolean).join(" · ")}</p>
                 </div>
@@ -257,8 +261,8 @@ export function Templates({ cfg, setTemplates, show, notify, changeView, view })
                 </div>
             </Modal>}
         </> : <>
-            <p className="intro">按你想做的事选一项。点进去可以先看设置，不会直接操作手机。</p>
-            <nav className="scope-tabs" aria-label="按用途找任务">
+            <p className="intro">先选应用，再选想做的事。设置好以后，点“开始任务”才会操作手机。</p>
+            <nav className="scope-tabs" aria-label="按应用找任务">
                 {["", ...groups.map(([title]) => title)].map(title =>
                     <button key={title} aria-pressed={group === title} onClick={() => selectGroup(title)}>{title || "全部"}</button>)}
             </nav>

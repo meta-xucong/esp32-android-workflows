@@ -21,6 +21,7 @@ import { Empty, Select, Status, ongoing, source, platform, time } from "./common
 import { findings, goals, clue, commentChoice, collectsComments } from "./intent";
 
 import { taskTitle } from "./navigation";
+import { PublicInteraction } from "./PublicInteraction";
 import { recovery, canFill, describeGap } from "./recovery";
 const accountOnly = row => row.gaps.length === 1 && row.gaps[0] === "author_id_unavailable";
 const reasons = {
@@ -30,6 +31,8 @@ const reasons = {
     account_unavailable: "未读取到公开抖音号",
     insufficient_works: "可读取的不重复作品少于请求数",
     DeviceOffline: "设备已离线",
+    PhoneCallActive: "电话通话中，已暂停操作",
+    PhoneCallStateUnknown: "暂时无法确认通话状态",
     DeviceLocked: "设备已锁屏",
     BudgetExpired: "本次运行时间已用完",
     StopRequested: "已请求停止",
@@ -210,7 +213,7 @@ function GapList({ rows, action, canRepair, pending, openPost, device }) {
     );
 }
 
-function Observations({ tab, items, comments, openPost, filter, setFilter, active, collects }) {
+function Observations({ tab, items, comments, openPost, filter, setFilter, active, collects, interact }) {
     const [limit, more] = useState(40);
     const feedback = tab === 1 && comments.some((r) => r.opinion);
     const negative = clue;
@@ -338,6 +341,13 @@ function Observations({ tab, items, comments, openPost, filter, setFilter, activ
                                       ? r.likes + " 赞"
                                       : ""}
                                 {tab === 0 && !active && r.gaps.length > 0 && <small className="warn">{accountOnly(r) ? "未读到博主账号" : "没读完"}</small>}
+                                {!active && interact && r.interaction_available && tab===0 && <div className="interaction-options">
+                                    <button className="text-btn" onClick={()=>interact(r,"like")}>点赞</button>
+                                    <button className="text-btn" onClick={()=>interact(r,"comment")}>评论</button>
+                                    <button className="text-btn" onClick={()=>interact(r,"forward")}>转发</button>
+                                </div>}
+                                {!active && interact && r.interaction_available && tab===1 && r.id && r.text &&
+                                    <button className="text-btn" onClick={()=>interact(r,"reply")}>回复</button>}
                                 {tab === 1 && r.sample_origin === "supplement" && (
                                     <small className="good">补看</small>
                                 )}
@@ -361,7 +371,7 @@ function postCount(row, active) {
     return row.comments_total === 0 ? "没有评论" : "未采到评论";
 }
 
-function SampleTotals({ items, data, comments, active }) {
+function SampleTotals({ items, data, comments, active, compact }) {
     const params = data.form?.params || {};
     const selected = items.filter(r=>r.sample_requested !== false);
     const seen = selected.filter(r=>r.comments.length > 0).length;
@@ -380,6 +390,10 @@ function SampleTotals({ items, data, comments, active }) {
         selected.every(r=>r.read !== false && r.comment_stop !== "reading");
     const explanation = arithmetic ? "按选中顺序相加，" + counts.join(" + ") + " = " + comments.length + " 条。"
         : selected.length > 1 ? "合计只算本次实际采到的评论。" : "";
+    if (compact) return <section className="sample-total compact-total" aria-label="本次结果">
+        <strong>{active ? "目前" : "本次"}：{selected.length} {unit}{kind}，共采到 {comments.length} 条评论</strong>
+        <p>其中 {seen} {unit}{kind}读到了评论。{target && target + "。"}{explanation}</p>
+    </section>;
     return <section className="sample-total" aria-label="这次收集了多少">
         <div className="totals-grid">
             <div><span>选中的{kind}</span><strong>{selected.length}<small> {unit}</small></strong></div>
@@ -417,7 +431,8 @@ function Summary({ data, items, comments, onClues, onAll, filtered }) {
 }
 
 const clean = { source: "", key: "", query: "" };
-export function Detail({ data, devices, action, pending, exportFile, show, go, notify, back, results }) {
+export function Detail({ data, devices, action, pending, exportFile, show, go, notify, back, results, compact = false, interactionStarted,runOnPhone }) {
+    const [interaction,setInteraction]=useState(null);
     const [chosen, choose] = useState(null);
     const [filter, setFilter] = useState(clean);
     const tabs = useRef(null);
@@ -456,6 +471,8 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
     }
     return (
         <section className="detail">
+            {interaction&&<PublicInteraction key={interaction.kind+":"+interaction.row.key+":"+(interaction.row.id||"")}
+                data={data} selection={interaction} started={interactionStarted} runOnPhone={runOnPhone} close={()=>setInteraction(null)}/>}
             <button className="mobile-back" onClick={back}>
                 <ArrowLeft />
                 任务列表
@@ -492,10 +509,10 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
                             用 {data.device} 接着完成
                         </button>
                     )}
-                    {collects && data.form && !active && data.status !== "interrupted" && items.length > 0 &&
+                    {!compact && collects && data.form && !active && data.status !== "interrupted" && items.length > 0 &&
                         <button className="quiet" onClick={()=>show({...data.form,device:data.device})}>改数量再查一次</button>}
                     {data.available && items.length > 0 && !active && <div className="save-options">
-                        <button className={progress.resume || (tab === 2 && gaps.some(r => r.eligible) && canFill(data, devices)) ? "quiet" : "primary"} onClick={() => exportFile(true)}><Export />保存全部结果为表格</button>
+                        <button className={compact || progress.resume || (tab === 2 && gaps.some(r => r.eligible) && canFill(data, devices)) ? "quiet" : "primary"} onClick={() => exportFile(true)}><Export />保存全部结果为表格</button>
                         <button className="text-btn" onClick={() => exportFile(false)}>更多格式</button>
                     </div>}
                 </div>
@@ -532,7 +549,7 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
             )}
             {data.available && items.length > 0 && (
                 <>
-                    {collects && <SampleTotals {...{items,data,comments,active}} />}
+                    {collects && <SampleTotals {...{items,data,comments,active,compact}} />}
                     {collects && data.feedback && !active && (
                         <Summary {...{ data, items, comments }} filtered={filter.opinion === "clues"} onAll={() => { choose(1); setFilter(clean); }} onClues={() => {
                             choose(1);
@@ -540,7 +557,7 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
                         }} />
                     )}
                     <nav className="tabs" ref={tabs} aria-label="结果视图">
-                        {[data.workflow.startsWith("douyin_") ? "视频列表" : "逐篇查看", "评论原文", accounts ? "缺少账号" : "没读完"].slice(0, !collects ? 1 : (gaps.length && !active ? 3 : 2)).map((v, i) => (
+                        {[data.workflow.startsWith("douyin_") ? "视频列表" : compact ? "作品列表" : "逐篇查看", "评论原文", accounts ? "缺少账号" : "没读完"].slice(0, !collects ? 1 : (gaps.length && !active ? 3 : 2)).map((v, i) => (
                             <button
                                 key={v}
                                 aria-pressed={tab === i}
@@ -561,7 +578,9 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
                             device={data.device}
                         />
                     ) : (
-                        <Observations key={tab} {...{ items, comments, tab, filter, setFilter, openPost, active, collects }} />
+                        <Observations key={tab} {...{ items, comments, tab, filter, setFilter, openPost, active, collects }}
+                            interact={compact&&runOnPhone&&!active&&["completed","partial"].includes(data.status)&&devices.some(d=>d.alias===data.device)
+                                ? (row,kind)=>setInteraction({row,kind}):null} />
                     )}
                 </>
             )}

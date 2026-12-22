@@ -4,6 +4,7 @@ from functools import partial
 from struct import unpack
 
 from ..device.views import centre, label
+from ..device.android import LayoutUnavailable
 from ..publishing import TargetUnavailable, unique
 from ..runner import Action
 from . import wechat_dialog
@@ -31,6 +32,25 @@ def share_picker(phone, target, *, dialog=False):
 
     labels = read("zh-Hans-CN")
     names = read("en-US") if target.isascii() else labels
+    if "_" in target and target.isascii():
+        # Whole-screen OCR can erase the underscore. Recrop only plausible
+        # name rows; never use the approximation as a selection.
+        all_names = list(names)
+        for region in ((.12,.14,.58,.80),(.12,.20,.58,.70)):
+            all_names.extend(locations(png,region,min(4,phone.control.remaining()),"en-US"))
+        points=[]
+        for name,(x,y) in all_names:
+            if name not in {target,target.replace("_"," "),target.replace("_","")} or not (
+                    0<x<width*.75 and .10*height<y<.95*height):
+                continue
+            if any(abs(y-q[1])<height*.012 for q in points):
+                continue
+            top=max(0,y/height-.028)
+            for exact,pt in locations(png,(.10,top,.60,min(.053,1-top)),
+                                      min(4,phone.control.remaining()),"en-US"):
+                if exact==target and abs(pt[1]-y)<height*.022:
+                    points.append(pt)
+        names=[(name,point) for name,point in names if name!=target]+[(target,pt) for pt in points]
     return share_point(target, width, height, labels, names, dialog)
 
 
@@ -45,17 +65,27 @@ def share_point(target, width, height, labels, names, dialog):
     return send
 
 
-def registry(phone, settings):
+def registry(phone, settings, inbox_device=None):
     def open_wechat(ctx, *, account):
         if account != settings.get("profile", "main"):
             raise ProfileUnavailable
         fixed = settings.get("chooser") == "fixed"
-        if fixed:
-            x, y = settings["chooser_tap"]
         phone.start("-n", settings.get("component", "com.tencent.mm/.ui.LauncherUI"))
         if fixed:
             phone.pause(settings.get("chooser_wait_s", 0.8))
-            phone.tap(x, y)
+            try:
+                phone.require_focus("com.zte.cn.doubleapp")
+            except LayoutUnavailable:
+                # Android may reuse the already open instance without showing a chooser.
+                # Do not tap a stale coordinate on a conversation list.
+                phone.require_focus("com.tencent.mm")
+            else:
+                if settings.get("share_chooser_index") in (0,1):
+                    phone.tap(*main_instance(phone.layout(),settings["share_chooser_index"]))
+                else:
+                    phone.tap(*settings["chooser_tap"])
+                phone.pause(.45)
+                phone.require_focus("com.tencent.mm")
         return {"status": "submitted"}
 
     def share(target, *payload):
@@ -82,7 +112,12 @@ def registry(phone, settings):
                      "--grant-read-uri-permission")
 
     source = wechat_dialog.Handset(phone, open_wechat, settings)
+    from . import wechat_inbox
     return {**wechat_dialog.registry(source),
+            **({"wechat.inbox_scan": wechat_inbox.action(phone, open_wechat, settings, inbox_device),
+                "wechat.inbox_context": wechat_inbox.context_action(phone, open_wechat, settings, inbox_device),
+                "wechat.inbox_send": wechat_inbox.send_action(phone, open_wechat, settings, inbox_device, prepare_send)}
+               if inbox_device else {}),
             "wechat.open": Action(open_wechat, device=True, retry_safe=False),
             "wechat.draft": Action(partial(compose, source, settings, False),
                                    device=True, publish=True, draft=True),

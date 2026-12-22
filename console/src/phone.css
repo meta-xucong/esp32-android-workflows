@@ -66,3 +66,31 @@ dialog.connection-gate {
     .top .phone-status {font-size:.74rem;}
     .top .phone-status + .primary {font-size:.8rem;}
 }
+
+/* This local service control is also visible on the offline gate. */
+.keepalive-panel {
+    display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem 1.25rem;
+    flex:none; padding:.55rem clamp(.82rem,3vw,2.8rem); border-bottom:1px solid var(--line); background:#101c2b90;
+}
+.keepalive-panel.compact {margin-top:1rem; padding:.6rem .75rem; border:1px solid var(--line); border-radius:.7rem;}
+.keepalive-intro {display:flex; align-items:baseline; flex-wrap:wrap; gap:.2rem .75rem;}
+.keepalive-intro strong {font-size:.88rem;}
+.keepalive-panel small {color:var(--soft); font-size:.77rem;}
+.keepalive-devices {display:flex; flex-wrap:wrap; gap:.35rem 1rem;}
+.keepalive-device {display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .9rem; max-width:100%;}
+.keepalive-readout {display:flex; flex-wrap:wrap; align-items:center; gap:.22rem .65rem;}
+.keepalive-state,.keepalive-panel .keepalive-last {font-size:.82rem; line-height:1.4; color:var(--soft);}
+.keepalive-state {display:inline-flex; align-items:center; gap:.34rem; margin:0;}
+.keepalive-state i {flex:none; width:.43rem; height:.43rem; border-radius:50%; background:currentColor;}
+.keepalive-panel .keepalive-last {font-variant-numeric:tabular-nums; white-space:nowrap;}
+.keepalive-state[data-state="running"] {color:#96e5c4;}
+.keepalive-state:is([data-state="waiting"],[data-state="busy"],[data-state="error"]) {color:var(--warn);}
+.keepalive-control {display:inline-flex; flex:none; align-items:center; gap:.46rem; font-size:.82rem; line-height:1.4;}
+.keepalive-switch {
+    display:inline-flex; gap:.32rem; align-items:center; justify-content:center; min-width:3.05rem; min-height:1.9rem;
+    border:1px solid var(--line); border-radius:2rem; background:#63779335; padding:.12rem .49rem; font-size:.78rem;
+}
+.keepalive-switch span {width:.58rem; height:.58rem; border-radius:50%; background:currentColor;}
+.keepalive-switch[aria-checked="true"] {color:#a9f2da; background:#19896946; border-color:#69d7b35c;}
+.keepalive-switch:hover {border-color:currentColor;}
+.keepalive-panel > p {width:100%; margin:0;}

@@ -19,11 +19,18 @@ class WechatTests(unittest.TestCase):
         self.assertEqual(action.execute(None, account="main"), {"status": "submitted"})
         self.assertEqual(self.commands.calls, [("shell", "am start -n com.tencent.mm/.ui.LauncherUI")])
 
-    def test_chooser_uses_local_position_without_a_layout_read(self):
+    def test_chooser_only_taps_when_chooser_focus_is_confirmed(self):
         options = {"chooser": "fixed", "chooser_tap": [30, 55], "chooser_wait_s": 0}
-        registry(self.phone, options)["wechat.open"].execute(None, account="main")
-        self.assertEqual(len(self.commands.calls), 2)
-        self.assertEqual(self.commands.calls[-1], ("shell", "input tap 30 55"))
+        phone=Mock()
+        registry(phone, options)["wechat.open"].execute(None, account="main")
+        phone.tap.assert_called_once_with(30,55)
+
+    def test_already_open_wechat_does_not_tap_stale_chooser_coordinate(self):
+        from phoneflow.device.android import LayoutUnavailable
+        phone=Mock()
+        phone.require_focus.side_effect=[LayoutUnavailable(),None]
+        registry(phone,{"chooser":"fixed","chooser_tap":[30,55]})["wechat.open"].execute(None,account="main")
+        phone.tap.assert_not_called()
 
     def test_unconfigured_profile_never_launches_a_different_account(self):
         with self.assertRaises(ProfileUnavailable):
