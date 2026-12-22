@@ -22,6 +22,8 @@ HINTS = {"说点什么...", "说点什么…", "留下你的想法吧", "友善�
 class Xiaohongshu(SearchList):
     cards = staticmethod(ui.cards)
     rank = staticmethod(rank)
+    package = PACKAGE
+    check_view = staticmethod(ui.check_prompt)
     blocked_detail = None
     missing_ref = None
 
@@ -54,20 +56,21 @@ class Xiaohongshu(SearchList):
             return self.phone.layout()
         return tree
 
-    def comment_detail(self, target):
-        return self._comment_detail(target, draft=False, reveal=False)
+    def comment_detail(self,target):
+        tree,panel=self.verified_detail(target)
+        return [n for n in tree.iter("node") if n.get("package")==PACKAGE and label(n) and len(bounds(n))==4],panel
 
-    def _comment_detail(self, target, *, draft, reveal):
-        tree = self.phone.layout()
-        if self.dismiss_notification_offer(tree):tree=self.phone.layout()
+    def verified_detail(self,target,*,reveal=False):
+        tree = self.require_view(self.phone.layout())
+        if self.dismiss_notification_offer(tree):tree=self.require_view(self.phone.layout())
         profile, panel, _, video = ui.detail(tree, target["author_name"])
-        nodes = [n for n in tree.iter("node") if n.get("package") == PACKAGE and label(n)]
+        nodes = [n for n in tree.iter("node") if n.get("package") == PACKAGE and label(n) and len(bounds(n))==4]
         if not profile or not panel or not any(label(n) == target["author_name"] for n in nodes):
             raise TargetUnavailable
         if any(title_matches(target["title"], label(n)) for n in nodes
                if (not video and centre(n)[1] < self.height * .85)
                or n.get("resource-id", "").endswith("/noteContentText")):
-            return nodes, panel
+            return tree, panel
         if not video:
             # A search card may concatenate the actual headline and body.
             blocks = [n for n in nodes if n.get("text") and bounds(n)[1] < self.height * .9]
@@ -76,13 +79,13 @@ class Xiaohongshu(SearchList):
                 left, top, _, _ = bounds(body)
                 if (abs(x - left) <= self.width * .04 and 0 <= top - bottom < self.height * .09
                         and re.sub(r"\s+","",label(head)+label(body)).startswith(re.sub(r"\s+","",target["title"]))):
-                    return nodes, panel
+                    return tree, panel
             if reveal:
                 # Only after a matching author's photo has hidden the caption.
                 self.phone.swipe(self.width * .51, self.height * .72,
                                  self.width * .51, self.height * .37, 520)
                 self.phone.pause(.65)
-                return self._comment_detail(target, draft=draft, reveal=False)
+                return self.verified_detail(target,reveal=False)
         raise TargetUnavailable
 
     def reply_rows(self, target):
@@ -110,6 +113,7 @@ class Xiaohongshu(SearchList):
 
     def open_search(self, keyword):
         self.visible = None
+        self._notification_recovered = False
         self.position = 1
         url = "xhsdiscover://search/result?keyword=" + quote(keyword, safe="")
         self.phone.start("-a", "android.intent.action.VIEW", "-d", url, "-p", "com.xingin.xhs")
@@ -172,8 +176,9 @@ class Xiaohongshu(SearchList):
 
             post["comments_total"] = total
             rows = scan(self, post, scroll=scroll, parse=parse, context=context)
-            if video:
-                self.back()
+            if post.get("comment_stop")=="error":
+                self.visible,self.position=None,0
+            elif video:self.back()
             return rows
         records = {}
         expanded = set()
@@ -245,7 +250,10 @@ class Xiaohongshu(SearchList):
                 # A caption retry can reach a playing video for the first time.
                 # Correct that independent read failure in place, never search again.
                 tree = self.paused_video()
+        tree = self.require_view(tree)
         profile, panel, total, video = ui.detail(tree, ctx.item["author_name"])
+        if video and profile and not ui.video_author_matches(tree, ctx.item["author_name"]):
+            raise LayoutUnavailable
         if not profile and not panel:
             raise LayoutUnavailable
         account = self.read_profile(profile) if include_author else None
@@ -254,7 +262,7 @@ class Xiaohongshu(SearchList):
         if comment_limit:
             note["comment_limit"] = comment_limit
         rows = self.read_comments(note, panel, total, video, screens, threads, context=ctx)
-        self.back()
+        if note.get("comment_stop")!="error":self.back()
         # A stale detail can expose a count but neither the profile nor the
         # discussion. Spend only the existing retry, keeping any partial read.
         if ctx.attempt == 1 and include_author and screens and total and not account and not rows:
@@ -284,5 +292,5 @@ class Xiaohongshu(SearchList):
 class DraftNotes(Xiaohongshu):
     """Extra caption handling is limited to the non-publishing diagnostic."""
 
-    def comment_detail(self, target):
-        return self._comment_detail(target, draft=True, reveal=True)
+    def verified_detail(self,target,*,reveal=True):
+        return super().verified_detail(target,reveal=reveal)

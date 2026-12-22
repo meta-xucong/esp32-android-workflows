@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./common";
-import { online } from "./Phone";
+import { online, Unlock } from "./Phone";
 
 const running = state => state === "running" || state === "stop_requested";
 const sessionKey = device => "phoneflow/wechat-inbox/" + device;
@@ -161,13 +161,14 @@ function ContextCard({device,item,active,perform,refreshKey}) {
     const [error,setError]=useState("");
     const [saved,setSaved]=useState(false);
     const [model,setModel]=useState(null),[drafting,setDrafting]=useState(false),[generated,setGenerated]=useState(null),[note,setNote]=useState(""),[useKnowledge,setUseKnowledge]=useState(false),[scope,setScope]=useState("默认业务");
+    const [mediaUnlock,setMediaUnlock]=useState(null);
     const [inspectImage,setInspectImage]=useState(false),[inspectVoice,setInspectVoice]=useState(false),[inspectFile,setInspectFile]=useState(false);
     const query=new URLSearchParams({device,name:item.name});
     useEffect(()=>{
         if (!item.context_available) return;
         let live=true;
         api("wechat-context?"+query).then(d=>{
-            if(live){setContext(d.context);setDraft(d.context?.draft||"");setModel(d.draft_model);setSaved(false);setGenerated(null);setNote("");setInspectImage(false);setInspectVoice(false);setInspectFile(false);}
+            if(live){setContext(d.context);setDraft(d.context?.draft||"");setModel(d.draft_model);setSaved(false);setGenerated(null);setNote("");setInspectImage(false);setInspectVoice(false);setInspectFile(false);setMediaUnlock(null);setDrafting(false);}
         }).catch(e=>{if(live)setError(e.message)});
         return ()=>{live=false};
     },[device,item.name,item.context_available,refreshKey]);
@@ -177,15 +178,20 @@ function ContextCard({device,item,active,perform,refreshKey}) {
             setContext(d.context);setSaved(true);setGenerated(null);setError("");
         }catch(e){setError(e.message)}
     }
-    async function generate(){
-        if(!context)return;
-        setDrafting(true);setError("");setNote("");
-        try{
-            const d=await api("wechat-ai-draft",{device,name:item.name,revision:context.revision,expected_draft:context.draft,confirmed:true,...(inspectImage?{inspect_image:true}:{}),...(inspectVoice?{inspect_voice:true}:{}),...(inspectFile?{inspect_file:true}:{}),...(useKnowledge&&scope.trim()?{knowledge_scope:scope.trim()}:{})});
+    function receiveDraft(d){
             const preview=d.image_preview==="viewer"?"已参考核对过的大图预览。":d.image_preview==="thumbnail"?"仅参考可见缩略图，细节可能不足。":d.file_preview?"已参考文件 "+d.file_preview.read_pages+"／"+(d.file_preview.total_pages||"?")+" 页可见文字。"+(d.file_preview.truncated_text_pages?.length?"其中部分页文字受长度限制，未完整读取。":""):d.voice_preview?"已参考微信原生语音转写。"+(d.voice_preview.new_conversion?"新转写已显示，保存/发送前请重新读取原话。":""):"";
             if(d.text){setDraft(d.text);setSaved(false);setGenerated(d.knowledge_refs||[]);setNote("AI 已拟稿，请核对后保存；未发送。"+preview+(d.knowledge_refs?.length?" 已附确认资料引用。":""));}
             else setNote(preview+"AI 需要更多信息："+d.reason);
-        }catch(e){setError(e.message);}finally{setDrafting(false);}
+    }
+    async function generate(){
+        if(!context)return;
+        const body={device,name:item.name,revision:context.revision,expected_draft:context.draft,confirmed:true,...(inspectImage?{inspect_image:true}:{}),...(inspectVoice?{inspect_voice:true}:{}),...(inspectFile?{inspect_file:true}:{}),...(useKnowledge&&scope.trim()?{knowledge_scope:scope.trim()}:{})};
+        setDrafting(true);setError("");setNote("");
+        try{receiveDraft(await api("wechat-ai-draft",body));setDrafting(false);}
+        catch(e){
+            if(["locked","manual","unknown"].includes(e.phone))setMediaUnlock({name:"wechat-ai-draft",body,challenge:e.challenge,message:e.message});
+            else{setError(e.message);setDrafting(false);}
+        }
     }
     return <section className="wechat-context">
         <button className="quiet" disabled={active||drafting} onClick={()=>perform("wechat-read",{device,name:item.name})}>
@@ -211,6 +217,7 @@ function ContextCard({device,item,active,perform,refreshKey}) {
                 <button className="primary" disabled={active||drafting||!draft.trim()||draft!==context.draft||context.draft_stale||context.refresh_required}
                     onClick={()=>perform("wechat-send",{device,name:item.name,revision:context.revision,text:draft,confirm:true})}>发送给 {item.name}</button>}
         </>}
+        {mediaUnlock&&<Unlock request={mediaUnlock} ready={false} refresh={()=>{}} close={()=>{setMediaUnlock(null);setDrafting(false)}} onDone={d=>{setMediaUnlock(null);setDrafting(false);receiveDraft(d)}}/>}
         {error&&<p role="alert">{error}</p>}
     </section>
 }

@@ -31,7 +31,9 @@ def cards(root, *, counters=None):
     for node in root.iter("node"):
         if node.get("clickable") != "true" or len(node) == 0:
             continue
-        x, y, right, bottom = bounds(node)
+        rectangle=bounds(node)
+        if len(rectangle)!=4:continue
+        x, y, right, bottom = rectangle
         if not 0.36 * width < right - x < 0.59 * width or bottom - y < 0.10 * height:
             continue
         if excluded_card(node, counters):
@@ -59,6 +61,7 @@ def cards(root, *, counters=None):
                           and number(label(n)) is not None), None)
         published = next((v for v in metadata if re.fullmatch(
             r"(?:(?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2}日?|\d+(?:小时|天|分钟)前|昨天|今天|刚刚|前天)", v)), None)
+        if not title or not author or len(bounds(titles[-1]))!=4:continue
         point = centre(titles[-1])
         if point[1] < height * 0.16 or point[1] > height * 0.95:
             continue
@@ -71,19 +74,33 @@ def detail(root, author_name):
     """Extract both destinations from one detail view. Never tap a social counter by index."""
     check_prompt(root)
     _, height = size(root)
-    profile = panel = total = None
-    video = False
+    profiles, video_profiles, panels = set(), set(), set()
     for node in root.iter("node"):
+        if len(bounds(node))!=4 or node.get("package") not in (None,"","com.xingin.xhs"):continue
         description = node.get("content-desc", "")
         if description.startswith("作者") and node.get("clickable") == "true":
-            profile, video = centre(node), True
+            video_profiles.add(centre(node))
         elif node.get("text") == author_name and centre(node)[1] < height * 0.17:
-            profile = centre(node)
+            profiles.add(centre(node))
         match = re.fullmatch(r"评论\s*([\d.,万千wWkK+]+)?", description)
         if match and node.get("clickable") == "true" and centre(node)[1] > height * 0.8:
-            panel = centre(node)
-            total = number(match[1] or "")
-    return profile, panel, total, video
+            panels.add((centre(node),number(match[1] or "")))
+    chosen=video_profiles or profiles
+    profile=next(iter(chosen)) if len(chosen)==1 else None
+    panel,total=next(iter(panels)) if len(panels)==1 else (None,None)
+    return profile,panel,total,bool(video_profiles)
+
+
+def video_author_matches(root, author):
+    # New layouts may expose only a generic author control; reject an explicit
+    # conflicting name, but do not invent one from an unlabelled control.
+    names = []
+    for n in root.iter("node"):
+        if n.get("content-desc", "").startswith("作者") and n.get("clickable") == "true":
+            match = re.match(r"作者[：:]\s*(.+)", n.get("content-desc", ""))
+            if match:
+                names.append(match[1].split("，",1)[0].strip())
+    return not names or set(names) == {author}
 
 
 def public_id(root):

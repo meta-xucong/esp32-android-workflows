@@ -58,7 +58,8 @@ def source(app,body):
         raise RequestError("原作品找不到或不唯一。")
     post=choices[0]
     target={k:post[k] for k in FIELDS if k in post}
-    if not all(target.get(k) for k in ("keyword","search_screens","title","author_name")):
+    from ..adapters.cards import addressable
+    if not addressable(target):
         raise RequestError("这份记录没有足够信息重新定位原作品。请从搜索结果重新采集。")
     args={"target":target}
     comment_id=body.get("comment_id")
@@ -206,5 +207,7 @@ def status(app,body):
         if app.busy.get(alias,{}).get("run_id")==rid:
             return {"status":"running"}
         if rid in app.failures:
-            raise RequestError(app.failures[rid])
+            # No durable run or send step exists. A known launch failure is
+            # not an uncertain external submission; keep the original draft.
+            return {"status":"failed","send_state":"not_submitted","reason":app.failures[rid]}
     raise RequestError("未找到这次互动。")

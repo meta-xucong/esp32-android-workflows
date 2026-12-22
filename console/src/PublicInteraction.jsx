@@ -39,7 +39,7 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
                     timer=setTimeout(poll,900);return;
                 }
                 setOutcome(s.send_state==="submitted"?"已提交，是否显示请以平台为准。":
-                    s.send_state==="unknown"?"提交结果不确定，请到平台检查，不要再提交。":"没有提交，原草稿已保留。");
+                    s.send_state==="unknown"?"提交结果不确定，请到平台检查，不要再提交。":"没有提交，原草稿已保留。"+(s.reason?"原因："+s.reason:""));
                 setRunning(false);
                 const e=await api("public-interaction?"+query);
                 if(live)setEntry(e);

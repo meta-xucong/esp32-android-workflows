@@ -32,6 +32,22 @@ class PublicInteractionTests(unittest.TestCase):
         body={"source_run":rid,"device":"test","platform":platform,"ref":post["ref"],"kind":"comment"}
         return body,post
 
+    def test_creator_result_can_open_local_interaction_without_keyword(self):
+        self.registry.return_value=fixture_actions("douyin_creator")
+        rid=self.app.start({"preset":"douyin_creator","device":"test","params":{"creator":"演示骑手","account":"rider_demo","posts":1,"screens":1}})["run_id"]
+        self.wait()
+        reports=self.app.detail(rid)["items"]
+        self.assertTrue(reports)
+        post=reports[0];self.assertTrue(post["interaction_available"])
+        data=interaction.get(self.app,{"device":"test","source_run":rid,"platform":"douyin","ref":post["ref"],"kind":"like"})
+        self.assertEqual(data["revision"],"like")
+
+    def test_prelaunch_failure_is_not_uncertain_submission(self):
+        rid="fixture-prelaunch-failure"
+        self.app.failures[rid]="设备任务未开始"
+        status=interaction.status(self.app,{"device":"test","id":rid})
+        self.assertEqual(status,{"status":"failed","send_state":"not_submitted","reason":"设备任务未开始"})
+
     def test_local_draft_confirmation_repeat(self):
         body,post=self.sample("xhs")
         start=interaction.get(self.app,body)

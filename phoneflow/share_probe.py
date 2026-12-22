@@ -67,15 +67,18 @@ def verify(app,platform,target,tree):
 def open_panel(app,platform,target):
     phone=app.phone
     if platform=="douyin":
-        app.address_post(target)
-        app.pause_video()
-        tree=phone.layout()
-        tree=verify(app,platform,target,tree)
+        if target.get("origin")=="creator":
+            from .adapters.douyin_interactions import Interactions
+            tree,_=Interactions(app,douyin_live.PACKAGE).detail(target)
+        else:
+            app.address_post(target)
+            app.pause_video()
+            tree=phone.layout()
+            tree=verify(app,platform,target,tree)
     else:
         caption=re.split(r"[。！？!?\n]",target["title"],1)[0][:20].strip()
         app.address_post(target,recovery_keyword=caption if len(caption)>=6 else None)
-        app.comment_detail(target)
-        tree=phone.layout()
+        tree,_=app.verified_detail(target)
     package=APPS[platform][1]
     click=point(tree,package,platform)
     phone.tap(*click)
@@ -112,7 +115,8 @@ def run(work,config,alias,platform,run_id,ref):
     post=unique(p for p in data["items"] if p["platform"]==platform and p["ref"]==ref)
     fields=("platform","ref","author_name","author_ref","title","detail_title","keyword","search_screens","origin")
     target={k:post[k] for k in fields if k in post}
-    if not all(target.get(k) for k in ("platform","ref","author_name","title","keyword","search_screens")):
+    from .adapters.cards import addressable
+    if not addressable(target):
         raise TargetUnavailable
     lock=Foreground(settings["_lock_key"])
     if not lock.try_acquire():
