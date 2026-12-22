@@ -23,6 +23,8 @@
     "douyin.prepare_comment": {"kind":"publish","args":["target","text"],"outputs":["status"]},
     "douyin.prepare_reply": {"kind":"publish","args":["target","comment_ref","text"],"outputs":["status"]},
     "douyin.forward":  {"kind":"publish","args":["target","recipient"],"outputs":["status"]},
+    "douyin.message_note": {"kind":"publish","args":["recipient","text"],"outputs":["status"]},
+    "xhs.message_note": {"kind":"publish","args":["recipient","text"],"outputs":["status"]},
     "douyin.like":     {"kind":"publish","args":["target"],"outputs":["status"]},
     "douyin.favorite": {"kind":"publish","args":["target"],"outputs":["status"]},
     "douyin.comment":  {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},

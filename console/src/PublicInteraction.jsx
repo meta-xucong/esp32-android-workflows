@@ -13,13 +13,14 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
     const [entry,setEntry]=useState(null);
     const [text,setText]=useState("");
     const [pending,setPending]=useState(false);
+    const [generated,setGenerated]=useState(false);
     const [running,setRunning]=useState(false);
     const [outcome,setOutcome]=useState("");
     const [error,setError]=useState("");
     const label=kind==="like"?"点赞":kind==="reply"?"回复":forward?"转发":"评论";
     useEffect(()=>{
         let live=true;
-        setEntry(null);setError("");setOutcome("");
+        setEntry(null);setError("");setOutcome("");setGenerated(false);
         if(forward&&!recipient.trim())return;
         api("public-interaction?"+query).then(r=>{
             if(live){setEntry(r);setText(r.text||"");}
@@ -51,8 +52,17 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
         if(!entry)return;
         setPending(true);setError("");
         try{
-            const r=await api("public-draft",{...request,revision:entry.revision,text});
-            setEntry(r);setText(r.text);setOutcome("已存在此电脑，尚未公开发送。");
+            const r=await api("public-draft",{...request,revision:entry.revision,text,...(generated?{knowledge_refs:[]}:{})});
+            setEntry(r);setText(r.text);setGenerated(false);setOutcome("已存在此电脑，尚未公开发送。");
+        }catch(e){setError(e.message);}finally{setPending(false);}
+    }
+    async function generate(){
+        if(!entry)return;
+        setPending(true);setError("");
+        try{
+            const result=await api("public-ai-draft",{...request,revision:entry.revision,confirmed:true});
+            if(result.text){setText(result.text);setGenerated(true);setOutcome("AI 已拟稿，请核对后保存；尚未发送。");}
+            else setOutcome("AI 需要更多信息："+result.reason);
         }catch(e){setError(e.message);}finally{setPending(false);}
     }
     async function submit(){
@@ -75,9 +85,11 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
                 <input type="text" value={recipient} maxLength={80} placeholder="输入准确昵称" disabled={running||pending||entry?.state==="unknown"} onChange={e=>setRecipient(e.target.value)}/>
             </label>}
             {draft&&entry&&<label>本地草稿（可让当前 Codex 按已设人设拟写）
-                <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={running||entry.state==="unknown"} />
+                <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={running||pending||entry.state==="unknown"} />
             </label>}
+            {draft&&entry&&<p className="hint">{entry.draft_model?.ready?"用 "+entry.draft_model.model+" 拟稿，不会发送。"+(entry.draft_model.provider==="harness"?" 当前助手需在线。":""):"先在我的助手设置模型，或直接手写。"}</p>}
             <div className="actions">
+                {draft&&<button className="quiet" disabled={!entry?.draft_model?.ready||pending||running||entry.state==="submitted"||entry.state==="unknown"||outcome.startsWith("暂时不能确认")} onClick={generate}>{pending?"请稍候…":"AI 拟稿"}</button>}
                 {draft&&<button className="quiet" disabled={!entry||pending||running||entry.state==="unknown"||!text.trim()||text===entry.text}
                     onClick={save}>保存草稿</button>}
                 <button className="primary" disabled={!entry||pending||running||blocked||

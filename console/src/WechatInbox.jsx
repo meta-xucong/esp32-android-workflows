@@ -4,11 +4,12 @@ import { online } from "./Phone";
 
 const running = state => state === "running" || state === "stop_requested";
 const sessionKey = device => "phoneflow/wechat-inbox/" + device;
+const contentTypes={image:"图片",voice:"语音",file:"文件",video:"视频",sticker:"表情",system:"系统提示",unreadable:"无法读取的气泡"};
 
 export function ConversationMessages({context}){
     return <>
-        <p className="hint">{Number.isInteger(context.new_visible_start)?"已标出上一份已处理记录之后的可见消息。":"当前可见或近期消息。"}尚不能精确确定微信原生未读边界；请核对原话。{context.unclassified_lines>0?"部分内容无法识别发言方。":""}{context.history_gap?"前文可能不完整。":""}</p>
-            <ol>{context.messages.map((msg,i)=><li key={i}>{i===context.new_visible_start&&<p className="hint"><strong>上次已处理记录之后</strong></p>}{i===context.current_turn_start&&<p className="hint"><strong>本轮客户发言</strong></p>}<strong>{msg.speaker==="customer"?"客户":msg.speaker==="operator"?"我":"未识别"}</strong>：{msg.text||"非文字消息"}</li>)}</ol>
+        <p className="hint">{Number.isInteger(context.new_visible_start)?"已标出上一份已处理记录之后的可见消息。":"当前可见或近期消息。"}尚不能精确确定微信原生未读边界；请核对原话。{context.unclassified_lines>0?"部分内容或发言方无法识别，请核对。":""}{context.history_gap?"前文可能不完整。":""}</p>
+            <ol>{context.messages.map((msg,i)=><li key={i}>{i===context.new_visible_start&&<p className="hint"><strong>上次已处理记录之后</strong></p>}{i===context.current_turn_start&&<p className="hint"><strong>本轮客户发言</strong></p>}<strong>{msg.speaker==="customer"?"客户":msg.speaker==="operator"?"我":"未识别"}</strong>：{msg.text||(contentTypes[msg.type]||"非文字消息")+"（正文未读取）"}</li>)}</ol>
     </>;
 }
 
@@ -154,36 +155,50 @@ function ContextCard({device,item,active,perform,refreshKey}) {
     const [draft,setDraft]=useState("");
     const [error,setError]=useState("");
     const [saved,setSaved]=useState(false);
+    const [model,setModel]=useState(null),[drafting,setDrafting]=useState(false),[generated,setGenerated]=useState(null),[note,setNote]=useState(""),[useKnowledge,setUseKnowledge]=useState(false),[scope,setScope]=useState("默认业务");
     const query=new URLSearchParams({device,name:item.name});
     useEffect(()=>{
         if (!item.context_available) return;
         let live=true;
         api("wechat-context?"+query).then(d=>{
-            if(live){setContext(d.context);setDraft(d.context?.draft||"");setSaved(false);}
+            if(live){setContext(d.context);setDraft(d.context?.draft||"");setModel(d.draft_model);setSaved(false);setGenerated(null);setNote("");}
         }).catch(e=>{if(live)setError(e.message)});
         return ()=>{live=false};
     },[device,item.name,item.context_available,refreshKey]);
     async function save(){
         try{
-            const d=await api("wechat-draft",{device,name:item.name,revision:context.revision,text:draft,expected_draft:context.draft});
-            setContext(d.context);setSaved(true);setError("");
+            const d=await api("wechat-draft",{device,name:item.name,revision:context.revision,text:draft,expected_draft:context.draft,...(generated!==null?{knowledge_refs:generated}:{})});
+            setContext(d.context);setSaved(true);setGenerated(null);setError("");
         }catch(e){setError(e.message)}
     }
+    async function generate(){
+        if(!context)return;
+        setDrafting(true);setError("");setNote("");
+        try{
+            const d=await api("wechat-ai-draft",{device,name:item.name,revision:context.revision,expected_draft:context.draft,confirmed:true,...(useKnowledge&&scope.trim()?{knowledge_scope:scope.trim()}:{})});
+            if(d.text){setDraft(d.text);setSaved(false);setGenerated(d.knowledge_refs||[]);setNote("AI 已拟稿，请核对后保存；未发送。"+(d.knowledge_refs?.length?" 已附确认资料引用。":""));}
+            else setNote("AI 需要更多信息："+d.reason);
+        }catch(e){setError(e.message);}finally{setDrafting(false);}
+    }
     return <section className="wechat-context">
-        <button className="quiet" disabled={active} onClick={()=>perform("wechat-read",{device,name:item.name})}>
+        <button className="quiet" disabled={active||drafting} onClick={()=>perform("wechat-read",{device,name:item.name})}>
             {context?"重新读取会话":"读取会话"}（会标为已读）
         </button>
         {context && <>
             <ConversationMessages context={context}/>
             {context.review_reason&&<p className="warn">需要人工处理：{context.review_reason}</p>}
             <label className="wechat-scope-input">回复草稿（仅本机）
-                <textarea rows={3} value={draft} maxLength={4000} onChange={e=>{setDraft(e.target.value);setSaved(false)}} />
+                <textarea rows={3} value={draft} maxLength={4000} disabled={drafting} onChange={e=>{setDraft(e.target.value);setSaved(false)}} />
             </label>
             {context.draft_stale&&<p className="warn">{context.knowledge_stale?"引用的业务资料已变更或过期，请重新核对后拟稿。":"会话内容已变化，请根据最新原话检查旧草稿。"}</p>}
-            <button className="quiet" disabled={active||context.refresh_required} onClick={save}>保存草稿</button>
+            <p className="hint">{model?.ready&&model.allow_private?"用 "+model.model+" 拟稿，仅供核对；不会发送。"+(model.provider==="harness"?" 当前助手需在线。":""):"可在我的助手设置模型并允许选定微信文字；也可手写。"}</p>
+            {model?.ready&&model.allow_private&&<details><summary>使用业务资料（可选）</summary><label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useKnowledge} disabled={drafting} onChange={e=>setUseKnowledge(e.target.checked)}/>允许查阅选定的已确认业务资料</label>{useKnowledge&&<label>资料范围<input value={scope} maxLength={80} disabled={drafting} onChange={e=>setScope(e.target.value)}/><small>如有需要，最多增加一次模型请求；不使用其他范围。</small></label>}</details>}
+            <button className="quiet" disabled={active||drafting||context.refresh_required||!!context.send_state||!model?.ready||!model?.allow_private||useKnowledge&&!scope.trim()} onClick={generate}>{drafting?"AI 正在拟稿…":"AI 拟稿"}</button>
+            {note&&<p role="status">{note}</p>}
+            <button className="quiet" disabled={active||drafting||context.refresh_required||!!context.send_state} onClick={save}>保存草稿</button>
             {saved&&<p role="status">已保存，未发送。</p>}
             {context.send_state ? <p role="status">{context.send_state==="submitted"?"这份回复已提交":"这份回复结果不确定，请在微信核对"}</p> :
-                <button className="primary" disabled={active||!draft.trim()||draft!==context.draft||context.draft_stale||context.refresh_required}
+                <button className="primary" disabled={active||drafting||!draft.trim()||draft!==context.draft||context.draft_stale||context.refresh_required}
                     onClick={()=>perform("wechat-send",{device,name:item.name,revision:context.revision,text:draft,confirm:true})}>发送给 {item.name}</button>}
         </>}
         {error&&<p role="alert">{error}</p>}

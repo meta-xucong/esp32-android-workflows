@@ -8,6 +8,10 @@ const hhmm=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart
 const minutes=v=>{const a=v.split(":").map(Number);return a[0]*60+a[1]};
 const fmt=t=>t?new Date(t*1000).toLocaleString("zh-CN",{hour12:false}):"—";
 const num=(value,min,max)=>Math.min(max,Math.max(min,Math.round(Number(value)||min)));
+export function ModelProbeResult({result}){
+ if(!result)return null;
+ return <p role="status" className={result.ok?"hint":"warn"}>{result.ok?"连接自检通过：":"未通过："}{result.message}{Number.isFinite(result.elapsed_ms)?`（${result.elapsed_ms} 毫秒）`:""}</p>;
+}
 export function RecentPlanRuns({recent=[]}){
  return recent.length>1?<details><summary>最近运行记录（{recent.length} 条）</summary><ul>{recent.map((r,i)=><li key={r.due??i}><small>{fmt(r.due)} · {results[r.status]||r.status} · {r.reason||"本轮执行中"} · 模型 {r.used_calls} 次</small></li>)}</ul></details>:null;
 }
@@ -22,6 +26,9 @@ export function Plans({refreshKey=0}){
  const [state,setState]=useState(null),[error,fail]=useState(""),[busy,wait]=useState(false);
  const [config,setConfig]=useState({endpoint:"local://harness",model:"Dot / Codex 当前会话",provider:"harness",allow_private:false,max_output:1500});
  const [editing,edit]=useState(false),[adding,add]=useState(false),[kind,setKind]=useState("assistant");
+ const [probeBusy,setProbeBusy]=useState(false),[probe,setProbe]=useState(null);
+ const keyInput=useRef(null),[keyVersion,setKeyVersion]=useState(0),[clearKey,setClearKey]=useState(false),[useEnv,setUseEnv]=useState(false);
+ function resetKey(){if(keyInput.current)keyInput.current.value="";setKeyVersion(v=>v+1);setClearKey(false);setUseEnv(false);setProbe(null);}
  const [windowed,setWindowed]=useState(false);
  const [wake,setWake]=useState(true),[unlock,askUnlock]=useState(null);
  const [sessionPlan,setSessionPlan]=useState(null),sessionInput=useRef(null);
@@ -42,7 +49,7 @@ export function Plans({refreshKey=0}){
  async function change(body){wait(true);fail("");const sessionAuth=body.authorize_unlock===true;
    if(body.op==="cancel"||body.op==="pause"||body.op==="recovery"&&body.enabled===false)clearSessionSelection(body.id);
    try{
-   const pending=api("plans",body);if(sessionAuth)delete body.unlock_pin;
+   const pending=api("plans",body);if(sessionAuth)delete body.unlock_pin;if(body.op==="model")delete body.api_key;
    setState(await pending);return true
  }catch(e){
    if(!sessionAuth&&body.device&&["locked","manual","unknown"].includes(e.phone)){askUnlock({name:"plans",body,challenge:e.challenge,message:e.message});return false}
@@ -59,20 +66,38 @@ export function Plans({refreshKey=0}){
    }
    return change(body);
  }
+ async function testModel(){
+   if(probeBusy||config.provider!=="openai")return;
+   const selected={...config},signature=JSON.stringify(selected),keyGeneration=keyVersion;
+   const supplied=keyInput.current?.value?.trim();
+   setProbeBusy(true);setProbe(null);
+   try{setProbe({signature,keyGeneration,result:await api("model-probe",{configuration:selected,authorized:true,...(supplied?{api_key:supplied}:useEnv?{use_environment:true}:{})})});}
+   catch(e){setProbe({signature,keyGeneration,result:{ok:false,message:e.message}});}
+   finally{setProbeBusy(false);}
+ }
  function update(k,v){setForm(f=>({...f,[k]:v}));}
  if(!state)return <section className="helper-summary"><p role="status">正在查看独立 AI 计划…</p>{error&&<p role="alert">{error}</p>}</section>
  const m=state.model;
  return <section className="helper-summary knowledge-panel">
   <h2>独立 AI 计划</h2><p>电脑可在后台继续处理指定任务。默认仅分析与拟稿。微信可单独选择并授权自动回复指定联系人，超出授权范围时转人工。</p>
-  <div className="helper-row"><h3>模型连接</h3><button className="quiet" disabled={busy} onClick={()=>{if(!editing&&m.configured)setConfig({endpoint:m.endpoint,model:m.model,max_output:m.max_output,allow_private:m.allow_private,provider:m.provider||"openai"});edit(!editing);}}>{editing?"关闭设置":"设置模型"}</button></div>
+  <div className="helper-row"><h3>模型连接</h3><button className="quiet" disabled={busy} onClick={()=>{if(!editing&&m.configured)setConfig({endpoint:m.endpoint,model:m.model,max_output:m.max_output,allow_private:m.allow_private,provider:m.provider||"openai"});resetKey();edit(!editing);}}>{editing?"关闭设置":"设置模型"}</button></div>
   <p>{m.configured?(m.provider==="harness"?"本机助手交接："+m.model+"（需当前助手在线读取决策请求）":m.ready?"已配置："+m.model:"已保存接口，尚缺本机模型密钥"):"尚未配置模型，计划不会向外部发送数据。"}</p>
   {editing&&<div className="knowledge-form">
-    <label>决策方式<select value={config.provider} onChange={e=>{const provider=e.target.value;setConfig(c=>({...c,provider,endpoint:provider==="harness"?"local://harness":"",model:provider==="harness"?"Dot / Codex 当前会话":""}));}}><option value="harness">当前 Dot / Codex 会话（本机交接）</option><option value="openai">独立 API 模型</option></select></label>
-    {config.provider==="harness"?<p className="hint">等待当前助手从本机取出决策请求并返回结果，不需要 API Key；助手离线时本轮超时，不会伪造答复。</p>:<label>模型接口完整地址<input value={config.endpoint} placeholder="https://服务商/v1/chat/completions" onChange={e=>setConfig({...config,endpoint:e.target.value})}/></label>}
+    <label>决策方式<select value={config.provider} onChange={e=>{const provider=e.target.value;resetKey();setConfig(c=>({...c,provider,endpoint:provider==="harness"?"local://harness":"",model:provider==="harness"?"Dot / Codex 当前会话":""}));}}><option value="harness">当前 Dot / Codex 会话（本机交接）</option><option value="openai">独立 API 模型</option></select></label>
+    {config.provider==="harness"?<p className="hint">等待当前助手从本机取出决策请求并返回结果，不需要 API Key；助手离线时本轮超时，不会伪造答复。</p>:<label>服务商 API 地址<input value={config.endpoint} placeholder="https://服务商/v1" onChange={e=>{resetKey();setConfig({...config,endpoint:e.target.value});}}/></label>}
     <label>模型名称<input value={config.model} onChange={e=>setConfig({...config,model:e.target.value})}/></label><details><summary>模型输出上限</summary><label>每次最大输出 tokens<input type="number" min="200" max="4000" value={config.max_output} onChange={e=>setConfig({...config,max_output:num(e.target.value,200,4000)})}/></label></details>
-    {config.provider==="openai"&&<p className="hint">远程接口密钥从本机 PHONEFLOW_MODEL_API_KEY 环境变量读取，页面不保存密钥；本机模型可以无需密钥。</p>}
+    {config.provider==="openai"&&<>
+      {m.key_storage?<><label>API Key（远程模型需要）<input ref={keyInput} type="password" autoComplete="new-password" maxLength={4096} disabled={clearKey||useEnv} placeholder={m.provider==="openai"&&m.endpoint===config.endpoint&&m.key_source==="saved"?"已安全保存，留空沿用":"粘贴服务商提供的密钥"} onChange={()=>{setKeyVersion(v=>v+1);setProbe(null);}}/></label>
+      <small>密钥由当前 Windows 账户加密保护，不显示原文。保存不同接口会移除原密钥，请填写新密钥。本机模型可以不填。</small>
+      {m.provider==="openai"&&m.key_source==="saved"&&m.endpoint===config.endpoint&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={clearKey} onChange={e=>{resetKey();setClearKey(e.target.checked);}}/>删除这个已保存的密钥</label>}</>:<p className="hint">此系统暂不支持界面保存密钥，可使用本机 PHONEFLOW_MODEL_API_KEY 环境变量；本机模型可以无需密钥。</p>}
+      {m.environment_available&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useEnv} onChange={e=>{resetKey();setUseEnv(e.target.checked);}}/>明确使用本机环境变量中的密钥连接此接口</label>}
+      {m.provider==="openai"&&m.endpoint===config.endpoint&&m.key_source==="environment"&&<small>当前使用本机环境变量中的密钥，留空沿用；新接口须重新选择密钥方式。</small>}
+      <button className="quiet" disabled={probeBusy||clearKey||!config.endpoint.trim()||!config.model.trim()} onClick={testModel}>{probeBusy?"正在测试…":"测试连接（1次）"}</button>
+      <small>仅发送一条虚构测试请求，可能消耗少量接口额度，不读取微信或修改已保存设置。</small>
+      {probe?.signature===JSON.stringify(config)&&probe.keyGeneration===keyVersion&&<ModelProbeResult result={probe.result}/>}
+    </>}
     <label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={config.allow_private} onChange={e=>setConfig({...config,allow_private:e.target.checked})}/>允许所选决策方式接收已指定的微信文字会话，用于客服回复的拟稿</label>
-    <button className="primary" disabled={busy||!config.endpoint.trim()||!config.model.trim()} onClick={async()=>{if(await change({op:"model",configuration:config}))edit(false)}}>保存模型设置</button>
+    <button className="primary" disabled={busy||!config.endpoint.trim()||!config.model.trim()} onClick={async()=>{const key=keyInput.current?.value?.trim();const body={op:"model",configuration:config,...(config.provider==="openai"&&key?{api_key:key}:{}),...(config.provider==="openai"&&clearKey?{clear_key:true}:{}),...(config.provider==="openai"&&useEnv?{use_environment:true}:{})};if(await change(body)){resetKey();edit(false);}}}>保存模型设置</button><small>保存不自动发请求；若改变模型、接口或密钥，相关已启用计划需重新确认。</small>
   </div>}
   <div className="helper-row"><h3>我的计划</h3><button className="primary" disabled={busy} onClick={()=>add(!adding)}>{adding?"关闭":"新建计划"}</button></div>
   {adding&&<div className="knowledge-form">

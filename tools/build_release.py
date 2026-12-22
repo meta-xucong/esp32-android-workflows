@@ -48,7 +48,7 @@ def pack(tar_bytes, revision, timestamp, folder):
             if path.suffix.lower() in {".cmd", ".bat", ".ps1"}:
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             files[path] = data
-    version = re.search(rb'^__version__ = "([0-9]+\.[0-9]+\.[0-9]+(?:(?:-rc\.|\.dev)[0-9]+)?)"$',
+    version = re.search(rb'^__version__ = "([0-9]+\.[0-9]+\.[0-9]+(?:(?:-rc\.|\.dev)[0-9]+)?)"\r?$',
                         files[PurePosixPath("phoneflow/__init__.py")], re.MULTILINE)
     if not version:
         raise ValueError("Missing release version")

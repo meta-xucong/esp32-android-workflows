@@ -12,7 +12,7 @@ from ..publishing import TargetUnavailable, unique
 from .composer import Composer, reply_target, title_matches
 from . import douyin_ui as ui
 from .douyin_discovery import Discovery
-from .douyin_interactions import Interactions
+from .douyin_interactions import Interactions,verify_detail
 from .cards import NoteUnavailable, SearchList
 
 PACKAGE = "com.ss.android.ugc.aweme"
@@ -35,10 +35,8 @@ class Douyin(SearchList):
 
     def comment_panel(self, target):
         self.pause_video()
-        detail, panel = ui.feed(self.phone.layout())
-        if (not panel or detail["author_name"] != target["author_name"]
-                or not title_matches(target["title"], detail["title"])):
-            raise TargetUnavailable
+        _,panel=verify_detail(self.phone,PACKAGE,target,self.phone.layout())
+        if not panel:raise TargetUnavailable
         self.phone.tap(*panel)
         self.phone.pause(.8)
         return self.phone.layout()

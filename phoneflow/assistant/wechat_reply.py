@@ -5,8 +5,18 @@ REPLY_KINDS={"general","clarification","grounded"}
 
 def build_request(current,profile,approved_options=None,automatic_policy=None):
     lines=current.get("unclassified_lines",0)
-    messages=[{"speaker":m.get("speaker","unknown"),"text":m.get("text","")[:2000]}
-              for m in current.get("messages",[])[-20:] if isinstance(m,dict) and isinstance(m.get("text"),str)]
+    source=current.get("messages",[])
+    messages=[]
+    for raw in source[-20:]:
+        m=raw if isinstance(raw,dict) else {}
+        kind=m.get("type","text")
+        speaker=m.get("speaker","unknown")
+        text=m.get("text")
+        if kind=="text" and isinstance(text,str) and text.strip():
+            messages.append({"speaker":speaker,"text":text[:2000]})
+        else:
+            if kind not in {"image","voice","file","video","sticker","system","unreadable"}:kind="unreadable"
+            messages.append({"speaker":speaker,"type":kind,"text":"[非文字或未能读取的内容；内容未知]"})
     request={"phase":"wechat","goal":"根据当前可见文字拟一条待人工核对的客服回复",
              "private":True,"settings":{**profile,"shared_reply_style":records.SHARED_REPLY_STYLE},
              "items":[{"number":1,"messages":messages,
@@ -19,18 +29,30 @@ def build_request(current,profile,approved_options=None,automatic_policy=None):
                             "价格、库存、发货、退款及订单承诺须使用适用且已确认的事实；无依据先澄清或转人工",
                             "回复类型 general（非事实信息）、clarification（澄清）、grounded（依据明确事实），无法判断返回 question 或 skip"]}
     # Indices refer to the returned visible text, never to the native unread count.
-    source=current.get("messages",[])
-    if all(isinstance(m,dict) and isinstance(m.get("text"),str) for m in source):
+    if all(isinstance(m,dict) for m in source):
         offset=max(0,len(source)-20)
         for key in ("new_visible_start","current_turn_start"):
             start=current.get(key)
             if type(start) is int and offset<=start<len(source):request["items"][0][key]=start-offset
     request["reply_rules"].append("如果给出 current_turn_start，优先回答从此零基索引起的本轮客户发言，前文仅作上下文；new_visible_start 是上一已处理快照后的可见内容，不是原生精确未读边界。没有边界时不要猜测；history_gap=true 表示更早前文未完整取得，缺少关键事实则澄清或转人工。")
+    request["reply_rules"].append("带 type 的非文字或未读取消息仅说明其存在，不代表已看到图片、听到语音或读到文件。若本轮关键内容未知，只拟可供人工核对的澄清草稿或转人工，不得自称已经读取。")
     if approved_options:request["approved_reply_options"]=approved_options
     if automatic_policy:
         request["automatic_reply_policy"]=automatic_policy
         request["reply_rules"].append("只有本次回复完全符合操作者的 automatic_reply_policy 且事实与上下文确定时才标 auto_eligible=true；其他草稿可标 false 或转人工")
     return request,messages
+
+def customer_text_ready(current):
+    """Auto-submit only if the latest turn contains readable, classified text."""
+    if current.get("unclassified_lines",0):return False
+    messages=current.get("messages",[])
+    if not messages or not isinstance(messages[-1],dict) or messages[-1].get("speaker")!="customer":return False
+    for m in reversed(messages):
+        if not isinstance(m,dict):return False
+        if m.get("speaker")=="operator":break
+        if m.get("speaker")!="customer" or m.get("type","text")!="text" or not isinstance(m.get("text"),str) or not m["text"].strip():return False
+    return True
+
 
 def decide(work,request,provider,deadline,scope,can_lookup,charge,active):
     """One primary / at most one evidence-informed decision; budget caller owns charges."""

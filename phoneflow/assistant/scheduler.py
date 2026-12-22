@@ -154,7 +154,7 @@ class Scheduler:
                 if configuration is None:raise model.ModelUnavailable("尚未配置模型")
                 if spec["kind"]=="wechat" and not configuration.allow_private:raise ValueError("请先明确允许将选定微信会话用于该模型拟稿")
                 if spec["kind"]!="wechat" and configuration.allow_private: # public plan never needs private connector access
-                    configuration=model.Settings(configuration.endpoint,configuration.model,configuration.max_output,False,configuration.provider)
+                    configuration=model.Settings(configuration.endpoint,configuration.model,configuration.max_output,False,configuration.provider,configuration.credential_revision)
                 spec["model"]=asdict(configuration)
                 if session_unlock and (spec["kind"]!="wechat" or not spec.get("wake_on_due")):raise ValueError("需先开启微信锁屏恢复")
                 spec["session_unlock"]=session_unlock
@@ -276,6 +276,7 @@ class Scheduler:
             frozen=model.settings(run["spec"]["model"])
             return (active.endpoint==frozen.endpoint and active.model==frozen.model
                     and active.max_output==frozen.max_output and active.provider==frozen.provider
+                    and active.credential_revision==frozen.credential_revision
                     and (not frozen.allow_private or active.allow_private))
         except (ValueError,OSError,model.ModelUnavailable):return False
 
@@ -350,7 +351,7 @@ class Scheduler:
             cur=wx.get_context(self.work,spec["identity"],spec["account"],target)
             if (not cur or cur["revision"]!=revision or cur["draft"]!=text or cur["draft_stale"]
                     or cur["refresh_required"] or cur["knowledge_refs"]!=refs
-                    or not cur.get("messages") or cur["messages"][-1].get("speaker")!="customer"):
+                    or not wechat_reply.customer_text_ready(cur)):
                 return None
         elif text not in auto["texts"]:return None
         with database(self.work,True) as db:
@@ -404,6 +405,7 @@ class Scheduler:
         except PhoneCallStateUnknown:outcome,reason="device_wait","暂无法确认通话状态，等待恢复。"
         except ScopeChanged:outcome,reason="scope_changed","模型配置或客服范围已改变，计划暂停，需重新确认"
         except (Cancelled,model.ModelCancelled):outcome,reason="cancelled","计划已暂停或本轮已结束"
+        except model.ModelConnectionError as exc:outcome,reason="failed",model.CONNECTION_MESSAGES[exc.code]+"保留已有结果。"
         except model.ModelUnavailable:outcome,reason="failed","模型暂不可用，保留已有结果"
         except model.ModelTimeout:outcome,reason="failed","模型超时，保留已有结果"
         except model.ModelInvalid:outcome,reason="failed","模型返回无效，未写入本批"

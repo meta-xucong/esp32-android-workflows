@@ -104,6 +104,41 @@ class PublicInteractionTests(unittest.TestCase):
         self.assertEqual([(c["target"]["ref"],c["recipient"]) for c in calls],[(post["ref"],"测试联系人")])
 
 
+    def test_single_ai_draft_on_each_platform_without_phone_or_submission(self):
+        from phoneflow.console import one_shot
+        from phoneflow.assistant import model
+        from unittest.mock import Mock
+        model.save_settings(self.work,{"endpoint":"local://harness","provider":"harness","model":"fixture"})
+        for platform in ("xhs","douyin"):
+            with self.subTest(platform=platform):
+                body,post=self.sample(platform)
+                row=next(r for r in post["comments"] if r.get("commenter_name"))
+                body={**body,"kind":"reply","comment_id":row["id"],"revision":None,"confirmed":True}
+                fake=Mock()
+                fake.complete.return_value={"items":[{"number":1,"text":"测试草稿"}]}
+                with patch.object(model,"create_provider",return_value=fake),patch.object(self.app,"_enqueue",side_effect=AssertionError("unexpected phone task")):
+                    self.assertEqual(one_shot.generate(self.app,body)["text"],"测试草稿")
+                    self.assertEqual(fake.complete.call_count,1)
+                    request=fake.complete.call_args.args[0]
+                    self.assertFalse(request["private"])
+                    self.assertEqual(request["items"][0]["original_comment"]["text"],row["text"])
+                    self.assertIn("discussion",request["items"][0])
+                    with self.assertRaises(RequestError):one_shot.generate(self.app,{**body,"confirmed":False})
+                    self.assertEqual(fake.complete.call_count,1)
+                self.assertIsNone(interaction.get(self.app,body)["revision"])
+    def test_late_public_generation_does_not_replace_manual_draft(self):
+        from phoneflow.console import one_shot
+        from phoneflow.assistant import model
+        from unittest.mock import Mock
+        body,_=self.sample("xhs");body.update(revision=None,confirmed=True)
+        model.save_settings(self.work,{"endpoint":"local://harness","provider":"harness","model":"fixture"})
+        def response(*args):
+            interaction.save(self.app,{**body,"text":"operator edit"})
+            return {"items":[{"number":1,"text":"late response"}]}
+        with patch.object(model,"create_provider",return_value=Mock(complete=response)):
+            with self.assertRaises(RequestError):one_shot.generate(self.app,body)
+        self.assertEqual(interaction.get(self.app,body)["text"],"operator edit")
+
     def test_reference_change_disables_public_draft(self):
         from phoneflow.assistant import knowledge as k
         body,_=self.sample("xhs")

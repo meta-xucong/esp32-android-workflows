@@ -50,12 +50,8 @@ def panel(tree,package):
 
 def verify(app,platform,target,tree):
     if platform=="douyin":
-        post,_=douyin_live.ui.feed(tree)
-        norm=lambda v: re.sub(r"\s+","",v or "")
-        expected=target.get("detail_title")
-        if not (post["author_name"]==target["author_name"] and
-                (norm(post["title"])==norm(expected) if expected else title_matches(target["title"],post["title"]))):
-            raise TargetUnavailable
+        from .adapters.douyin_interactions import verify_detail
+        tree,_=verify_detail(app.phone,douyin_live.PACKAGE,target,tree)
     else:
         nodes=[n for n in tree.iter("node") if n.get("package")==xhs_live.PACKAGE and label(n)]
         if not any(label(n)==target["author_name"] for n in nodes):
@@ -65,6 +61,7 @@ def verify(app,platform,target,tree):
         profile,comment,_,video=xhs_live.ui.detail(tree,target["author_name"])
         if not profile or not comment:
             raise TargetUnavailable
+    return tree
 
 
 def open_panel(app,platform,target):
@@ -73,7 +70,7 @@ def open_panel(app,platform,target):
         app.address_post(target)
         app.pause_video()
         tree=phone.layout()
-        verify(app,platform,target,tree)
+        tree=verify(app,platform,target,tree)
     else:
         caption=re.split(r"[。！？!?\n]",target["title"],1)[0][:20].strip()
         app.address_post(target,recovery_keyword=caption if len(caption)>=6 else None)

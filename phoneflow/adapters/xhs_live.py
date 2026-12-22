@@ -27,7 +27,7 @@ class Xiaohongshu(SearchList):
 
     def registry(self):
         return {
-            **Composer(self, "xhs", PACKAGE, HINTS).registry(),
+            **Composer(self, "xhs", PACKAGE, None).registry(),
             **Likes(self).registry(),
             "xhs.search": Action(self.search, "items", device=True),
             "xhs.comments": Action(self.comments, device=True),
@@ -35,11 +35,31 @@ class Xiaohongshu(SearchList):
             "xhs.review": Action(self.review, "notes", device=True),
         }
 
+    def dismiss_notification_offer(self,tree):
+        nodes=[n for n in tree.iter("node") if n.get("package")==PACKAGE and label(n)]
+        if not {"允许通知","打开推送通知","及时收到你更多感兴趣的内容","取消","确认"}<={label(n) for n in nodes}:
+            return False
+        cancel=unique(n for n in nodes if label(n)=="取消" and n.get("clickable")=="true" and len(bounds(n))==4)
+        self.phone.tap(*centre(cancel))
+        self.phone.pause(.45)
+        return True
+
+    def address_post(self,target,*,recovery_keyword=None):
+        self._notification_recovered=False
+        return super().address_post(target,recovery_keyword=recovery_keyword)
+
+    def address_tree(self,tree):
+        if not getattr(self,"_notification_recovered",False) and self.dismiss_notification_offer(tree):
+            self._notification_recovered=True
+            return self.phone.layout()
+        return tree
+
     def comment_detail(self, target):
         return self._comment_detail(target, draft=False, reveal=False)
 
     def _comment_detail(self, target, *, draft, reveal):
         tree = self.phone.layout()
+        if self.dismiss_notification_offer(tree):tree=self.phone.layout()
         profile, panel, _, video = ui.detail(tree, target["author_name"])
         nodes = [n for n in tree.iter("node") if n.get("package") == PACKAGE and label(n)]
         if not profile or not panel or not any(label(n) == target["author_name"] for n in nodes):
@@ -48,21 +68,21 @@ class Xiaohongshu(SearchList):
                if (not video and centre(n)[1] < self.height * .85)
                or n.get("resource-id", "").endswith("/noteContentText")):
             return nodes, panel
-        if draft and not video:
-            # A card may concatenate a short headline and the first sentence.
+        if not video:
+            # A search card may concatenate the actual headline and body.
             blocks = [n for n in nodes if n.get("text") and bounds(n)[1] < self.height * .9]
             for head, body in zip(blocks, blocks[1:]):
                 x, _, _, bottom = bounds(head)
                 left, top, _, _ = bounds(body)
                 if (abs(x - left) <= self.width * .04 and 0 <= top - bottom < self.height * .09
-                        and title_matches(target["title"], label(head) + label(body))):
+                        and re.sub(r"\s+","",label(head)+label(body)).startswith(re.sub(r"\s+","",target["title"]))):
                     return nodes, panel
             if reveal:
                 # Only after a matching author's photo has hidden the caption.
                 self.phone.swipe(self.width * .51, self.height * .72,
                                  self.width * .51, self.height * .37, 520)
                 self.phone.pause(.65)
-                return self._comment_detail(target, draft=True, reveal=False)
+                return self._comment_detail(target, draft=draft, reveal=False)
         raise TargetUnavailable
 
     def reply_rows(self, target):

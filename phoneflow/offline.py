@@ -72,7 +72,7 @@ def registry(snapshot):
                         draft=name in {"wechat.draft", "douyin.prepare_comment", "douyin.prepare_reply"})
            for name in ("wechat.send", "wechat.draft", "wechat.send_draft", "wechat.share_image",
                         "douyin.prepare_comment", "douyin.prepare_reply", "douyin.like", "douyin.favorite",
-                        "wechat.share_file", "douyin.comment", "douyin.reply", "xhs.comment", "xhs.reply", "xhs.like", "xhs.forward", "douyin.forward")},
+                        "wechat.share_file", "douyin.comment", "douyin.reply", "xhs.comment", "xhs.reply", "xhs.like", "xhs.forward", "douyin.forward", "douyin.message_note", "xhs.message_note")},
         "douyin.browse": Action(partial(douyin.browse, posts=data.get("douyin", [])), "items", retry_safe=False),
         "douyin.interests": Action(partial(douyin.interests, posts=data.get("douyin", [])), "items", retry_safe=False),
         "douyin.creator": Action(partial(douyin.creator, posts=data.get("douyin", [])), "items"),

@@ -3,7 +3,7 @@ from functools import partial
 import re
 
 from ..device.text_input import prepare_text
-from ..device.views import bounds, centre, size
+from ..device.views import bounds, centre, size, label
 from ..publishing import TargetUnavailable, unique
 from ..runner import Action
 from . import douyin_ui as ui
@@ -34,6 +34,54 @@ def check_target(target):
             or not all(target.get(k) for k in ("ref", "title", "author_name", "search_screens"))
             or not target.get("author_ref" if target.get("origin") == "creator" else "keyword")):
         raise TargetUnavailable
+
+
+def norm_title(value):
+    return re.sub(r"\s+","",value or "")
+
+
+def folded_prefix(value):
+    # A literal 展开 suffix with an ellipsis is the only recognized collapsed form.
+    match=re.fullmatch(r"(.+?)(?:\.{3}|…+)展开",norm_title(value))
+    return match[1] if match and len(match[1])>=12 else None
+
+
+def expanded_title_matches(value,expected):
+    # Douyin's expanded description adds a separate publish-date suffix.
+    # Remove only a delimited date, never an arbitrary tail or short prefix.
+    value=re.sub(r"\s{2,}(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d{4}-\d{2}-\d{2})\s*$","",value or "")
+    return norm_title(value)==norm_title(expected)
+
+
+def verify_detail(phone,package,target,tree):
+    """Verify the exact caption, expanding a proven collapsed caption only if needed."""
+    expected=target.get("detail_title") or target["title"]
+    post,panel=ui.feed(tree)
+    if not post["title"] or post["author_name"]!=target["author_name"]:raise TargetUnavailable
+    if norm_title(post["title"])==norm_title(expected):return tree,panel
+    prefix=folded_prefix(post["title"])
+    if not prefix or not norm_title(expected).startswith(prefix):raise TargetUnavailable
+    node=unique(n for n in tree.iter("node") if n.get("package")==package and ui.rid(n)=="desc"
+                and n.get("clickable")=="true" and n.get("enabled")!="false" and len(bounds(n))==4
+                and label(n)==post["title"])
+    phone.tap(*centre(node));phone.pause(.45)
+    phone.require_focus(package)
+    expanded=phone.layout()
+    nodes=[n for n in expanded.iter("node") if n.get("package")==package and label(n)]
+    # Observed details overlay has author/description and recommended content.
+    # It has no reaction buttons. Confirm the overlay before any Back.
+    authors=[n for n in nodes if ui.rid(n)=="g6i" and label(n)==target["author_name"]]
+    descriptions=[n for n in nodes if ui.rid(n)=="g5k" and n.get("clickable")=="true"]
+    if len(authors)!=1 or len(descriptions)!=1 or not any(label(n)=="相关推荐" for n in nodes):
+        raise TargetUnavailable
+    exact=expanded_title_matches(label(descriptions[0]),expected)
+    phone.key("BACK");phone.pause(.4);phone.require_focus(package);phone.key("MEDIA_PAUSE");phone.pause(.35)
+    restored=phone.layout()
+    current,panel=ui.feed(restored)
+    if not exact or current["author_name"]!=target["author_name"] or not (
+            norm_title(current["title"])==norm_title(expected) or folded_prefix(current["title"])==prefix):
+        raise TargetUnavailable
+    return restored,panel
 
 
 def reaction(tree, package, kind):
@@ -79,12 +127,7 @@ class Interactions:
             self.app.address_post(target)
             self.app.pause_video()
             tree = self.phone.layout()
-        post, panel = ui.feed(tree)
-        expected = target.get("detail_title") or target["title"]
-        if (post["author_name"] != target["author_name"] or not post["title"]
-                or re.sub(r"\s+", "", post["title"]) != re.sub(r"\s+", "", expected)):
-            raise TargetUnavailable
-        return tree, panel
+        return verify_detail(self.phone,self.package,target,tree)
 
     def react(self, ctx, *, kind, target):
         tree, _ = self.detail(target)

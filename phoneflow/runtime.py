@@ -18,7 +18,7 @@ class DeviceMismatch(Exception):
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None,
-            recover_device=None, binding=None, reserved_id=None):
+            recover_device=None, binding=None, reserved_id=None, recover_screen=None):
     control = control or Control()
     start, previous = time.monotonic(), control.metrics.copy()
     cpu_start = time.process_time()
@@ -90,7 +90,7 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                     from . import stress
                     actions = {k: a for k, a in actions.items() if k in stress.ACTIONS and not a.publish}
                 runner = Runner(store, run_id, work_dir, actions, saved, control,
-                                foreground, permit=permit, mode=mode, recover_device=recover_device, fence=fence)
+                                foreground, permit=permit, mode=mode, recover_device=recover_device, fence=fence, recover_screen=recover_screen)
                 try:
                     if "repair" in snapshot:
                         control.deadline = min(control.deadline, time.monotonic() + snapshot["repair"]["seconds"])

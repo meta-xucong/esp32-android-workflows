@@ -111,7 +111,8 @@ def context(app, body):
     data=wechat_inbox.get_context(app.work,device,account,name)
     if data:
         data["send_state"]=submission(app,device,account,name,data["revision"])
-    return {"context":data,"profiles":records.preferences(app.work,"profiles",{})}
+    from .one_shot import model_view
+    return {"context":data,"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
 
 def draft(app, body):

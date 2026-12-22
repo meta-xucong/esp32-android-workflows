@@ -281,6 +281,47 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(rows,[{"speaker":"customer","text":"同一条"},{"speaker":"customer","text":"同一条"}])
         self.assertEqual(missed,0)
 
+    def test_visual_empty_bubble_keeps_unknown_content_in_order(self):
+        from phoneflow.adapters.wechat_context_visual import extract,join_older
+        w,h=400,800
+        data=bytearray(bytes((17,17,17,255))*(w*h))
+        for start,end in ((250,285),(315,350),(380,410)):
+            for y in range(start,end):
+                for x in range(69,200):
+                    pos=4*(y*w+x);data[pos:pos+4]=bytes((44,44,44,255))
+        rows,missed=extract(w,h,[("先看一下",(130,265)),("再确认",(130,395))],data)
+        self.assertEqual(rows,[{"speaker":"customer","text":"先看一下"},
+                               {"speaker":"customer","type":"unreadable","text":None},
+                               {"speaker":"customer","text":"再确认"}])
+        self.assertEqual(missed,1)
+        self.assertIsNone(join_older([{"speaker":"operator","text":"前文"}]+rows[:2],rows))
+
+    def test_visual_media_cards_never_pass_thumbnail_ocr_as_customer_text(self):
+        from phoneflow.adapters.wechat_context_visual import extract
+        w,h=400,800
+        data=bytearray(bytes((17,17,17,255))*(w*h))
+        def box(l,t,r,b,color):
+            raw=bytes((*color,255))*(r-l)
+            for y in range(t,b):
+                i=4*(y*w+l);data[i:i+len(raw)]=raw
+        # File card contains a filename and download status; image thumbnails
+        # contain printed words which must not become chat messages.
+        box(12,110,52,150,(80,110,140));box(63,110,308,200,(44,44,44))
+        box(348,245,388,285,(100,120,140));box(190,245,337,365,(230,230,230))
+        box(12,465,52,505,(80,110,140));box(63,465,158,505,(44,44,44))
+        box(12,525,52,565,(80,110,140));box(63,525,217,675,(148,100,160))
+        lines=[("附件.xlsx",(130,135)),("37KB未下载",(130,175)),
+               ("截图内的旧字",(260,290)),("改成12件",(110,482)),("图片里的字",(150,610))]
+        rows,missed=extract(w,h,lines,data)
+        self.assertEqual(rows,[{"speaker":"customer","type":"file","text":None},
+                               {"speaker":"operator","type":"image","text":None},
+                               {"speaker":"customer","text":"改成12件"},
+                               {"speaker":"customer","type":"image","text":None}])
+        self.assertEqual(missed,0)
+        record={"messages":rows,"unclassified_lines":0}
+        self.assertEqual(inbox.visible_customer_turn(record),2)
+        self.assertIsNone(inbox.new_after_handled(record,record))
+
     def test_context_revision_and_old_draft_preserved(self):
         from phoneflow.adapters.wechat_inbox import store_context,get_context,save_draft
         with TemporaryDirectory() as tmp:

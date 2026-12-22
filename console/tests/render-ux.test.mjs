@@ -18,7 +18,7 @@ const {Detail} = await server.ssrLoadModule("/src/Detail.jsx");
 const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
-const {SessionUnlockOption,RecentPlanRuns} = await server.ssrLoadModule("/src/Plans.jsx");
+const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
 const {ConversationMessages} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
@@ -253,7 +253,7 @@ test("微信本轮消息标注与未知边界明确区分",()=>{
     assert.match(known,/尚不能精确确定微信原生未读边界/);
     const unknown=render(ConversationMessages,{context:{messages,unclassified_lines:1,history_gap:true}});
     assert.doesNotMatch(unknown,/本轮客户发言|上次已处理记录之后/);
-    assert.match(unknown,/部分内容无法识别发言方/);
+    assert.match(unknown,/部分内容或发言方无法识别/);
     assert.match(unknown,/前文可能不完整/);
 });
 
@@ -264,3 +264,16 @@ test("后台近期运行记录区分等待、失败与已扫描",()=>{
  assert.match(html,/等待手机恢复.*手机锁屏等待/s);assert.match(html,/已完成有限范围扫描/);
  assert.doesNotMatch(render(RecentPlanRuns,{recent:[]}),/最近运行记录/);
 });
+
+
+test("模型连接诊断显示安全结果及耗时，不将协议自检当生产就绪",()=>{
+ const ok=render(ModelProbeResult,{result:{ok:true,message:"合成请求成功；不是长期可用性验收。",elapsed_ms:140}});
+ assert.match(ok,/连接自检通过.*不是长期可用性验收.*140 毫秒/s);
+ const bad=render(ModelProbeResult,{result:{ok:false,message:"模型服务拒绝认证，请检查密钥或访问权限。",elapsed_ms:3}});
+ assert.match(bad,/未通过.*检查密钥/s);assert.doesNotMatch(bad,/连接自检通过/);
+});
+
+ test("微信媒体占位显示已知类型与未读取，不冒充内容",()=>{
+ const html=render(ConversationMessages,{context:{messages:[{speaker:"customer",type:"voice",text:null},{speaker:"customer",type:"unreadable",text:null}],unclassified_lines:1}});
+ assert.match(html,/语音（正文未读取）/);assert.match(html,/无法读取的气泡（正文未读取）/);assert.match(html,/部分内容或发言方无法识别/);
+ });

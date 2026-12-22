@@ -52,6 +52,40 @@ class Phone:
     def pause(self,_):pass
 
 class ForwardTests(unittest.TestCase):
+    def test_xhs_recent_chip_is_exact_and_deferred(self):
+        tree=panel(X);frame=tree.find("node")
+        strip=node(frame,X,"RecyclerView","[0,1000][1000,1300]")
+        wrap=node(strip,X,"Button","[100,1000][280,1300]","test")
+        real=node(wrap,X,"ViewGroup","[100,1000][280,1300]",click=True)
+        node(real,X,"TextView","[110,1180][270,1240]","test")
+        phone=Phone(confirm("test"))
+        with patch.object(share_probe,"open_panel",return_value=tree):
+            send=f.Forward(SimpleNamespace(phone=phone),"xhs",X).prepare(None,target={"platform":"xhs"},recipient="test")
+        self.assertEqual(phone.taps,[])
+        send()
+        self.assertEqual(phone.taps,[(190,1150),(675,1125)])
+        node(strip,X,"Button","[400,1000][580,1300]","test")
+        with self.assertRaises(TargetUnavailable):f.xhs_recent(tree,X,"test")
+
+    def test_xhs_inline_confirm_requires_one_recipient_and_blank_note(self):
+        root,frame=base(X)
+        node(frame,X,"TextView","[400,1100][600,1200]","\u5206\u4eab\u81f3")
+        for i,name in enumerate(("test","\u9080\u8bf7\u597d\u53cb")):
+            chip=node(frame,X,"Button",f"[{100+i*210},1250][{280+i*210},1500]",name)
+            node(chip,X,"TextView",f"[{110+i*210},1400][{270+i*210},1460]",name)
+        node(frame,X,"EditText","[60,1530][700,1720]","\u8ddf\u670b\u53cb\u8bf4\u70b9\u4ec0\u4e48\u5427\u2026",True)
+        node(frame,X,"TextView","[40,1800][960,1950]","\u53d1\u9001",True)
+        self.assertEqual(f.xhs_confirm(root,X,"test"),(500,1875))
+        node(frame,X,"Button","[600,1250][780,1500]","other")
+        with self.assertRaises(TargetUnavailable):f.xhs_confirm(root,X,"test")
+    def test_duplicate_semantic_wrapper_is_not_a_second_control(self):
+        root,frame=base(X)
+        wrap=node(frame,X,"Button","[100,1500][300,1750]","\u79c1\u4fe1\u597d\u53cb")
+        real=node(wrap,X,"ViewGroup","[100,1500][300,1750]",click=True)
+        node(real,X,"TextView","[120,1670][280,1730]","\u79c1\u4fe1\u597d\u53cb")
+        self.assertEqual(f.option(root,X,"\u79c1\u4fe1\u597d\u53cb"),(200,1625))
+        node(frame,X,"Button","[400,1500][600,1750]","\u79c1\u4fe1\u597d\u53cb")
+        with self.assertRaises(TargetUnavailable):f.option(root,X,"\u79c1\u4fe1\u597d\u53cb")
     def test_douyin_click_is_deferred_and_bound_to_exact_row(self):
         phone=Phone(picker(P,["同名带尾巴","测试联系人"]))
         adapter=f.Forward(SimpleNamespace(phone=phone),"douyin",P)

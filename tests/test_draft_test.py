@@ -159,7 +159,7 @@ class DraftTests(unittest.TestCase):
         self.scripted("xhs", "comment", hint="回复 @其他人：")
         self.assertEqual(self.run_case()["stage"], "editor")
 
-    def test_photo_caption_recovery_is_bounded_and_diagnostic_only(self):
+    def test_photo_caption_split_is_verified_but_scroll_remains_diagnostic_only(self):
         target = {"author_name": SAMPLE_AUTHOR, "title": TITLE + " 映着群山倒影的湖面"}
         hidden = detail("xhs").replace(TITLE.encode(), b"")
         body = '<node package="com.xingin.xhs" text="映着群山倒影的湖面" bounds="[10,970][500,1200]"/>'
@@ -167,7 +167,8 @@ class DraftTests(unittest.TestCase):
                                       body.encode() + b'<node package="com.xingin.xhs" text="' + "说点".encode())
         for cls, reads, success in ((DraftNotes, [hidden, b"", split], True),
                                     (DraftNotes, [hidden, b"", hidden], False),
-                                    (DraftNotes, [split], True), (Xiaohongshu, [split], False)):
+                                    (DraftNotes, [split], True), (Xiaohongshu, [split], True),
+                                    (Xiaohongshu, [hidden], False)):
             fake = Scripted(*reads)
             app = cls(Android(fake, Control()), {})
             app.width, app.height = 1000, 2000

@@ -8,7 +8,7 @@ from uuid import uuid4
 from phoneflow import entry, runtime, workflows
 from phoneflow.adapters import douyin_ui as ui
 from phoneflow.adapters.douyin_live import Douyin, PACKAGE
-from phoneflow.adapters.douyin_interactions import Interactions, address, reaction
+from phoneflow.adapters.douyin_interactions import Interactions, address, reaction,verify_detail
 from phoneflow.device.commands import Control, CommandTimeout
 from phoneflow.publishing import Permit, TargetUnavailable
 from test_douyin_strategy import screen
@@ -124,6 +124,28 @@ class InteractionTests(unittest.TestCase):
             self.assertEqual(first["unknown" if name == "favorite" else "submitted"], 1)
             self.assertEqual(self.run_permit(name, grant)["errors"], {"request_used": 1})
             self.phone.tap.assert_called_once_with(890, 460)
+
+    def test_collapsed_caption_verifies_full_author_and_text_before_reaction(self):
+        expected="这是一段长度足够的完整公开作品标题以及唯一尾部"
+        target={**TARGET,"title":expected}
+        prefix=expected[:16]
+        collapsed=detail(title=prefix+"... 展开")
+        node=next(n for n in collapsed.iter("node") if ui.rid(n)=="desc")
+        node.set("package",PACKAGE);node.set("clickable","true")
+        def overlay(text):
+            return screen(f'<node package="{PACKAGE}" resource-id="g6i" text="测试" bounds="[20,200][160,300]"/>'
+                          f'<node package="{PACKAGE}" resource-id="g5k" text="{text}    10月06日" clickable="true" bounds="[20,400][800,500]"/>'
+                          f'<node package="{PACKAGE}" text="相关推荐" bounds="[200,600][600,700]"/>')
+        self.phone.layout.side_effect=[overlay(expected),collapsed]
+        restored,panel=verify_detail(self.phone,PACKAGE,target,collapsed)
+        self.assertIs(restored,collapsed)
+        self.phone.tap.assert_called_once_with(400,1275)
+        self.phone.key.assert_any_call("BACK")
+        self.phone.tap.reset_mock();self.phone.key.reset_mock()
+        self.phone.layout.side_effect=[overlay(prefix+"另一条不同作品"),collapsed]
+        with self.assertRaises(TargetUnavailable):verify_detail(self.phone,PACKAGE,target,collapsed)
+        self.phone.tap.assert_called_once_with(400,1275)  # only expand, never a reaction
+        self.phone.key.assert_any_call("BACK")
 
     def test_wrong_title_wrong_post_and_feed_are_never_replaced(self):
         self.phone.layout.return_value = detail(title="公开作品的另一条")
