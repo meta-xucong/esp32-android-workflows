@@ -148,6 +148,9 @@ class SearchList:
             self.scroll(direction)
         raise NoteUnavailable
 
+    def address_tree(self,tree):
+        return tree
+
     def address_post(self, target, *, recovery_keyword=None):
         """Find a specific author and title again, never use previously saved coordinates."""
         keyword = target["keyword"]
@@ -157,7 +160,7 @@ class SearchList:
             for screen in range(min(6, budget)):
                 if screen:
                     self.scroll(1)
-                tree = self.phone.layout()
+                tree = self.address_tree(self.phone.layout())
                 self.width, self.height = size(tree)
                 candidates = [(post, point) for post, point in self.cards(tree)
                               if target["ref"] in (post["ref"], post.get("legacy_ref"))]

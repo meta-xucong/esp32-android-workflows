@@ -29,3 +29,38 @@ class XhsLikeTests(unittest.TestCase):
             for x in range(15,30):
                 i=(y*w+x)*4;data[i:i+4]=bytes((35,40,200,255))
         self.assertFalse(hollow(w,h,data,box))
+
+class XhsSplitCaptionTests(unittest.TestCase):
+    def test_short_headline_and_body_verify_exact_card_prefix(self):
+        from unittest.mock import Mock,patch
+        from phoneflow.adapters.xhs_live import Xiaohongshu
+        package="com.xingin.xhs"
+        def tree(body):
+            root=ET.Element("hierarchy")
+            b=ET.SubElement(root,"node",{"bounds":"[0,0][1000,2000]"})
+            ET.SubElement(b,"node",{"package":package,"text":"作者甲","bounds":"[100,100][250,150]"})
+            ET.SubElement(b,"node",{"package":package,"text":"风景好看","bounds":"[40,1300][950,1380]"})
+            ET.SubElement(b,"node",{"package":package,"text":body,"bounds":"[40,1410][950,1700]"})
+            return root
+        phone=Mock();app=Xiaohongshu(phone,{});app.width=1000;app.height=2000
+        target={"author_name":"作者甲","title":"风景好看 这是实际原文以及唯一完整的标题"}
+        with patch("phoneflow.adapters.xhs_live.ui.detail",return_value=((1,2),(3,4),None,False)):
+            phone.layout.return_value=tree("这是实际原文以及唯一完整的标题 后面更多正文")
+            nodes,panel=app.comment_detail(target)
+            self.assertEqual(panel,(3,4));phone.swipe.assert_not_called()
+            phone.layout.return_value=tree("这是实际原文以及完全不同的另一条")
+            with self.assertRaises(TargetUnavailable):app.comment_detail(target)
+            phone.swipe.assert_not_called()
+
+    def test_notification_offer_only_cancel_and_only_once_in_search(self):
+        from unittest.mock import Mock
+        from phoneflow.adapters.xhs_live import Xiaohongshu
+        root=ET.Element("hierarchy");base=ET.SubElement(root,"node",{"bounds":"[0,0][1000,2000]"})
+        for word,clickable in (("允许通知",False),("打开推送通知",False),("及时收到你更多感兴趣的内容",False),("取消",True),("确认",True)):
+            ET.SubElement(base,"node",{"package":"com.xingin.xhs","text":word,"clickable":str(clickable).lower(),
+                                       "bounds":"[100,100][200,200]" if word=="取消" else "[700,100][900,200]"})
+        phone=Mock();app=Xiaohongshu(phone,{})
+        self.assertIs(app.address_tree(root),phone.layout.return_value)
+        phone.tap.assert_called_once_with(150,150)
+        self.assertIs(app.address_tree(root),root)
+        phone.tap.assert_called_once()
