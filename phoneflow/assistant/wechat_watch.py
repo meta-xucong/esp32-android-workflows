@@ -372,7 +372,7 @@ def drive(sch,run,provider):
             from ..console.wechat_inbox import request_id
             with open_store(sch.work) as db:
                 fresh=not db.dispatched("adb",request_id(spec["identity"],spec["account"],name,current["revision"]))
-        last_customer=bool(messages and messages[-1].get("speaker")=="customer")
+        last_customer=wechat_reply.customer_text_ready(current)
         if not stop.is_set() and spec.get("auto") and fresh and last_customer:
             # A model may finish after the screen locks. Avoid consuming a send grant
             # merely because the authorized wake/unlock is not currently available.

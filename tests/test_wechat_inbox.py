@@ -281,6 +281,21 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(rows,[{"speaker":"customer","text":"同一条"},{"speaker":"customer","text":"同一条"}])
         self.assertEqual(missed,0)
 
+    def test_visual_empty_bubble_keeps_unknown_content_in_order(self):
+        from phoneflow.adapters.wechat_context_visual import extract,join_older
+        w,h=400,800
+        data=bytearray(bytes((17,17,17,255))*(w*h))
+        for start,end in ((250,285),(315,350),(380,410)):
+            for y in range(start,end):
+                for x in range(69,200):
+                    pos=4*(y*w+x);data[pos:pos+4]=bytes((44,44,44,255))
+        rows,missed=extract(w,h,[("先看一下",(130,265)),("再确认",(130,395))],data)
+        self.assertEqual(rows,[{"speaker":"customer","text":"先看一下"},
+                               {"speaker":"customer","type":"unreadable","text":None},
+                               {"speaker":"customer","text":"再确认"}])
+        self.assertEqual(missed,1)
+        self.assertIsNone(join_older([{"speaker":"operator","text":"前文"}]+rows[:2],rows))
+
     def test_context_revision_and_old_draft_preserved(self):
         from phoneflow.adapters.wechat_inbox import store_context,get_context,save_draft
         with TemporaryDirectory() as tmp:

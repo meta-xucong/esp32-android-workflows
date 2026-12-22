@@ -115,11 +115,12 @@ def get(app,body):
     post=args["target"]
     comment=args.get("comment_ref")
     from ..assistant import records
+    from .one_shot import model_view
     return {"key":key,"platform":platform,"kind":kind,
             "target":{"title":post["title"],"author":post["author_name"],
                       **({"comment":comment["text"],"commenter":comment.get("commenter_name") or ""} if comment else {}),
                       **({"recipient":args["recipient"]} if kind=="forward" else {})},
-            **current(app,key,kind),"profiles":records.preferences(app.work,"profiles",{})}
+            **current(app,key,kind),"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
 
 def save(app,body):

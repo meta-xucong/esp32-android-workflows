@@ -1,6 +1,7 @@
 """Independent, replaceable model decision provider. Never imports phone operations."""
 from dataclasses import dataclass,replace
 import json
+import base64
 import os
 import time
 from urllib.parse import urlsplit
@@ -60,9 +61,10 @@ class Settings:
     max_output: int=1500
     allow_private: bool=False
     provider: str="openai"
+    credential_revision: str=""
 
 def settings(obj):
-    if not isinstance(obj,dict) or not set(obj)<={"endpoint","model","max_output","allow_private","provider"}:
+    if not isinstance(obj,dict) or not set(obj)<={"endpoint","model","max_output","allow_private","provider","credential_revision"}:
         raise ValueError("模型配置格式错误")
     provider=obj.get("provider","openai")
     if provider not in {"openai","harness"}:raise ValueError("未识别的模型连接方式")
@@ -79,42 +81,133 @@ def settings(obj):
             or url.scheme=="http" and url.hostname not in {"localhost","127.0.0.1","::1"}):
             raise ValueError("仅支持 HTTPS 或本机 HTTP 模型接口")
         if not url.path.rstrip("/").endswith("/chat/completions"):
-            raise ValueError("请输入完整的 chat/completions 接口")
+            path=url.path.rstrip("/")
+            if not path:endpoint=endpoint.strip().rstrip("/")+"/v1/chat/completions"
+            elif path.endswith("/v1"):endpoint=endpoint.strip().rstrip("/")+"/chat/completions"
+            else:raise ValueError("请填写服务商提供的 API 地址（例如 https://服务商/v1）或完整 chat/completions 接口")
+        else:endpoint=endpoint.strip().rstrip("/")
     cap=obj.get("max_output",1500)
     if type(cap) is not int or not 200<=cap<=4000:raise ValueError("模型输出上限不合法")
     private=obj.get("allow_private",False)
     if type(private) is not bool:raise ValueError("私有内容授权无效")
-    return Settings(endpoint.strip(),model.strip(),cap,private,provider)
+    revision=obj.get("credential_revision","")
+    if not isinstance(revision,str) or len(revision)>64:raise ValueError("模型密钥版本无效")
+    return Settings(endpoint.strip(),model.strip(),cap,private,provider,revision)
 
 def config_path(work):
     return Path(work)/".local"/"assistant-model.json"
 
-def save_settings(work,obj):
+def read_config(work):
+    p=config_path(work)
+    if not p.exists():raise ModelUnavailable("尚未配置独立 AI")
+    obj=json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(obj,dict):raise ModelUnavailable("模型配置无法读取")
+    blob=obj.pop("protected_key",None)
+    return settings(obj),blob
+
+
+def valid_key(key):
+    if not isinstance(key,str) or not key.strip() or len(key)>4096 or any(not 33<=ord(c)<=126 for c in key.strip()):
+        raise ValueError("请输入有效的 API Key")
+    return key.strip()
+
+
+def dpapi(data,endpoint,*,decrypt=False):
+    """Windows current-user DPAPI; no plaintext fallback on any platform."""
+    if os.name!="nt":raise ModelUnavailable("当前系统不支持页面保存密钥，请使用本机环境变量")
+    import ctypes as c
+    from ctypes import wintypes as w
+    class Blob(c.Structure):
+        _fields_=[("size",w.DWORD),("data",c.POINTER(c.c_ubyte))]
+    def blob(value):
+        buffer=(c.c_ubyte*len(value)).from_buffer_copy(value)
+        return Blob(len(value),buffer),buffer
+    raw,raw_buffer=blob(data)
+    entropy,entropy_buffer=blob(("PhoneFlow/API/"+endpoint).encode())
+    result=Blob()
+    crypt=c.windll.crypt32
+    fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    fn.argtypes=[c.POINTER(Blob),c.c_void_p,c.POINTER(Blob),c.c_void_p,c.c_void_p,w.DWORD,c.POINTER(Blob)]
+    fn.restype=w.BOOL
+    try:
+        if not fn(c.byref(raw),None,c.byref(entropy),None,None,1,c.byref(result)):
+            raise ModelUnavailable("无法使用当前 Windows 账户保护或读取模型密钥")
+        return c.string_at(result.data,result.size)
+    finally:
+        c.memset(raw_buffer,0,len(data))
+        if result.data:
+            c.memset(result.data,0,result.size)
+            free=c.windll.kernel32.LocalFree;free.argtypes=[c.c_void_p];free.restype=c.c_void_p
+            free(c.cast(result.data,c.c_void_p))
+
+
+def save_settings(work,obj,*,api_key=None,clear_key=False,use_environment=None):
     from dataclasses import asdict
     config=settings(obj)
+    if config.credential_revision:raise ValueError("密钥版本由程序管理")
+    if (type(clear_key) is not bool or use_environment is not None and type(use_environment) is not bool
+        or sum((clear_key,api_key is not None,use_environment is True))>1):raise ValueError("密钥操作无效")
+    if config.provider!="openai" and (api_key is not None or clear_key or use_environment is True):raise ValueError("本机助手无需 API Key")
+    try:old,protected=read_config(work)
+    except (OSError,ValueError,ModelUnavailable):old,protected=None,None
+    same=old is not None and old.provider==config.provider=="openai" and old.endpoint==config.endpoint
+    if api_key is not None:
+        key=valid_key(api_key)
+        protected=base64.b64encode(dpapi(key.encode(),config.endpoint)).decode("ascii")
+        config=replace(config,credential_revision=uuid4().hex)
+    elif use_environment is True:
+        protected=None
+    elif clear_key or (not same and (use_environment is False or old is not None and old.credential_revision)):
+        protected=None
+        if config.provider=="openai":config=replace(config,credential_revision=uuid4().hex)
+    elif same:
+        config=replace(config,credential_revision=old.credential_revision)
+    else:protected=None
+    data=asdict(config)
+    if protected and config.credential_revision:data["protected_key"]=protected
     p=config_path(work);p.parent.mkdir(parents=True,exist_ok=True)
     tmp=p.with_name("assistant-model-"+uuid4().hex+".tmp")
     try:
-        tmp.write_text(json.dumps(asdict(config),ensure_ascii=False),encoding="utf-8")
+        tmp.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
         tmp.replace(p)
     finally:
         tmp.unlink(missing_ok=True)
     return config
 
+
 def load_settings(work):
-    p=config_path(work)
-    if not p.exists():raise ModelUnavailable("尚未配置独立 AI")
-    return settings(json.loads(p.read_text(encoding="utf-8")))
+    return read_config(work)[0]
+
+
+def configured_key(work,config):
+    # An explicitly saved or cleared key never falls back to an environment
+    # key. The encrypted value is bound to the normalized exact endpoint.
+    if not config.credential_revision:return os.environ.get(KEY_ENV) or ""
+    active,protected=read_config(work)
+    if active.endpoint!=config.endpoint or active.credential_revision!=config.credential_revision:
+        raise ModelUnavailable("模型密钥配置已经变化")
+    if not protected:return ""
+    try:return valid_key(dpapi(base64.b64decode(protected,validate=True),config.endpoint,decrypt=True).decode())
+    except (ValueError,TypeError):raise ModelUnavailable("已保存的模型密钥不可读取，请重新填写") from None
+
 
 def status(work):
     try:
-        config=load_settings(work)
+        config,protected=read_config(work)
     except (OSError,ValueError,ModelUnavailable):
-        return {"configured":False,"ready":False}
+        return {"configured":False,"ready":False,"key_storage":os.name=="nt","environment_available":bool(os.environ.get(KEY_ENV))}
     local=config.provider=="harness" or urlsplit(config.endpoint).hostname in {"localhost","127.0.0.1","::1"}
-    return {"configured":True,"ready":local or bool(os.environ.get(KEY_ENV)),
+    source="none"
+    if config.provider=="openai":
+        try:
+            key=configured_key(work,config)
+            if key:source="saved" if protected else "environment"
+        except (OSError,ValueError,ModelUnavailable):source="unavailable"
+    return {"configured":True,"ready":source!="unavailable" and (local or source in {"saved","environment"}),
             "endpoint":config.endpoint,"model":config.model,"max_output":config.max_output,
-            "allow_private":config.allow_private,"provider":config.provider}
+            "allow_private":config.allow_private,"provider":config.provider,
+            "key_source":source,"key_storage":os.name=="nt","environment_available":bool(os.environ.get(KEY_ENV))}
+
 
 class OpenAIModel:
     def __init__(self,config,key=None):
@@ -215,14 +308,14 @@ def validate(response,phase,numbers):
     return output
 
 
-def probe(config,*,timeout=12):
+def probe(config,*,timeout=12,key=None):
     """One explicit synthetic request; never read device, customer, or saved model data."""
     started=time.monotonic()
     if config.provider!="openai":code="harness"
     else:
         try:
             # Same production transport/decision contract, capped just for diagnosis.
-            adapter=OpenAIModel(replace(config,max_output=200,allow_private=False))
+            adapter=OpenAIModel(replace(config,max_output=200,allow_private=False),key=key)
             sample={"phase":"wechat","private":False,"goal":"虚构连接自检：对演示问候生成一条简短草稿，不请求事实，不执行其他操作。","items":[{"number":1,"messages":[{"speaker":"customer","text":"你好，这是虚构测试。"}]}]}
             answer=validate(adapter.complete(sample,started+timeout),"wechat",{1})[0]
             code="ok" if "text" in answer and answer.get("auto_eligible") is not True else "invalid"
@@ -238,4 +331,4 @@ def create_provider(work,config,active=lambda:True):
     if config.provider=="harness":
         from .harness import HarnessModel
         return HarnessModel(work,config,active)
-    return OpenAIModel(config)
+    return OpenAIModel(config,key=configured_key(work,config))

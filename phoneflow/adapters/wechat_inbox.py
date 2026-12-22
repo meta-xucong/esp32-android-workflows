@@ -200,7 +200,7 @@ def known_messages(data):
     if data.get("unclassified_lines",0):return None
     rows=data.get("messages",[])
     if not rows or any(not isinstance(m,dict) or m.get("speaker") not in {"customer","operator"}
-                      or not isinstance(m.get("text"),str) or not m["text"].strip() for m in rows):return None
+                      or m.get("type","text")!="text" or not isinstance(m.get("text"),str) or not m["text"].strip() for m in rows):return None
     return [(m["speaker"],m["text"]) for m in rows]
 
 

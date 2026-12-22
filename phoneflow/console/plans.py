@@ -1,4 +1,5 @@
 """Console configures bounded public assistant and explicitly scoped WeChat plans."""
+import os
 from ..assistant import records,model,wechat_watch
 from .. import live
 from ..assistant.scheduler import Scheduler,ScopeChanged
@@ -48,18 +49,30 @@ def launch_worker(app):
     url=getattr(app,"unlock_broker_url",None)
     return launch(app.work,broker_url=url) if url else launch(app.work)
 
-def probe(body):
-    if set(body)!={"configuration","authorized"} or body.get("authorized") is not True:
+def probe(app,body):
+    if not {"configuration","authorized"}<=set(body)<={"configuration","authorized","api_key","use_environment"} or body.get("authorized") is not True:
         raise RequestError("请确认仅发送一条虚构测试请求。")
-    try:config=model.settings(body["configuration"])
-    except ValueError as exc:raise RequestError(str(exc)) from None
-    return model.probe(config)
+    try:
+        config=model.settings(body["configuration"])
+        if config.credential_revision:raise ValueError("密钥版本由程序管理")
+        use_env=body.get("use_environment",False)
+        if type(use_env) is not bool or use_env and "api_key" in body:raise ValueError("请选择一种密钥方式")
+        if config.provider!="openai" and ("api_key" in body or use_env):raise ValueError("本机助手无需 API Key")
+        if "api_key" in body:key=model.valid_key(body["api_key"])
+        elif use_env:key=os.environ.get(model.KEY_ENV) or ""
+        else:
+            try:old=model.load_settings(app.work)
+            except (ValueError,OSError,model.ModelUnavailable):old=None
+            # Only reuse the saved credential for its exact endpoint.
+            key=model.configured_key(app.work,old) if old and old.provider==config.provider=="openai" and old.endpoint==config.endpoint else ""
+    except (ValueError,model.ModelUnavailable) as exc:raise RequestError(str(exc)) from None
+    return model.probe(config,key=key)
 
 def change(app,body):
     op=body.get("op"); sch=Scheduler(app.work)
     try:
         if op=="model":
-            model.save_settings(app.work,body.get("configuration"))
+            model.save_settings(app.work,body.get("configuration"),api_key=body.get("api_key"),clear_key=body.get("clear_key",False),use_environment=body.get("use_environment",False))
             sch.pause_changed_model()
             if hasattr(app,"session_unlocks"):app.session_unlocks.clear()
         elif op=="create":

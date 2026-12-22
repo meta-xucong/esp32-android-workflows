@@ -48,14 +48,22 @@ def extract(w,h,lines,data,limit=20):
                 missed+=1
             continue
         grouped.setdefault(matches[0],[]).append(text.strip())
-    rows=[{"speaker":side,"text":"\n".join(values)} for (side,top,bottom),values in
-          sorted(grouped.items(),key=lambda item:item[0][1])]
+    # An actual detected bubble without readable characters is not an empty
+    # conversation or a known image/voice. Keep an explicit placeholder.
+    rows=[]
+    for side,top,bottom in sorted(((side,top,bottom) for side,items in bands.items()
+                                   for top,bottom in items),key=lambda item:item[1]):
+        values=grouped.get((side,top,bottom))
+        if values:rows.append({"speaker":side,"text":"\n".join(values)})
+        else:rows.append({"speaker":side,"type":"unreadable","text":None});missed+=1
     return rows[-limit:],missed
 
 
 def join_older(older,newer):
     """Join adjacent, completely classified text pages only with unique overlap."""
     if not older or not newer or older==newer:return None
+    if any(m.get("type","text")!="text" or not isinstance(m.get("text"),str) or not m["text"].strip()
+           for m in older+newer):return None
     overlaps=[]
     for n in range(2,min(len(older),len(newer))+1):
         if older[-n:]==newer[:n]:overlaps.append(n)

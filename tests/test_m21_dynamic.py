@@ -33,6 +33,22 @@ class ReplyContract(unittest.TestCase):
         self.assertEqual(req["items"][0]["new_visible_start"],1)
         self.assertEqual(req["items"][0]["unread_boundary"],"unknown")
 
+    def test_media_placeholder_keeps_position_and_cannot_auto_submit_current_turn(self):
+        rows=[{"speaker":"operator","text":"请发资料"},
+              {"speaker":"customer","type":"image","text":None},
+              {"speaker":"customer","type":"voice","text":None},
+              {"speaker":"customer","text":"就这个"}]
+        current={"messages":rows,"unclassified_lines":0}
+        req,visible=wechat_reply.build_request(current,{})
+        self.assertEqual(len(visible),4)
+        self.assertEqual(visible[1]["type"],"image")
+        self.assertEqual(visible[2]["type"],"voice")
+        self.assertIn("内容未知",visible[2]["text"])
+        self.assertFalse(wechat_reply.customer_text_ready(current))
+        self.assertTrue(wechat_reply.customer_text_ready({"messages":rows+[{"speaker":"operator","text":"收到"},{"speaker":"customer","text":"谢谢"}]}))
+        self.assertFalse(wechat_reply.customer_text_ready({"messages":[rows[-1]],"unclassified_lines":1}))
+        self.assertFalse(wechat_reply.customer_text_ready({"messages":[rows[1]]}))
+
     def test_expired_data_is_never_passed_and_grounded_claim_without_refs_rejected(self):
         doc=knowledge.stage(self.work,"A","B款交期","虚构",facts=[{"key":"B款发货日","value":"2000-01-01"}],valid_until=(date.today()-timedelta(days=1)).isoformat())
         knowledge.change(self.work,"A",doc["id"],"confirm")
@@ -116,6 +132,22 @@ class DynamicAuthorization(unittest.TestCase):
             self.assertEqual(self.sch.tick(lambda _:provider)["outcome"],"partial")
             self.assertEqual(submit.call_count,1)
         self.assertEqual(self.sch.get(p["id"])["send_status"],{"submitted":1})
+
+    def test_media_conversation_retains_draft_but_does_not_spend_send_grant(self):
+        self.enable()
+        data={"messages":[{"speaker":"customer","type":"image","text":None},{"speaker":"customer","text":"看图"}],"unclassified_lines":0}
+        def phone(work,spec,stop,seconds,target=None):
+            if target:wx.store_context(work,"fake-device","main",target,data)
+            else:wx.mark(work,"fake-device","main",{"测试":(1,"unread")})
+            return True
+        provider=Mock();provider.complete.return_value={"items":[{"number":1,"text":"方便用文字补充吗","reply_kind":"clarification","auto_eligible":True}]}
+        with patch.object(wechat_watch,"check_ready",return_value=True),patch.object(wechat_watch,"do_phone",side_effect=phone),patch.object(wechat_watch,"unchanged"),patch.object(wechat_watch,"send_approved") as submit:
+            result=self.sch.tick(lambda _:provider)
+            self.assertEqual(result["outcome"],"partial")
+            submit.assert_not_called()
+        current=wx.get_context(self.work,"fake-device","main","测试")
+        self.assertEqual(current["draft"],"方便用文字补充吗")
+        self.assertEqual(self.sch.get(self.p["id"])["sent_attempts"],0)
 
     def test_dynamic_uses_same_adapter_only_when_explicit(self):
         self.enable()

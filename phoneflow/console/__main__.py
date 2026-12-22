@@ -143,9 +143,12 @@ class LocalHandler(BaseHTTPRequestHandler):
                 sch=Scheduler(app.work)
                 run=sch.active_run(body["plan"],body["run"],body["epoch"])
                 return self.result({"status":app.session_unlocks.perform(sch,app.access,run) if run else "authorization_required"})
+            if action in {"public-ai-draft","wechat-ai-draft"}:
+                from .one_shot import generate
+                return self.result(generate(app,body,private=action=="wechat-ai-draft"))
             if action=="model-probe":
                 from .plans import probe
-                return self.result(probe(body))
+                return self.result(probe(app,body))
             if action=="plans":
                 from .plans import change
                 return self.result(change(app,body))
