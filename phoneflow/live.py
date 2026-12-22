@@ -32,6 +32,7 @@ def registry(phone, apps, inbox_device=None):
         return {"status": "submitted"}
 
     from .adapters.forward import Forward
+    from .adapters.private_note import registry as note_registry
     dy=Douyin(phone, apps.get("douyin", {}))
     xhs=Xiaohongshu(phone, apps.get("xhs", {}))
     return {
@@ -39,8 +40,10 @@ def registry(phone, apps, inbox_device=None):
         **wechat.registry(phone, apps.get("wechat", {}), inbox_device),
         **dy.registry(),
         **Forward(dy,"douyin","com.ss.android.ugc.aweme").registry(),
+        **note_registry(phone,"douyin","com.ss.android.ugc.aweme"),
         **xhs.registry(),
         **Forward(xhs,"xhs","com.xingin.xhs").registry(),
+        **note_registry(phone,"xhs","com.xingin.xhs"),
         "android.settings": Action(settings, device=True),
         "android.home": Action(home, device=True),
         "android.back": Action(back, device=True, retry_safe=False),
@@ -135,8 +138,10 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
             result[permit.action]=replace(original,execute=guarded)
         return result
 
+    from .assistant.screen_recovery import ScreenRecovery
     return runtime.execute(
         work_dir, snapshot=snapshot, run_id=run_id, reserved_id=reserved_id, mode="adb", alias=alias,
+        recover_screen=ScreenRecovery(phone,work_dir),
         build_actions=actions,
         control=control, foreground=Foreground(settings["_lock_key"]), permit=permit, part=part,
         binding=settings["_binding"],

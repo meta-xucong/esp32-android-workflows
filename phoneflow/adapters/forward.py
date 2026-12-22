@@ -29,8 +29,21 @@ def ancestor(node, links, package):
 
 def option(tree, package, word):
     links=parents(tree)
-    return unique({centre(ancestor(n,links,package)) for n in tree.iter("node")
-                   if n.get("package")==package and label(n)==word and len(bounds(n))==4})
+    matches=[n for n in tree.iter("node")
+             if n.get("package")==package and label(n)==word and len(bounds(n))==4]
+    points=set()
+    for n in matches:
+        try:
+            candidate=ancestor(n,links,package)
+        except TargetUnavailable:
+            # XHS may expose an unclickable semantic Button wrapper around
+            # the real clickable ViewGroup and its duplicate text label.
+            descendants=set(n.iter("node"))-{n}
+            nested=[m for m in matches if m in descendants]
+            if not nested:raise
+            continue
+        points.add(centre(candidate))
+    return unique(points)
 
 
 def search_field(tree,package):
@@ -69,6 +82,30 @@ def recipient_row(tree,package,platform,name):
     return unique(candidates)
 
 
+def xhs_recent(tree,package,name):
+    # Observed native share panel: a compact recent-recipient Button wraps
+    # a clickable ViewGroup. Only accept a unique named chip, not a search
+    # match, another platform share target, or the generic private picker.
+    links=parents(tree)
+    w,h=size(tree)
+    option(tree,package,"\u79c1\u4fe1\u597d\u53cb")
+    wrappers=[n for n in tree.iter("node") if n.get("package")==package
+              and n.get("class","").endswith("Button") and label(n)==name
+              and len(bounds(n))==4]
+    if not wrappers:return None
+    wrapper=unique(wrappers)
+    l,t,r,b=bounds(wrapper)
+    parent=links.get(wrapper)
+    if not (parent is not None and parent.get("class","").endswith("RecyclerView")
+            and .06*w<r-l<.35*w and h*.40<t<b<=h):
+        raise TargetUnavailable
+    match=unique(n for n in wrapper.iter("node") if n.get("package")==package
+                 and n.get("class","").endswith("TextView") and label(n)==name)
+    candidate=ancestor(match,links,package)
+    if candidate not in set(wrapper.iter("node")):raise TargetUnavailable
+    return centre(candidate)
+
+
 def final_point(row,package):
     # The observed Douyin private share sheet has one labeled share button per row.
     links=parents(row)
@@ -79,10 +116,29 @@ def final_point(row,package):
     return centre(node)
 
 
+def xhs_inline_confirm(tree,package,name):
+    w,h=size(tree)
+    nodes=[n for n in tree.iter("node") if n.get("package")==package and len(bounds(n))==4]
+    heading=unique(n for n in nodes if label(n)=="\u5206\u4eab\u81f3" and centre(n)[1]>h*.45)
+    field=unique(n for n in nodes if n.get("class","").endswith("EditText") and centre(n)[1]>h*.55
+                 and label(n)=="\u8ddf\u670b\u53cb\u8bf4\u70b9\u4ec0\u4e48\u5427\u2026")
+    button=unique(n for n in nodes if label(n)=="\u53d1\u9001" and clickable(n,package)
+                  and centre(n)[1]>h*.85 and bounds(n)[2]-bounds(n)[0]>w*.7)
+    chips=[n for n in nodes if n.get("class","").endswith("Button")
+           and bounds(n)[1]>bounds(heading)[1] and bounds(n)[3]<bounds(field)[1]
+           and .06*w<bounds(n)[2]-bounds(n)[0]<.35*w]
+    # Only the recipient and Invite Friend may be present. This state arises
+    # after one exact recent chip was tapped; more chips require verification.
+    if sorted(label(n) for n in chips)!=sorted([name,"\u9080\u8bf7\u597d\u53cb"]):raise TargetUnavailable
+    return centre(button)
+
+
 def xhs_confirm(tree,package,name):
     # Accept a named confirmation dialog, not a generic '发送' found on another screen.
     # If this build instead uses a multi-select sheet, retain unknown until a real
     # single-recipient confirmation can be positively identified.
+    try:return xhs_inline_confirm(tree,package,name)
+    except TargetUnavailable:pass
     width,height=size(tree)
     names=[n for n in tree.iter("node") if n.get("package")==package and label(n)==name and len(bounds(n))==4]
     send=[n for n in tree.iter("node") if n.get("package")==package and label(n) in {"发送","发送(1)","发送（1）"}
@@ -118,6 +174,11 @@ class Forward:
         if not valid_recipient(recipient) or not isinstance(target,dict) or target.get("platform")!=self.platform:
             raise TargetUnavailable
         tree=open_panel(self.app,self.platform,target)
+        if self.platform=="xhs":
+            recent=xhs_recent(tree,self.package,recipient)
+            if recent is not None:
+                # Selecting may send immediately; reserve before touching.
+                return self.xhs_dispatch(recent,recipient)
         self.phone.tap(*option(tree,self.package,"私信" if self.platform=="douyin" else "私信好友"))
         self.phone.pause(.7)
         tree=self.phone.layout()
@@ -143,7 +204,9 @@ class Forward:
         # A selection may itself send on some versions: reserve the request
         # before the first recipient tap. A missing confirmation is unknown,
         # not a reason to retry or try a second contact.
-        pt=centre(row)
+        return self.xhs_dispatch(centre(row),recipient)
+
+    def xhs_dispatch(self,pt,recipient):
         def dispatch():
             self.phone.tap(*pt)
             self.phone.pause(.65)

@@ -88,7 +88,7 @@ def item_ref(item, fields=None):
 class Runner:
     def __init__(self, store: Store, run_id: str, work_dir: Path, actions: dict[str, Action],
                  saved: dict[tuple[str, str], Outcome], control: Control, foreground: Foreground,
-                 *, permit=None, mode="mock", recover_device=None, fence=None):
+                 *, permit=None, mode="mock", recover_device=None, fence=None, recover_screen=None):
         self.fence = fence
         self.store = store
         self.run_id = run_id
@@ -107,6 +107,7 @@ class Runner:
         self.input_keys = None
         self.permit, self.mode = permit, mode
         self.recover_device = recover_device
+        self.recover_screen = recover_screen
 
     def record(self, step, key, result, *, input_key=None):
         if self.paused and result.status in {"completed", "skipped"}:
@@ -116,6 +117,20 @@ class Runner:
         self.store.save(self.run_id, step, key, result, reply_id=reply_id, input_key=input_key)
         self.results[step["id"], key] = result
         return result.output
+
+    def invoke(self,step,action,ctx,args):
+        try:
+            return action.execute(ctx,**args)
+        except (StopRequested,BudgetExpired,UserActionRequired,DeviceOffline):
+            raise
+        except Exception as exc:
+            # All publishing here is still preparation. No recovery hook is
+            # ever called after the durable claim or during dispatch().
+            if (self.recover_screen and action.device and (action.retry_safe or action.publish)
+                    and self.recover_screen(step["action"],exc)):
+                self.control.remaining()
+                return action.execute(ctx,**args)
+            raise
 
     def perform(self, step, action, scope, key="-"):
         previous = self.results.get((step["id"], key))
@@ -173,7 +188,7 @@ class Runner:
             try:
                 started = time.monotonic_ns()
                 try:
-                    output = action.execute(ctx, **args)
+                    output = self.invoke(step,action,ctx,args)
                 finally:
                     phase = "export_us" if step["action"].startswith("report.") else "execution_us"
                     self.control.metrics[phase] += (time.monotonic_ns() - started) // 1000
@@ -240,7 +255,7 @@ class Runner:
             return self.reuse_or_skip(step, key)
         ctx = Context(self.output_dir, key, 1, self.control, scope.get("item"))
         try:
-            dispatch = action.execute(ctx, **args)
+            dispatch = self.invoke(step,action,ctx,args)
             if not callable(dispatch):
                 raise TypeError
         except (StopRequested, BudgetExpired, DeviceOffline, UserActionRequired):
