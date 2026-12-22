@@ -238,7 +238,7 @@ def send_approved(sch,run,name,revision,text,stop,seconds):
         try:unchanged(sch.work,spec)
         except Exception:return False
         cur=wx.get_context(sch.work,spec["identity"],spec["account"],name)
-        return bool(cur and cur["revision"]==revision and cur["draft"]==text and not cur["draft_stale"])
+        return bool(cur and cur.get("handling_state") not in {"send_unknown","handoff","no_reply","handled","reopened"} and cur["revision"]==revision and cur["draft"]==text and not cur["draft_stale"])
     state="not_submitted"
     for attempt in range(2):
         if not check():break
@@ -296,7 +296,7 @@ def drive(sch,run,provider):
         activated=datetime.fromtimestamp(spec.get("activated_at") or spec["start"],UTC).isoformat(timespec="seconds")
         candidates=[]
         for item in wx.pending(sch.work,spec["identity"],spec["account"],set(spec["names"])):
-            if item["state"]=="send_unknown" or item["seen"]<activated:continue
+            if item["state"] in {"send_unknown","handoff","reopened"} or item["seen"]<activated:continue
             if item["seen"]<seen_since:
                 prior=wx.get_context(sch.work,spec["identity"],spec["account"],item["name"])
                 if prior and prior.get("draft") and not prior.get("draft_stale") and not prior.get("refresh_required"):continue
@@ -320,7 +320,7 @@ def drive(sch,run,provider):
     for item in candidates[:spec["max_items"]]:
         if stop.is_set():raise Cancelled()
         if used>=spec["max_calls"]:break
-        if item["state"]=="send_unknown":continue
+        if item["state"] in {"send_unknown","handoff","reopened"}:continue
         # Visual unread candidates are always provisional. The context reader
         # independently opens only the exact name and verifies the chat title.
         name=item["name"]
@@ -331,7 +331,7 @@ def drive(sch,run,provider):
         if resume and (not current or current["revision"]!=resume["revision"] or current["draft"]!=resume["draft"]
                        or current["draft_stale"] or current["refresh_required"]):
             return "partial","复核后原上下文已变化，不能自动提交旧稿。"
-        if (not current or current.get("refresh_required")
+        if (not current or current.get("handling_state") in {"send_unknown","handoff","no_reply","handled","reopened"} or current.get("refresh_required")
                 or not resume and current.get("draft") and not current.get("draft_stale")):continue
         reason=current.get("review_reason","")
         if reason:

@@ -35,7 +35,7 @@ def send(app,body):
     _,_,name=selected(app,body)
     revision,text=body.get("revision"),body.get("text")
     current=wechat_inbox.get_context(app.work,device,account,name)
-    if (body.get("confirm") is not True or not current or current["revision"]!=revision or
+    if (body.get("confirm") is not True or not current or wechat_inbox.manual_state(current.get("handling_state")) or current["revision"]!=revision or
             current["draft_stale"] or current["refresh_required"] or current["draft"]!=text or not isinstance(text,str) or not text.strip()):
         raise RequestError("请先核对当前原话、保存草稿，并确认发送。")
     if submission(app,device,account,name,revision):
@@ -78,7 +78,8 @@ def inbox(app, alias):
     items=wechat_inbox.pending(app.work,device,account,names)
     return {"account":account,"names":names,"items":[{**i,"context_available":bool(
         wechat_inbox.get_context(app.work,device,account,i["name"]))} for i in items],
-        "handled":wechat_inbox.pending(app.work,device,account,names,handled=True)}
+        "handled":[{**i,"revision":(wechat_inbox.get_context(app.work,device,account,i["name"]) or {}).get("revision")}
+                   for i in wechat_inbox.pending(app.work,device,account,names,handled=True)]}
 
 
 def save(app, body):
@@ -101,9 +102,37 @@ def selected(app, body):
 
 def manual(app,body):
     device,account,name=selected(app,body)
-    if not wechat_inbox.pending(app.work,device,account,{name}):
+    if any(i["state"]=="no_reply" for i in wechat_inbox.pending(app.work,device,account,{name},handled=True)):
+        raise RequestError("此会话已标记无需回复，请在已处理列表恢复待办。")
+    items=wechat_inbox.pending(app.work,device,account,{name})
+    if any(i["state"]=="handoff" for i in items):
+        raise RequestError("此会话已转人工，请点击恢复待办。")
+    if not items:
         wechat_inbox.mark(app.work,device,account,{name:(None,"manual")})
     return inbox(app,body.get("device"))
+
+
+def disposition(app,body):
+    alias=body.get("device");device,account,name=selected(app,body)
+    opts,binding,_,_=target(app,alias)
+    settings,_,_=live.binding(opts["config"],alias)
+    operation=body.get("operation");revision=body.get("revision");state=body.get("expected_state");seen=body.get("expected_seen")
+    if (not isinstance(operation,str) or operation not in {"handoff","no_reply","reopen"} or not isinstance(state,str)
+            or (revision is None and (operation=="no_reply" or not isinstance(seen,str)))
+            or (revision is not None and not isinstance(revision,str))):
+        raise RequestError("请选择当前会话的处理方式。")
+    with app.lock:
+        if alias in app.busy:raise RequestError("手机任务正在执行，请先完成或停止任务。")
+        if settings["_binding"]!=binding:raise RequestError("设备绑定已变化。")
+        lease=live.Foreground(settings["_lock_key"])
+        if not lease.try_acquire():raise RequestError("手机任务正在执行，请稍后再试。")
+        try:
+            if revision is not None and submission(app,device,account,name,revision):
+                raise RequestError("该回复已提交或结果不确定，请勿改变其处理状态。")
+            try:wechat_inbox.disposition(app.work,device,account,name,revision,state,operation,seen)
+            except (ValueError,LookupError):raise RequestError("会话内容或处理状态已变化，请刷新并核对新消息。") from None
+        finally:lease.release()
+    return inbox(app,alias)
 
 
 def context(app, body):
@@ -115,7 +144,8 @@ def context(app, body):
         from ..assistant.wechat_media import image_index,attachment_index
         options=app.access.binding(body.get("device"))
         settings,_,_=live.binding(options["config"],body.get("device"))
-        visual=settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"
+        visual=(settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"
+                and not wechat_inbox.manual_state(data.get("handling_state")))
         data["image_preview_available"]=visual and image_index(data) is not None
         data["voice_preview_available"]=visual and attachment_index(data,"voice") is not None
         data["file_preview_available"]=visual and attachment_index(data,"file") is not None
@@ -198,6 +228,8 @@ def draft(app, body):
     revision,text=body.get("revision"),body.get("text")
     if not isinstance(revision,str) or not isinstance(text,str) or len(text)>4000:
         raise RequestError("请填写本次回复草稿。")
+    if submission(app,device,account,name,revision):
+        raise RequestError("该回复已提交或提交结果不确定，不能覆盖原草稿。")
     try:
         wechat_inbox.save_draft(app.work,device,account,name,revision,text,body.get("knowledge_refs"),body.get("expected_draft"))
     except LookupError:
@@ -214,8 +246,9 @@ def start(app, body, *, read=False):
     args={"account":account}
     if read:
         _,_,name=selected(app,body)
-        if not wechat_inbox.pending(app.work,device,account,{name}):
-            raise RequestError("该会话没有待回复记录。")
+        items=wechat_inbox.pending(app.work,device,account,{name})
+        if not items or wechat_inbox.manual_state(items[0]["state"]):
+            raise RequestError("该会话没有可读取的待办，请先恢复处理。")
         args["target"]=name
     frozen = {"wechat_inbox_identity": device, "flow": {"version": 1, "name": CONTEXT if read else WORKFLOW, "params": {}, "steps": [
         {"id": "unread", "action": "wechat.inbox_context" if read else "wechat.inbox_scan", "args": args}]}}

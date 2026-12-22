@@ -31,14 +31,14 @@ def generate(app,body,*,private=False):
         from ..adapters import wechat_inbox as store
         ident,account,name=wx.selected(app,body)
         before=store.get_context(app.work,ident,account,name)
-        if (not before or before["refresh_required"] or before["revision"]!=body.get("revision")
+        if (not before or store.manual_state(before.get("handling_state")) or before["refresh_required"] or before["revision"]!=body.get("revision")
             or before["draft"]!=body.get("expected_draft") or wx.submission(app,ident,account,name,before["revision"])):
             raise RequestError("请重新读取并核对当前会话。")
         request,_=wechat_reply.build_request(before,profile(app.work))
         def unchanged():
             try:
                 current=store.get_context(app.work,ident,account,name)
-                return (wx.selected(app,body)==(ident,account,name) and current and not current["refresh_required"]
+                return (wx.selected(app,body)==(ident,account,name) and current and not store.manual_state(current.get("handling_state")) and not current["refresh_required"]
                         and current["revision"]==before["revision"] and current["draft"]==before["draft"]
                         and not wx.submission(app,ident,account,name,before["revision"]))
             except (ValueError,LookupError,RequestError):return False

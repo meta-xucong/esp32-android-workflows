@@ -155,11 +155,11 @@ def mark(work, device, account, flags):
             # even when the new message text is identical to the previous one.
             db.execute("""UPDATE customer_context SET refresh_required=1
                 WHERE device=? AND account=? AND name=? AND EXISTS(
-                SELECT 1 FROM unread WHERE device=? AND account=? AND name=? AND state='handled')""",
+                SELECT 1 FROM unread WHERE device=? AND account=? AND name=? AND state IN ('handled','no_reply','handoff','reopened'))""",
                 (device,account,name,device,account,name))
         db.executemany("""INSERT INTO unread VALUES (?,?,?,?,?,?)
             ON CONFLICT(device,account,name) DO UPDATE SET count=excluded.count,
-            state=CASE WHEN unread.state IN ('needs_review','send_unknown') THEN unread.state ELSE excluded.state END,
+            state=CASE WHEN unread.state IN ('needs_review','send_unknown','handoff','reopened') THEN unread.state ELSE excluded.state END,
             seen=excluded.seen""",
             [(device, account, name, count, state, now) for name, (count, state) in flags.items()])
 
@@ -171,7 +171,41 @@ def pending(work, device, account, names, *, handled=False):
         rows = db.execute("SELECT name,count,state,seen FROM unread WHERE device=? AND account=? ORDER BY seen DESC,name",
                           (device, account))
         return [{"name": name, "count": count, "state": state, "seen": seen}
-                for name, count, state, seen in rows if name in names and (state=="handled")==handled]
+                for name, count, state, seen in rows if name in names and (state in {"handled","no_reply"})==handled]
+
+
+def manual_state(state):
+    return state in {"handoff","no_reply","send_unknown","handled"}
+
+
+def disposition(work,device,account,name,revision,expected_state,operation,expected_seen=None):
+    """A local-only decision. Rotate the revision so in-flight drafts cannot win."""
+    from uuid import uuid4
+    transitions={"handoff":({"manual","pending","unread","needs_review","reopened"},"handoff"),
+                 "no_reply":({"manual","pending","unread","needs_review","reopened","handoff"},"no_reply"),
+                 "reopen":({"handoff","no_reply"},"reopened")}
+    if not isinstance(operation,str) or operation not in transitions:raise ValueError("Unknown customer disposition")
+    sources,destination=transitions[operation]
+    with ledger(work) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("""SELECT u.state,c.revision,c.refresh_required,u.seen FROM unread u
+            JOIN scope USING(device,account,name) LEFT JOIN customer_context c USING(device,account,name)
+            WHERE u.device=? AND u.account=? AND u.name=?""",(device,account,name)).fetchone()
+        if not row or row[0]!=expected_state or row[0] not in sources or row[1]!=revision:
+            raise LookupError("会话状态已变化")
+        if revision is None:
+            # A failed/unread chat can be handed off without ever opening it.
+            # Closing as no-reply still requires a reviewed context revision.
+            if operation=="no_reply" or expected_seen!=row[3]:raise LookupError("请先核对待办")
+            fresh=None
+        else:
+            if operation!="reopen" and row[2]:raise LookupError("请先重新读取新消息")
+            fresh=uuid4().hex
+            db.execute("UPDATE customer_context SET revision=?,refresh_required=? WHERE device=? AND account=? AND name=?",
+                       (fresh,int(operation=="reopen"),device,account,name))
+        db.execute("UPDATE unread SET state=? WHERE device=? AND account=? AND name=?",
+                   (destination,device,account,name))
+        return fresh
 
 
 def finish(work,device,account,name,revision,state):
@@ -257,18 +291,18 @@ def store_context(work,device,account,name,data):
 def get_context(work,device,account,name):
     import json
     with ledger(work) as db:
-        row=db.execute("""SELECT revision,data,draft,draft_revision,refresh_required,knowledge_refs,review_reason FROM customer_context
-            JOIN scope USING(device,account,name) WHERE device=? AND account=? AND name=?""",
+        row=db.execute("""SELECT revision,data,draft,draft_revision,refresh_required,knowledge_refs,review_reason,unread.state FROM customer_context
+            JOIN scope USING(device,account,name) LEFT JOIN unread USING(device,account,name) WHERE device=? AND account=? AND name=?""",
                        (device,account,name)).fetchone()
     if row is None:
         return None
-    revision,data,draft,draft_revision,refresh_required,raw_refs,review_reason=row
+    revision,data,draft,draft_revision,refresh_required,raw_refs,review_reason,handling_state=row
     refs=json.loads(raw_refs)
     from ..assistant.knowledge import references_valid
     knowledge_stale=bool(refs and not references_valid(work,refs))
     content=json.loads(data)
     return {**content,"current_turn_start":visible_customer_turn(content),"revision":revision,"draft":draft,"refresh_required":bool(refresh_required),
-            "knowledge_refs":refs,"knowledge_stale":knowledge_stale,"review_reason":review_reason,
+            "knowledge_refs":refs,"knowledge_stale":knowledge_stale,"review_reason":review_reason,"handling_state":handling_state,
             "draft_stale": bool(draft and (revision!=draft_revision or refresh_required or knowledge_stale))}
 
 
@@ -277,8 +311,11 @@ def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expect
     from ..assistant.knowledge import references_valid
     if knowledge_refs is not None and not references_valid(work,knowledge_refs):raise LookupError("知识资料已变化")
     with ledger(work) as db:
+        db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM scope WHERE device=? AND account=? AND name=?",(device,account,name)).fetchone():
             raise ValueError("Customer scope changed")
+        state=db.execute("SELECT state FROM unread WHERE device=? AND account=? AND name=?",(device,account,name)).fetchone()
+        if state and manual_state(state[0]):raise LookupError("已转人工或已处理")
         if expected_draft is not None:
             prior=db.execute("SELECT draft FROM customer_context WHERE device=? AND account=? AND name=?",(device,account,name)).fetchone()
             if not prior or prior[0]!=expected_draft:raise LookupError("草稿已由另一轮修改")
@@ -305,8 +342,9 @@ def context_action(phone,launch,settings,device):
         work=ctx.output_dir.parent.parent
         if target not in scope(work,device,account) or account!=settings.get("profile","main"):
             raise ValueError("Missing WeChat scope")
-        if not pending(work,device,account,{target}):
-            raise ValueError("No unread item")
+        candidates=pending(work,device,account,{target})
+        if not candidates or manual_state(candidates[0]["state"]):
+            raise ValueError("No active unread item")
         try:
             if settings.get("search_mode")=="windows_ocr":
                 from .wechat_context_visual import read
@@ -337,7 +375,7 @@ def send_action(phone,launch,settings,device,prepare):
     def run(ctx,*,account,target,revision,text):
         work=ctx.output_dir.parent.parent
         current=get_context(work,device,account,target)
-        if (current is None or current["revision"]!=revision or current["draft_stale"] or current["refresh_required"]
+        if (current is None or manual_state(current.get("handling_state")) or current["revision"]!=revision or current["draft_stale"] or current["refresh_required"]
                 or current["draft"]!=text or not text.strip()):
             raise TargetUnavailable
         if settings.get("search_mode")!="windows_ocr":
@@ -353,7 +391,10 @@ def send_action(phone,launch,settings,device,prepare):
         dispatch=prepare(ctx,account=account,target=target,text=text)
         def submit():
             from ..assistant.knowledge import references_valid
-            if not references_valid(work,current["knowledge_refs"]):
+            latest=get_context(work,device,account,target)
+            if (not latest or manual_state(latest.get("handling_state")) or latest["revision"]!=revision
+                    or latest["draft"]!=text or latest["draft_stale"] or latest["refresh_required"]
+                    or not references_valid(work,current["knowledge_refs"])):
                 raise TargetUnavailable
             dispatch()
         return submit

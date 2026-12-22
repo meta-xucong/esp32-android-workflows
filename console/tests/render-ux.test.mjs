@@ -19,7 +19,7 @@ const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
-const {ConversationMessages,ImageDraftOption} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const {ConversationMessages,ImageDraftOption,DispositionButtons} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
@@ -297,4 +297,11 @@ test("微信图片拟稿明确选择且默认关闭，不自动发送，独立�
  const html=render(ConversationMessages,{context:{messages:[{speaker:"customer",type:"voice",transcript:"总结文件"},{speaker:"customer",type:"file",filename:"材料.pdf"},{speaker:"customer",type:"text",text:"这是什么",quote_text:"旧内容"}]}});
  assert.match(html,/语音（已原生转写）.*总结文件/s);assert.match(html,/文件名：材料.pdf/);assert.match(html,/引用消息（不是本轮新正文）：旧内容/);
  assert.equal(requestTimeout("wechat-ai-draft",{inspect_voice:true}),90000);assert.equal(requestTimeout("wechat-ai-draft",{inspect_file:true}),125000);
+ });
+
+ test("微信人工处置与恢复待办不混同发送",()=>{
+ const fresh=render(DispositionButtons,{state:"pending"});assert.match(fresh,/转人工.*无需回复/s);assert.doesNotMatch(fresh,/发送/);
+ const dirty=render(DispositionButtons,{state:"pending",dirty:true});assert.match(dirty,/disabled=""/);assert.match(dirty,/先保存已编辑的草稿/);
+ const transferred=render(DispositionButtons,{state:"handoff",refreshRequired:true});assert.match(transferred,/恢复待办.*无需回复/s);
+ assert.equal(render(DispositionButtons,{state:"send_unknown"}),"");
  });
