@@ -34,12 +34,68 @@ def runs(w,h,data,side):
     return [(a[0],a[-1]) for a in out if len(a)>=h*.012]
 
 
+def media_regions(w,h,lines,data):
+    """Identify large image/file cards adjacent to a visible sender avatar.
+
+    The ordinary text-bubble palette alone is insufficient: screenshots and
+    pictures can contain OCR-like words or even a strip matching bubble color.
+    Require avatar evidence, contiguous content area and a distinct card
+    appearance; uncertain regions remain unreadable, never invented text.
+    """
+    from re import search
+    regions=[]
+    for side,avatar_rail,content_rail,gap in (
+        ("customer",(.045,.065,.085,.105),(.166,.18,.20,.22),.145),
+        ("operator",(.88,.90,.925,.945),(.78,.80,.82,.835),.855)):
+        background=Counter(rgb(data,w,round(w*gap),y) for y in range(round(h*.10),round(h*.94),7)).most_common(1)[0][0]
+        def delta(v):return max(abs(a-b) for a,b in zip(v,background))
+        def bubble(v):
+            b,g,r=v; d=delta(v)
+            return max(v)-min(v)<=9 and 15<=d<=90 if side=="customer" else g-r>=23 and g-b>=27 and d>=25
+        avatars=[]
+        for y in range(round(h*.09),round(h*.943),2):
+            if sum(delta(rgb(data,w,round(w*x),y))>=22 for x in avatar_rail)<2:continue
+            if avatars and y-avatars[-1][-1]<=8:avatars[-1].append(y)
+            else:avatars.append([y])
+        spans=[(a[0],a[-1]) for a in avatars if w*.045<=a[-1]-a[0]<=w*.14]
+        if not spans:continue
+        groups=[]
+        for y in range(round(h*.09),round(h*.943),5):
+            colors=[rgb(data,w,round(w*x),y) for x in content_rail]
+            if sum(delta(v)>=15 for v in colors)<2:continue
+            score=sum(delta(v)>=15 and not bubble(v) for v in colors)/len(colors)
+            if groups and y-groups[-1][-1][0]<=15:groups[-1].append((y,score))
+            else:groups.append([(y,score)])
+        for group in groups:
+            top,bottom=group[0][0],group[-1][0]
+            if bottom-top<w*.14 or not any(top-w*.06<=a<=top+w*.09 and b>=top for a,b in spans):continue
+            # Keep the detection aligned to the adjacent sender avatar; a
+            # large card on the opposite side cannot be attributed to this side.
+            def within(x,y):
+                return top-w*.012<=y<=bottom+w*.012 and ((.13*w<x<.77*w) if side=="customer" else (.23*w<x<.87*w))
+            words=" ".join(t for t,(x,y) in lines if within(x,y))
+            file_marker=bool(search(r"(?:\.(?:xlsx?|docx?|pdf|pptx?|zip|rar|txt|csv)\b)|(?:[KMG]B.{0,10}(?:未下载|下载中))",words,flags=2))
+            color_score=sum(value for _,value in group)/len(group)
+            if file_marker and color_score<.35:kind="file"
+            elif color_score>=.35:kind="image"
+            else:continue
+            regions.append((side,top,bottom,kind))
+    return regions
+
+
 def extract(w,h,lines,data,limit=20):
-    bands={side:runs(w,h,data,side) for side in ("customer","operator")}
+    media=media_regions(w,h,lines,data)
+    def overlaps(side,top,bottom):
+        return any(s==side and top<=b and bottom>=a for s,a,b,_ in media)
+    bands={side:[(top,bottom) for top,bottom in runs(w,h,data,side) if not overlaps(side,top,bottom)]
+           for side in ("customer","operator")}
     grouped={}
     missed=0
     for text,(x,y) in sorted(lines,key=lambda row:row[1][1]):
         if not text.strip() or not h*.13<y<h*.943:
+            continue
+        if any(top-w*.012<=y<=bottom+w*.012 and ((.13*w<x<.77*w) if side=="customer" else (.23*w<x<.87*w))
+               for side,top,bottom,_ in media):
             continue
         matches=[(side,top,bottom) for side,items in bands.items() for top,bottom in items
                  if top<=y<=bottom and (.17*w<x<.80*w)]
@@ -51,8 +107,11 @@ def extract(w,h,lines,data,limit=20):
     # An actual detected bubble without readable characters is not an empty
     # conversation or a known image/voice. Keep an explicit placeholder.
     rows=[]
-    for side,top,bottom in sorted(((side,top,bottom) for side,items in bands.items()
-                                   for top,bottom in items),key=lambda item:item[1]):
+    for side,top,bottom,kind in sorted(media+[(side,top,bottom,None) for side,items in bands.items()
+                                             for top,bottom in items],key=lambda item:item[1]):
+        if kind:
+            rows.append({"speaker":side,"type":kind,"text":None})
+            continue
         values=grouped.get((side,top,bottom))
         if values:rows.append({"speaker":side,"text":"\n".join(values)})
         else:rows.append({"speaker":side,"type":"unreadable","text":None});missed+=1

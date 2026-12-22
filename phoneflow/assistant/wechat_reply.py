@@ -29,7 +29,7 @@ def build_request(current,profile,approved_options=None,automatic_policy=None):
                             "价格、库存、发货、退款及订单承诺须使用适用且已确认的事实；无依据先澄清或转人工",
                             "回复类型 general（非事实信息）、clarification（澄清）、grounded（依据明确事实），无法判断返回 question 或 skip"]}
     # Indices refer to the returned visible text, never to the native unread count.
-    if all(isinstance(m,dict) and isinstance(m.get("text"),str) for m in source):
+    if all(isinstance(m,dict) for m in source):
         offset=max(0,len(source)-20)
         for key in ("new_visible_start","current_turn_start"):
             start=current.get(key)

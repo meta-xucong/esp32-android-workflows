@@ -38,11 +38,12 @@ class ReplyContract(unittest.TestCase):
               {"speaker":"customer","type":"image","text":None},
               {"speaker":"customer","type":"voice","text":None},
               {"speaker":"customer","text":"就这个"}]
-        current={"messages":rows,"unclassified_lines":0}
+        current={"messages":rows,"unclassified_lines":0,"current_turn_start":1}
         req,visible=wechat_reply.build_request(current,{})
         self.assertEqual(len(visible),4)
         self.assertEqual(visible[1]["type"],"image")
         self.assertEqual(visible[2]["type"],"voice")
+        self.assertEqual(req["items"][0]["current_turn_start"],1)
         self.assertIn("内容未知",visible[2]["text"])
         self.assertFalse(wechat_reply.customer_text_ready(current))
         self.assertTrue(wechat_reply.customer_text_ready({"messages":rows+[{"speaker":"operator","text":"收到"},{"speaker":"customer","text":"谢谢"}]}))
