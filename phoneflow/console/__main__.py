@@ -143,6 +143,9 @@ class LocalHandler(BaseHTTPRequestHandler):
                 sch=Scheduler(app.work)
                 run=sch.active_run(body["plan"],body["run"],body["epoch"])
                 return self.result({"status":app.session_unlocks.perform(sch,app.access,run) if run else "authorization_required"})
+            if action=="model-probe":
+                from .plans import probe
+                return self.result(probe(body))
             if action=="plans":
                 from .plans import change
                 return self.result(change(app,body))

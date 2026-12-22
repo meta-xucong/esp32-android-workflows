@@ -54,6 +54,15 @@ class DeliveryTests(unittest.TestCase):
             backup(self.root)
         self.assertFalse((self.root / ".local").exists())
 
+    def test_version_line_accepts_crlf_worktree_bytes(self):
+        stream=io.BytesIO()
+        raw=(ROOT / "phoneflow/__init__.py").read_bytes().replace(b"\r\n",b"\n").replace(b"\n",b"\r\n")
+        with tarfile.open(fileobj=stream,mode="w") as tar:
+            member=tarfile.TarInfo("phoneflow/__init__.py");member.size=len(raw)
+            tar.addfile(member,io.BytesIO(raw))
+        target=pack(stream.getvalue(),"a"*40,1700000000,self.root)
+        self.assertIn(__version__,target.name)
+
     def test_package_is_repeatable_and_windows_launchers_use_crlf(self):
         def build(index, newline):
             stream = io.BytesIO()

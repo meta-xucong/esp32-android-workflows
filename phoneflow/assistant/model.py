@@ -1,9 +1,10 @@
 """Independent, replaceable model decision provider. Never imports phone operations."""
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 import json
 import os
 import time
 from urllib.parse import urlsplit
+from urllib.error import HTTPError,URLError
 from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
 from pathlib import Path
 from uuid import uuid4
@@ -17,9 +18,40 @@ class ModelInvalid(Exception):pass
 class ModelTimeout(Exception):pass
 class ModelCancelled(Exception):pass
 
+CONNECTION_MESSAGES={
+    "missing_key":"尚未配置本机模型密钥。",
+    "auth":"模型服务拒绝认证，请检查密钥或访问权限。",
+    "quota":"模型服务报告额度或计费问题，请检查账户。",
+    "not_found":"接口地址或模型可能不存在，请核对配置。",
+    "rate_limit":"模型服务限流，请稍后再试。",
+    "request":"模型服务拒绝请求，请核对接口、模型及协议兼容性。",
+    "upstream":"模型服务暂时异常，请稍后再试。",
+    "network":"无法连接模型接口，请检查网络与地址。",
+    "redirect":"模型地址返回跳转，请核对配置。",
+    "timeout":"模型请求超时，未确认可用。",
+    "invalid":"模型未返回符合要求的结构化决策。",
+    "harness":"本机助手交接无需网络接口测试；当前助手必须在线。",
+    "unavailable":"模型暂不可用，请核对设置。",
+}
+
+class ModelConnectionError(ModelUnavailable):
+    def __init__(self,code):
+        self.code=code if code in CONNECTION_MESSAGES else "unavailable"
+        super().__init__(CONNECTION_MESSAGES[self.code])
+
+
+def http_failure(status):
+    if status in (401,403):return "auth"
+    if status==402:return "quota"
+    if status==404:return "not_found"
+    if status==408:return "timeout"
+    if status==429:return "rate_limit"
+    if 500<=status<600:return "upstream"
+    return "request"
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
-        raise ModelUnavailable("模型地址返回跳转，请核对配置")
+        raise ModelConnectionError("redirect")
 
 @dataclass(frozen=True)
 class Settings:
@@ -90,7 +122,7 @@ class OpenAIModel:
         self.config=config
         self.key=os.environ.get(KEY_ENV) if key is None else key
         local=urlsplit(config.endpoint).hostname in {"localhost","127.0.0.1","::1"}
-        if not local and not self.key:raise ModelUnavailable("尚未配置模型密钥")
+        if not local and not self.key:raise ModelConnectionError("missing_key")
         self.opener=build_opener(ProxyHandler({}),NoRedirect())
 
     def complete(self,request,deadline):
@@ -134,8 +166,15 @@ class OpenAIModel:
             if time.monotonic()>=deadline:raise ModelTimeout()
             return result
         except (ModelUnavailable,ModelTimeout,ModelInvalid):raise
-        except (TimeoutError,):raise ModelTimeout() from None
-        except (OSError,KeyError,IndexError,TypeError,ValueError):raise ModelUnavailable("独立模型暂不可用或返回格式不正确") from None
+        except HTTPError as exc:
+            code=http_failure(exc.code);exc.close()
+            raise ModelConnectionError(code) from None
+        except URLError as exc:
+            if isinstance(exc.reason,TimeoutError):raise ModelTimeout() from None
+            raise ModelConnectionError("network") from None
+        except TimeoutError:raise ModelTimeout() from None
+        except (KeyError,IndexError,TypeError,ValueError):raise ModelInvalid("模型返回格式不正确") from None
+        except OSError:raise ModelConnectionError("network") from None
 
 def validate(response,phase,numbers):
     """Model cannot add an action, account, recipient, workflow or permit."""
@@ -174,6 +213,25 @@ def validate(response,phase,numbers):
         output.append(item)
     if seen!=set(numbers):raise ModelInvalid("模型未覆盖完整批次")
     return output
+
+
+def probe(config,*,timeout=12):
+    """One explicit synthetic request; never read device, customer, or saved model data."""
+    started=time.monotonic()
+    if config.provider!="openai":code="harness"
+    else:
+        try:
+            # Same production transport/decision contract, capped just for diagnosis.
+            adapter=OpenAIModel(replace(config,max_output=200,allow_private=False))
+            sample={"phase":"wechat","private":False,"goal":"虚构连接自检：对演示问候生成一条简短草稿，不请求事实，不执行其他操作。","items":[{"number":1,"messages":[{"speaker":"customer","text":"你好，这是虚构测试。"}]}]}
+            answer=validate(adapter.complete(sample,started+timeout),"wechat",{1})[0]
+            code="ok" if "text" in answer and answer.get("auto_eligible") is not True else "invalid"
+        except ModelConnectionError as exc:code=exc.code
+        except ModelTimeout:code="timeout"
+        except ModelInvalid:code="invalid"
+        except ModelUnavailable:code="unavailable"
+    return {"ok":code=="ok","code":code,"elapsed_ms":round((time.monotonic()-started)*1000),
+            "message":"合成请求成功，模型返回有效草稿格式；这不是客户回复质量或长期可用性验收。" if code=="ok" else CONNECTION_MESSAGES[code]}
 
 
 def create_provider(work,config,active=lambda:True):

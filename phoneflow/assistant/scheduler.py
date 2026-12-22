@@ -404,6 +404,7 @@ class Scheduler:
         except PhoneCallStateUnknown:outcome,reason="device_wait","暂无法确认通话状态，等待恢复。"
         except ScopeChanged:outcome,reason="scope_changed","模型配置或客服范围已改变，计划暂停，需重新确认"
         except (Cancelled,model.ModelCancelled):outcome,reason="cancelled","计划已暂停或本轮已结束"
+        except model.ModelConnectionError as exc:outcome,reason="failed",model.CONNECTION_MESSAGES[exc.code]+"保留已有结果。"
         except model.ModelUnavailable:outcome,reason="failed","模型暂不可用，保留已有结果"
         except model.ModelTimeout:outcome,reason="failed","模型超时，保留已有结果"
         except model.ModelInvalid:outcome,reason="failed","模型返回无效，未写入本批"

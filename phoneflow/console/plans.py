@@ -48,6 +48,13 @@ def launch_worker(app):
     url=getattr(app,"unlock_broker_url",None)
     return launch(app.work,broker_url=url) if url else launch(app.work)
 
+def probe(body):
+    if set(body)!={"configuration","authorized"} or body.get("authorized") is not True:
+        raise RequestError("请确认仅发送一条虚构测试请求。")
+    try:config=model.settings(body["configuration"])
+    except ValueError as exc:raise RequestError(str(exc)) from None
+    return model.probe(config)
+
 def change(app,body):
     op=body.get("op"); sch=Scheduler(app.work)
     try:
