@@ -17,8 +17,8 @@ ADAPTERS={"douyin":douyin_private,"xhs":xhs_private}
 
 
 def inspect(app,platform,alias,operation,names):
-    if (platform not in ADAPTERS or operation not in ("inbox","conversation") or not isinstance(names,(list,tuple))
-        or not names or len(names)>50 or not all(valid_recipient(name) for name in names) or (operation=="conversation" and len(names)!=1)):
+    if (platform not in ADAPTERS or operation not in ("inbox","conversation","rows") or not isinstance(names,(list,tuple))
+        or not names or len(names)>50 or not all(valid_recipient(name) for name in names) or (operation!="inbox" and len(names)!=1)):
         raise TargetUnavailable
     adapter=ADAPTERS[platform]
     # A lease only prevents simultaneous actions; the diagnostic never operates
@@ -33,6 +33,12 @@ def inspect(app,platform,alias,operation,names):
             rows=adapter.inbox_rows(tree,names)
             return {"stage":"candidate","platform":platform,"device":alias,"scope":"visible_only",
                     "items":[{"name":r.name,"unread":r.unread} for r in rows],"not_verified_unread_total":True}
+        if operation=='rows' and len(names)==1:
+            from .adapters.social_private_native import observed_rows,editor_busy
+            from .social_media_reply import SPECS
+            rows,editor=observed_rows(tree,names[0],SPECS[platform])
+            return {'stage':'candidate','platform':platform,'device':alias,'editor_busy':editor_busy(editor,SPECS[platform]),
+                    'rows':[{k:v for k,v in row.items() if k!='point'} for row in rows[-20:]]}
         if operation=='conversation' and len(names)==1:
             return {"stage":"candidate","platform":platform,"device":alias,**adapter.conversation(tree,names[0])}
         raise TargetUnavailable
@@ -40,7 +46,7 @@ def inspect(app,platform,alias,operation,names):
 
 def main():
     p=argparse.ArgumentParser(description='只读诊断当前已打开的指定平台消息界面，不导航或发送。')
-    p.add_argument('operation',choices=('inbox','conversation'));p.add_argument('--platform',choices=tuple(ADAPTERS),required=True)
+    p.add_argument('operation',choices=('inbox','conversation','rows'));p.add_argument('--platform',choices=tuple(ADAPTERS),required=True)
     p.add_argument('--device',required=True);p.add_argument('--name',action='append',required=True)
     p.add_argument('--work-dir',type=Path,default=Path.cwd());p.add_argument('--config',type=Path,default=Path('config/local.toml'))
     args=p.parse_args();app=Console(args.work_dir,[args.config])

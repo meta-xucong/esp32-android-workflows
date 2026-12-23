@@ -63,11 +63,19 @@ def inbox_rows(root, allowed,spec):
     if not isinstance(allowed,(set,list,tuple)) or not allowed or len(allowed)>50 or not all(valid_recipient(n) for n in allowed):
         raise TargetUnavailable
     w,h=viewport(root); visible=nodes(root,spec)
+    # Real Douyin keeps its inbox accessibility tree behind the chat overlay.
+    # Never classify the hidden inbox as visible when a composer exists.
+    if any(n.get("class", "").endswith("EditText") and bounds(n)[1] > .36*h for n in visible):
+        raise TargetUnavailable
     if any(label(n) in {"分享给","分享链接","确认分享"} for n in visible):raise TargetUnavailable
     unique(n for n in visible if label(n)==spec.heading and centre(n)[1]<.18*h)
     # Deliberately recognize only a bounded native conversation list, never an
     # arbitrary aggregate of visible screen labels. Real app variants require
     # captured fixtures before the action is opened to users.
+    from .social_private_native import inbox as native_inbox
+    real = native_inbox(root, allowed, spec)
+    if real is not None:
+        return real
     container=unique(n for n in visible if n.get("class","").endswith("RecyclerView")
         and bounds(n)[1]>.08*h and bounds(n)[3]<.98*h and bounds(n)[2]-bounds(n)[0]>.8*w)
     candidates={name:[] for name in set(allowed)}
@@ -98,6 +106,10 @@ def conversation(root,recipient,spec):
     """
     if not valid_recipient(recipient):raise TargetUnavailable
     w,h=viewport(root); visible=nodes(root,spec)
+    from .social_private_native import conversation as native_conversation
+    real = native_conversation(root, recipient, spec)
+    if real is not None:
+        return real
     unique(n for n in visible if n.get("class","").endswith("TextView") and label(n)==recipient
         and centre(n)[1]<.15*h and .1*w<centre(n)[0]<.9*w)
     editor=unique(n for n in visible if n.get("class","").endswith("EditText") and bounds(n)[1]>.36*h)

@@ -106,3 +106,7 @@ description: 用 PhoneFlow 操作已配置的 Android 手机，搜索微信联�
 ### 两平台评论待办（M39/M40）
 
 操作者优先在 Codex 下达任务。选定真实独立平台、原设备、原采集编号后，使用 `python -m phoneflow.public_reply backlog --device <原手机> --run <原任务> --platform douyin或xhs` 读取当前页待办；`--offset` 使用返回的 `next`。识别为已提交、结果未知或转人工/无需回复的对象不自动重发。对每个确切对象继续使用原 `context`、`save-draft` 路径。仅在用户指定该条处理方式时可用 `dispose`（同样的 device/run/platform/ref/comment-id + `--expected-status` 与返回 revision、`--disposition human|ignored|pending`），只改本地待办，不发送。评论列表来自已保存的公开采集，不是平台实时未读。前端只在折叠的手动核对区显示明细，正常使用以遥控器进度为主。私信读取候选未开放，不假称支持自动私信。
+
+### 抖音、小红书：指定会话的转发内容理解（候选）
+
+先确认当前设备、指定联系人及已打开的原生私信。使用 python -m phoneflow.social_private_probe rows --platform xhs|douyin --device <alias> --name <exact-name> --work-dir <workspace> --config <config> 区分普通文字、分享笔记、视频及未知行。python -m phoneflow.social_media_reply draft --platform ... --device ... --name ... --work-dir ... --config ... 在已授权的本地 Harness 模型下对最新客户轮次分流；普通文字不打开其他页面，分享卡片必须读取原帖并确认作者/标题、实际图文或视频帧/字幕。指定旧卡只能由用户明确选择，用 --title 和 --author，不作为新消息自动回复。若出现多个未读卡片逐张理解。用现有 Harness 待办/读取/应答接口处理 social_media 视觉请求，每个编号对应一帧，返回 number, match, visible_title, visible_author, kind, observation；match 必须根据实际画面独立核对。不得只复述标题，不得把邻近推荐内容误作原帖；音频不可用声明不可用。拟稿后回到准确会话、复核最近消息；命令不提交消息。长期自动发布尚未开放；真实测试的单发必须沿现有一次性授权与防重机制，遇到新消息、身份/原卡变化、未知结果立即停止，绝不自动补发。
