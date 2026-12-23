@@ -54,3 +54,9 @@ test("历史记录用新旧名称都能找到，不同手机分开",()=>{
     assert.equal(matches({...row,mode:"adb",device:"A"},{query:"",device:"B"}),false);
     assert.equal(taskTitle({...row,title:"城市骑行"}),"城市骑行");
 });
+
+ test("Codex 助手深链接精确选择任务，离开时清除",()=>{
+  const id="a".repeat(32);assert.deepEqual(readRoute("?view=assistant&task="+id),{view:"assistant",id:null,assistantId:id});
+  assert.deepEqual(readRoute("?view=assistant&task=invalid"),{view:"assistant",id:null});
+  assert.equal(routeLink("?view=assistant&task="+id,"results","run"),"/?view=results&run=run");
+ });

@@ -10,7 +10,7 @@ import {
     DeviceMobile,
     CopySimple,
 } from "@phosphor-icons/react";
-import { online, phoneLabel, phoneName } from "./Phone";
+import { online, phoneLabel, phoneName, initialDevice } from "./Phone";
 import { api, Modal, Select, platform } from "./common";
 
 import { goals, fieldsFor, planText, commentChoice, hasComments, suggestedTitle } from "./intent";
@@ -115,7 +115,7 @@ export function deviceParams(base, current, explicit, target, preset){
 }
 
 export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
-    const startDevice=initial.device || (cfg.devices.length===1?cfg.devices[0].alias:"");
+    const startDevice=initialDevice(cfg.devices,initial.device);
     const explicitInitial=initial.explicitKeys||Object.keys(initial.params||{});
     const [device, selectDevice] = useState(startDevice);
     const [explicit,setExplicit]=useState(explicitInitial);

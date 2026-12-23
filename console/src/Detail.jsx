@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
     ArrowLeft,
     ArrowsClockwise,
@@ -60,7 +60,7 @@ function recordName(action) {
     const [app, verb] = action.split(".");
     return [platform[app], titles[verb] || verb || app].filter(Boolean).join(" · ");
 }
-function Record({ data, counts, copyId, show }) {
+function Record({ data, counts, copyId, show, readOnly=false }) {
     const steps = [];
     if (data.available && counts[0]) steps.push(["ok", "选中 " + counts[0] + " 篇作品", time(data.created_at, true)]);
     if (data.visited != null) steps.push(["ok", "浏览 " + data.visited + " 个视频", ""]);
@@ -140,7 +140,7 @@ function Record({ data, counts, copyId, show }) {
                     </div>
                 ))}
             </details>
-            {data.form && (
+            {!readOnly && data.form && (
                 <button className="text-btn" onClick={() => show(data.form, true)}>
                     <CopySimple />
                     存为常用任务
@@ -431,8 +431,10 @@ function Summary({ data, items, comments, onClues, onAll, filtered }) {
 }
 
 const clean = { source: "", key: "", query: "" };
-export function Detail({ data, devices, action, pending, exportFile, show, go, notify, back, results, compact = false, interactionStarted,runOnPhone }) {
+export function Detail({ data, devices=[], action, pending, exportFile, show, go, notify, back, results, compact = false, interactionStarted,runOnPhone,readOnly=false }) {
     const [interaction,setInteraction]=useState(null);
+    const targetOnline=devices.some(d=>d.alias===data.device);
+    useEffect(()=>{if(!targetOnline)setInteraction(null);},[targetOnline]);
     const [chosen, choose] = useState(null);
     const [filter, setFilter] = useState(clean);
     const tabs = useRef(null);
@@ -471,7 +473,7 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
     }
     return (
         <section className="detail">
-            {interaction&&<PublicInteraction key={interaction.kind+":"+interaction.row.key+":"+(interaction.row.id||"")}
+            {interaction&&!readOnly&&devices.some(d=>d.alias===data.device)&&<PublicInteraction key={interaction.kind+":"+interaction.row.key+":"+(interaction.row.id||"")}
                 data={data} selection={interaction} started={interactionStarted} runOnPhone={runOnPhone} close={()=>setInteraction(null)}/>}
             <button className="mobile-back" onClick={back}>
                 <ArrowLeft />
@@ -509,7 +511,7 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
                             用 {data.device} 接着完成
                         </button>
                     )}
-                    {!compact && collects && data.form && !active && data.status !== "interrupted" && items.length > 0 &&
+                    {!readOnly && !compact && collects && data.form && !active && data.status !== "interrupted" && items.length > 0 &&
                         <button className="quiet" onClick={()=>show({...data.form,device:data.device})}>改数量再查一次</button>}
                     {data.available && items.length > 0 && !active && <div className="save-options">
                         <button className={compact || progress.resume || (tab === 2 && gaps.some(r => r.eligible) && canFill(data, devices)) ? "quiet" : "primary"} onClick={() => exportFile(true)}><Export />保存全部结果为表格</button>
@@ -537,14 +539,14 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
                 <div><strong>{active && <ArrowsClockwise className="spin" />}{progress.title}</strong>
                     {progress.hint && <p className="hint">{progress.hint}</p>}
                 </div>
-                {data.status === "failed" && data.form && <button className="quiet"
+                {!readOnly && data.status === "failed" && data.form && <button className="quiet"
                     onClick={() => show({...data.form,device:data.device})}>调整后再试</button>}
             </div>}
             {data.available && !items.length && !progress.title && (
                 <div className="callout no-sample">
                     <div><strong>这次没有读到作品</strong>
-                        <p className="hint">可以用原来的关键词再试一次。开始前会自动检查连接和锁屏状态。</p></div>
-                    {data.form && <button className="primary" onClick={() => show({...data.form,device:data.device})}>再试一次</button>}
+                        <p className="hint">{readOnly?"这次没有可展示的采集结果，连接原手机后可以重新开始。":"可以用原来的关键词再试一次。开始前会自动检查连接和锁屏状态。"}</p></div>
+                    {!readOnly && data.form && <button className="primary" onClick={() => show({...data.form,device:data.device})}>再试一次</button>}
                 </div>
             )}
             {data.available && items.length > 0 && (
@@ -589,7 +591,7 @@ export function Detail({ data, devices, action, pending, exportFile, show, go, n
             {data.parent && !active && data.added != null && <p className="hint repair-note" role="status">
                 这次补看新增 {data.added} 条评论，原报告仍然保留。
             </p>}
-            <Record {...{ data, counts, copyId, show }} />
+            <Record {...{ data, counts, copyId, show, readOnly }} />
         </section>
     );
 }

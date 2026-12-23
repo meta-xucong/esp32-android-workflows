@@ -232,7 +232,7 @@ class ConsoleTests(unittest.TestCase):
             self.assertNotIn("demo",opts)
             live.assert_not_called()
 
-    def test_http_export_checks_connection_and_preserves_the_whole_report(self):
+    def test_http_export_offline_preserves_the_whole_report(self):
         row = self.run_task("xhs_feedback", comment_limit=2)
         request = {"run_id": row["run_id"], "format": "feedback"}
         with Desktop(self.work, [], 0) as server:
@@ -250,11 +250,16 @@ class ConsoleTests(unittest.TestCase):
                     finally:
                         conn.close()
 
-                with patch("phoneflow.console.access.screen.connected_phone", side_effect=OSError):
-                    self.assertEqual(export()[0], 409)
-                with patch("phoneflow.console.access.screen.connected_phone", return_value=object()) as connected:
+                with patch("phoneflow.console.access.screen.connected_phone", side_effect=OSError) as connected:
                     status, file = export()
-                    connected.assert_called_once()
+                    connected.assert_not_called()
+                    for token,expected in ((file["token"],200),("not-a-token",400)):
+                        conn=HTTPConnection("127.0.0.1",server.server_port,timeout=4)
+                        try:
+                            conn.request("GET","/api/download?token="+token)
+                            res=conn.getresponse();self.assertEqual(res.status,expected);res.read()
+                        finally:conn.close()
+                    connected.assert_not_called()
                 self.assertEqual(status, 200)
                 book = load_workbook(self.app.file(file["token"]), read_only=True)
                 self.addCleanup(book.close)

@@ -90,7 +90,6 @@ class LocalHandler(BaseHTTPRequestHandler):
         app = self.server.local
         action = path.split("/")[-1]
         if get and action == "download":
-            app.access.require_connection()
             return self.stream(app.file(qs.get("token")))
         if self.headers.get("X-PhoneFlow") != "console":
             return self.reject("请通过本机控制台操作。",403)
@@ -126,7 +125,11 @@ class LocalHandler(BaseHTTPRequestHandler):
                 return self.result(knowledge.operation(app.work,op,qs))
             if action == "assistant":
                 from .assistant import panel
-                app.access.require_connection()
+                # Offline reading is narrowly scoped to the explicit linked
+                # task. A normal list/profile query still requires a phone.
+                from ..presentation import ID
+                offline=qs.get("offline")=="1" and bool(ID.fullmatch(qs.get("id", "")))
+                if not offline:app.access.require_connection()
                 return self.result(panel(app, qs))
             if action == "history":
                 return self.result(app.history(qs.get("before")))
@@ -186,7 +189,7 @@ class LocalHandler(BaseHTTPRequestHandler):
                 from .assistant import change
                 app.access.require_connection()
                 return self.result(change(app, body))
-            if action in {"board-create", "board-save", "board-remove", "save", "delete", "open", "export"}:
+            if action in {"board-create", "board-save", "board-remove", "save", "delete"}:
                 app.access.require_connection()
             if action == "start":
                 return self.result(app.start(body))

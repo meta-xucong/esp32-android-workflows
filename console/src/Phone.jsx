@@ -5,6 +5,13 @@ import { api, Modal } from "./common";
 export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
 export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知", changed:"配置已变化"};
 export const phoneName = device => device?.label || device?.alias || "";
+// Select only a uniquely available phone for a NEW task. Never replace an
+// already selected phone just because another reconnects or stays online.
+export function initialDevice(devices,explicit="") {
+    if(explicit)return explicit;
+    const ready=devices.filter(online);
+    return ready.length===1?ready[0].alias:devices.length===1?devices[0].alias:"";
+}
 
 export function usePhones() {
     const [phones, setPhones] = useState(null);
@@ -139,7 +146,7 @@ export function Keepalive({ phones, refresh, compact = false }) {
     </section>;
 }
 
-export function ConnectionGate({ connection, active, stop, pending, issues=[] }) {
+export function ConnectionGate({ connection, active, stop, pending, issues=[], browse }) {
     const { phones, failed, checking, refresh } = connection;
     const dialog = useRef(null);
     const [planCount,setPlanCount]=useState(0),[stoppingPlans,stopPlans]=useState(false),[planError,setPlanError]=useState("");
@@ -200,6 +207,7 @@ export function ConnectionGate({ connection, active, stop, pending, issues=[] })
             停止任务 · {row.title}</button>)}
         {planCount>0&&<p><button className="quiet danger" onClick={pausePlans} disabled={stoppingPlans}>暂停全部后台 AI 计划（{planCount}）</button></p>}
         {planError&&<p role="alert">{planError}</p>}
+        {browse&&!failed&&<button className="quiet" onClick={browse}>只看已保存的结果</button>}
         <footer><span role="status"><i />{checking ? "正在检查连接" : "每 5 秒自动检查"}</span>
             <button type="button" disabled={checking} onClick={refresh} className="primary">
                 <ArrowClockwise className={checking ? "spin" : ""} />重新检测</button></footer>

@@ -267,8 +267,10 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(post("unlock", dict(device="A",pin=pin,challenge=data["challenge"])), (200,{"ready":True}))
         self.device.side_effect = DeviceOffline
         self.assertEqual(post("start", self.job)[0], 409)
-        for action in ("export","save","delete","open","board-create","board-save","board-remove"):
+        for action in ("save","delete","board-create","board-save","board-remove"):
             self.assertEqual(post(action, self.job)[0], 409)
+        self.assertEqual(post("export", self.job)[0], 400) # invalid run still rejected offline
+        self.assertEqual(post("open", self.job)[0], 400) # no valid local download token
         self.assertNotIn(pin, json.dumps(server.local.options()))
 
 

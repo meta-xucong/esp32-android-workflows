@@ -19,7 +19,7 @@ import { Assistant } from "./Assistant";
 
 import { ConnectionGate, DeviceOverview, Keepalive, PhoneStatus, Unlock, online, phoneName, usePhones } from "./Phone";
 import { Home } from "./Home";
-import { WechatInbox } from "./WechatInbox";
+import { WechatInbox,rememberWechatRun } from "./WechatInbox";
 import { formatFor, goals, suggestedTitle, historyCounts, taskParams } from "./intent";
 
 import { belongsToPlatform, firstRecord, matches, platformNames, platformOf, platformSearch, readRoute, routeLink, taskTitle } from "./navigation";
@@ -34,7 +34,7 @@ export function initialTaskForm(item,cfg,edit=false){
         title:item?.title||(edit?suggestedTitle(preset,item?.params):undefined),
         id:edit?item?.id:undefined,origin:!edit?item?.id:undefined,edit};
 }
-export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view, changeView, loadMore, show, scope = "" }) {
+export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view, changeView, loadMore, show, scope = "", readOnly=false }) {
     const topic = filters.query.trim();
     const aliases = [...new Set([...cfg.devices.map(d => d.alias), ...rows.map(r => r.device)])];
     const shown = rows.filter(r => matches(r, {...filters, scope}));
@@ -43,7 +43,7 @@ export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view,
             <div className="task-tools">
                 {scope ? <>
                     <h2>{platformNames[scope]}记录</h2>
-                    <button className="primary" onClick={() => show({preset:platformSearch[scope],topic})}>搜{platformNames[scope]}新内容</button>
+                    {readOnly?<p className="hint">连接手机后可搜索新内容。</p>:<button className="primary" onClick={() => show({preset:platformSearch[scope],topic})}>搜{platformNames[scope]}新内容</button>}
                 </> : <div className="scope-tabs">
                     <button aria-pressed={view === "tasks"} onClick={() => changeView("tasks")}>全部任务</button>
                     <button aria-pressed={view === "results"} onClick={() => changeView("results")}>查看历史结果</button>
@@ -53,7 +53,7 @@ export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view,
                         placeholder={scope ? "在本平台记录里找" : "搜索做过的任务"} maxLength={256}
                         onChange={e => setFilters({...filters,query:e.target.value})} />
                 </label>
-                {topic && !scope && <section className="new-topic" aria-label="用这个词新建任务">
+                {topic && !scope && !readOnly && <section className="new-topic" aria-label="用这个词新建任务">
                     <p>想用这个词搜新内容？</p>
                     <div>
                         <button className="quiet" onClick={() => show({preset:"xhs_feedback", topic})}>搜小红书</button>
@@ -196,8 +196,10 @@ export function App() {
         if (unlock && !online(unlocking)) askUnlock(null);
     }, [unlock, unlocking]);
     const [view, navigate] = useState(() => readRoute(location.search).view);
+    const [assistantId,setAssistantId]=useState(()=>readRoute(location.search).assistantId||"");
     const [scope, setScope] = useState(() => readRoute(location.search).scope || "");
     const isTasks = view === "tasks" || view === "results";
+    const offlineResults = (view === "results" || view === "assistant"&&!!assistantId) && !available && !connection.failed;
     const nav = isTasks ? "tasks" : ["boards","assistant"].includes(view) ? view : "home";
     const [list, setList] = useState([]);
     const [next, setNext] = useState(null);
@@ -233,6 +235,7 @@ export function App() {
         setConfig((c) => ({ ...c, templates }));
     }
     function show(item, edit = false) {
+        if(!available){notify("请先连接手机，再创建或编辑任务。");return;}
         const initial=initialTaskForm(item,cfg,edit);
         if(initial)setForm(initial);
     }
@@ -243,15 +246,17 @@ export function App() {
     function go(rid, nextScope = "") {
         setForm(null);
         setFilters(defaults);
-        navigate("tasks");
+        const nextView=available?"tasks":"results";
+        navigate(nextView);
         setScope(nextScope);
         setError("");
-        follow("tasks", rid, nextScope);
+        follow(nextView, rid, nextScope);
         select(rid);
         focus(true);
         update(n => n+1);
     }
     function changeView(name, nextScope = "") {
+        setAssistantId("");
         select(null);
         setFilters(defaults);
         setError("");
@@ -269,6 +274,7 @@ export function App() {
             askUnlock(null);
             setError("");
             navigate(route.view);
+            setAssistantId(route.assistantId||"");
             setScope(route.scope || "");
             select(route.id);
             focus(!!route.id);
@@ -351,7 +357,7 @@ export function App() {
     async function runOnPhone(name, body) {
         try {
             const result = await api(name, body);
-            if (["wechat-scan","wechat-read","wechat-send"].includes(name)) { setWechatScan({device:body.device, id:result.run_id, kind:name}); return; }
+            if (["wechat-scan","wechat-read","wechat-send"].includes(name)) { rememberWechatRun(body.device,result.run_id,name);setWechatScan({device:body.device, id:result.run_id, kind:name}); return; }
             if (name === "public-send") { setPublicStarted({id:result.run_id,key:result.key}); return; }
             if (name === "repair") notify("已安排单篇补看，原报告保留");
             if (name === "start") go(result.run_id, platformOf(body.preset));
@@ -387,7 +393,7 @@ export function App() {
     const current = row?.run_id === id && !row.waiting && belongsToPlatform(row, scope) ? row : null;
     return (
         <>
-        <div className="app" inert={!available}>
+        <div className="app" inert={!available&&!offlineResults}>
             <header className="top">
                 <div className="brand">
                     <img src="/mark.png" alt="" />
@@ -410,6 +416,7 @@ export function App() {
                 </button>
             </header>
             {available && <Keepalive phones={phones} refresh={refresh} />}
+            {offlineResults&&<section className="callout offline-result-note" role="status"><div><strong>只看本机结果 · 手机未连接</strong><p>已保存的内容可以查看和导出。连接后才能新建任务或互动。</p></div><button className="quiet" onClick={()=>changeView("home")}>连接手机</button></section>}
             {error && (
                 <div role="alert" className="error-line">
                     {error}
@@ -436,7 +443,7 @@ export function App() {
                 <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone} />
             ) : view === "assistant" ? (
                 !cfg.assistant ? <Empty title="更新控制台后可以查看助手任务" /> :
-                    available ? <Assistant /> : null
+                    available||offlineResults ? <Assistant key={assistantId} requestedId={assistantId} readOnly={offlineResults}/> : null
             ) : view === "boards" ? (
                 <Boards {...{ cfg, go, notify }} />
             ) : (
@@ -450,7 +457,7 @@ export function App() {
                             focus(true);
                         }}
                         setFilters={filterList}
-                        {...{ filters, cfg, view, scope, changeView, show }}
+                        {...{ filters, cfg, view, scope, changeView, show }} readOnly={offlineResults}
                         loadMore={
                             next
                                 ? () => {
@@ -466,7 +473,7 @@ export function App() {
                                 key={id + ":" + view}
                                 data={current}
                                 devices={cfg.devices.filter(online)}
-                                results={view === "results"}
+                                results={view === "results"} readOnly={offlineResults}
                                 compact={!!scope} interactionStarted={publicStarted} runOnPhone={runOnPhone}
                                 exportFile={(direct) => {
                                     // Triggered only by the click, never by a render or StrictMode effect.
@@ -516,7 +523,7 @@ export function App() {
                     </main>
                 </div>
             )}
-            {form && (
+            {form && !offlineResults && (
                 <Form
                     initial={form}
                     {...{ cfg, runOnPhone, setTemplates }}
@@ -530,7 +537,7 @@ export function App() {
             {unlock && online(unlocking) && <Unlock request={unlock} refresh={refresh}
                 ready={unlocking.status === "ready"} close={() => askUnlock(null)}
                 onDone={r => { askUnlock(null);
-                    if (["wechat-scan","wechat-read","wechat-send"].includes(unlock.name)) { setWechatScan({device:unlock.body.device,id:r.run_id,kind:unlock.name}); return; }
+                    if (["wechat-scan","wechat-read","wechat-send"].includes(unlock.name)) { rememberWechatRun(unlock.body.device,r.run_id,unlock.name);setWechatScan({device:unlock.body.device,id:r.run_id,kind:unlock.name}); return; }
                     if (unlock.name==="public-send") {setPublicStarted({id:r.run_id,key:r.key});return;}
                     go(r.run_id, unlock.name === "start" ? platformOf(unlock.body.preset) :
                     unlock.name === "repair" ? "" : scope); }} />}
@@ -543,8 +550,8 @@ export function App() {
                 </div>
             )}
         </div>
-        {!available && <ConnectionGate connection={connection} issues={cfg?.device_errors||[]} active={list.filter(ongoing)}
-            pending={pending} stop={target => action("stop", {}, target)} />}
+        {!available && !offlineResults && <ConnectionGate connection={connection} issues={cfg?.device_errors||[]} active={list.filter(ongoing)}
+            pending={pending} stop={target => action("stop", {}, target)} browse={cfg?()=>changeView("results"):undefined} />}
         </>
     );
 }

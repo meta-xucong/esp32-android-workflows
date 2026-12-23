@@ -28,7 +28,7 @@ export function Home({ list, show, go, changeView, cfg, stop, pending }) {
         <div className="section-head">
             <h1>今天想用哪个应用？</h1>
         </div>
-        <p className="intro">选一个应用，搜新内容或看上次结果。</p>
+        <p className="intro">直接在 Codex 输入一句话，或在这里选择应用。任务自动执行，结果和待核对草稿可以在控制台查看。</p>
         <div className="quick-actions">
             {apps.map(([name, key, Icon, desc, actions]) => <section key={key} className={"app-choice " + key}>
                 <h2><span><Icon weight="duotone" /></span>{name}</h2>

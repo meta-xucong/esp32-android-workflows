@@ -12,7 +12,7 @@ const server = await createServer({
 });
 globalThis.location = {search:"?demo=1"};
 after(async () => { delete globalThis.location; await server.close(); });
-const {ConnectionGate,DeviceOverview,Keepalive,Unlock} = await server.ssrLoadModule("/src/Phone.jsx");
+const {ConnectionGate,DeviceOverview,Keepalive,Unlock,initialDevice} = await server.ssrLoadModule("/src/Phone.jsx");
 const {Form,Templates,deviceParams} = await server.ssrLoadModule("/src/Templates.jsx");
 const {Detail} = await server.ssrLoadModule("/src/Detail.jsx");
 const {Sidebar,initialTaskForm} = await server.ssrLoadModule("/src/App.jsx");
@@ -30,7 +30,7 @@ const initial = {preset:"weekly_feedback",params:cfg.defaults.weekly_feedback};
 const data = {run_id:"task",workflow:"weekly_feedback",title:"城市骑行",mode:"adb",device:"A",state:"completed",
     status:"completed",events:[],available:true,feedback:true,items:[]};
 
-test("单机直达，多台要选择，离线不能开始",()=>{
+test("唯一在线手机直达，多台在线需选择，离线不能开始",()=>{
     const html = render(Form,{cfg,initial});
     const first = html.split("<details")[0];
     assert.match(first,/手机 · A · 已连接/);
@@ -46,7 +46,10 @@ test("单机直达，多台要选择，离线不能开始",()=>{
     const multi = render(Form,{initial,cfg:{...cfg,devices:[offline,locked]}});
     assert.match(multi,/用哪台手机/);
     assert.match(multi,/disabled=""[^>]*>B · 未连接/);
-    assert.match(multi,/请选择手机/);
+    assert.match(multi,/value="C" selected=""/);
+    assert.equal(initialDevice([offline,locked]),"C");
+    assert.equal(initialDevice([offline,locked],"B"),"B");
+    assert.equal(initialDevice([{alias:"D",status:"ready"},locked]),"");
 });
 test("断连提示不可关闭，密码仅在有解锁请求时出现",()=>{
     const html = render(ConnectionGate,{connection:{phones:cfg.devices},active:[]});
@@ -343,7 +346,7 @@ test("新任务实际入口只锁定用户填写项，单设备正确加载专�
  const saved=initialTaskForm({preset:"weekly_feedback",params:cfg.defaults.weekly_feedback},local);
  assert.ok(saved.explicitKeys.includes("posts"));
  const multi=render(WechatInbox,{devices:[profile,{alias:"B",label:"乙手机",status:"offline"}]});
- assert.match(multi,/请选择手机/);assert.match(multi,/乙手机 · 未连接/);assert.doesNotMatch(multi,/微信客服收件箱/);
+ assert.match(multi,/value="A" selected=""/);assert.match(multi,/乙手机 · 未连接/);assert.match(multi,/微信客服收件箱/);
 });
 
 test("实体按键双模式与选定设备组清晰显示",()=>{
@@ -363,4 +366,13 @@ test("实体按键双模式与选定设备组清晰显示",()=>{
    assert.equal(interactionLocked({state:"unknown"}),true);
    assert.equal(interactionLocked({state:null},"暂时不能确认提交状态，请勿重复操作。"),true);
    assert.equal(interactionLocked({state:null},"没有提交，原草稿已保留。"),false);
+ });
+
+ test("离线允许进入历史但不会展示新建手机任务的按钮",()=>{
+  const gate=render(ConnectionGate,{connection:{phones:[{alias:"A",status:"offline"}]},active:[],browse:()=>{}});
+  assert.match(gate,/只看已保存的结果/);
+  const sidebar=render(Sidebar,{rows:[],selected:null,filters:{query:"原主题",device:""},cfg,view:"results",scope:"xhs",readOnly:true});
+  assert.match(sidebar,/连接手机后可搜索新内容/);assert.doesNotMatch(sidebar,/搜小红书新内容/);
+  const report=render(Detail,{data:{...data,form:initial},devices:[],readOnly:true,results:true});
+  assert.doesNotMatch(report,/存为常用任务|再试一次|改数量再查一次/);
  });

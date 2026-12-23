@@ -321,3 +321,11 @@ form > .scope-summary {flex:none;margin:0;background:#27436057;color:#d9ecff;pad
 .knowledge-document small {display:block;word-break:break-all}
 .knowledge-detail pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
 .knowledge-detail p {overflow-wrap:anywhere}
+
+/* A saved result remains readable in the narrow Codex side-panel. */
+.offline-result-note {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:0;}
+.offline-result-note>div {min-width:0;}
+.offline-result-note strong {display:block;line-height:1.4;}
+.offline-result-note p {margin:4px 0 0;line-height:1.4;}
+.offline-result-note button {flex:none;white-space:nowrap;}
+@media(max-width:460px){.offline-result-note{align-items:flex-start;}.offline-result-note p{font-size:12px;}}
