@@ -103,7 +103,7 @@ export function Plans({refreshKey=0}){
   {adding&&<div className="knowledge-form">
    <label>处理内容<select value={kind} onChange={e=>{setKind(e.target.value);if(e.target.value==="wechat")setForm(f=>({...f,seconds:240,max_items:5}));else setForm(f=>({...f,seconds:90,max_items:20}));}}><option value="assistant">已有的公开内容助手任务</option><option value="wechat">微信客服未读</option></select></label>
    {kind==="assistant"?<label>选择待处理的助手任务<select value={task} onChange={e=>setTask(e.target.value)}><option value="">请选择</option>{state.tasks.map(t=><option key={t.id} value={t.id}>{t.goal} · {t.device}</option>)}</select></label>:<>
-   <label>选择已配置客服范围的手机<select value={device} onChange={e=>setDevice(e.target.value)}><option value="">请选择</option>{state.wechat.map(d=><option key={d.alias} value={d.alias}>{d.alias} · 已指定 {d.count} 个会话</option>)}</select></label>
+   <label>选择已配置客服范围的手机<select value={device} onChange={e=>setDevice(e.target.value)}><option value="">请选择</option>{state.wechat.map(d=><option key={d.alias} value={d.alias}>{d.label||d.alias} · 已指定 {d.count} 个会话</option>)}</select></label>
    <label>使用哪个业务资料范围（可选）<input value={scope} onChange={e=>setScope(e.target.value)} placeholder="例如：默认业务"/></label>
    <p className="hint">只读已保存的客服范围，需明确授权所选模型接收会话原文。</p>
    <label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={wake} onChange={e=>setWake(e.target.checked)}/>锁屏恢复：有任务时尝试唤醒手机</label>
@@ -128,7 +128,7 @@ export function Plans({refreshKey=0}){
   {!state.plans.length&&!adding&&<p className="hint">暂无独立 AI 计划。先设置模型，再选择待处理的内容。</p>}
   {state.plans.map(p=><article key={p.id} className="knowledge-detail">
     <div className="helper-row"><h3>{p.name}</h3><span>{labels[p.state]||p.state}</span></div>
-    <p>手机：{p.device}　每 {p.interval_seconds/60} 分钟　最多 {p.max_runs} 轮 · {hhmm(p.window_start)}–{hhmm(p.window_end)}</p>
+    <p>手机：{p.device_label||p.device}　每 {p.interval_seconds/60} 分钟　最多 {p.max_runs} 轮 · {hhmm(p.window_start)}–{hhmm(p.window_end)}</p>
     <p>下次：{fmt(p.next)}　截止：{fmt(p.end)}　已运行：{p.runs} 轮</p>
     {p.auto&&<div className="knowledge-detail"><b>授权对象：{p.auto.targets.join("、")}</b>{p.auto.mode==="dynamic"?<><p>智能回复授权范围：</p><p style={{whiteSpace:"pre-wrap"}}>{p.auto.policy}</p></>:<><p>已批准的原文：</p><ul>{p.auto.texts.map(t=><li key={t}>{t}</li>)}</ul></>}<p>整个计划最多自动提交 {p.auto.max_sends} 次（已占用 {p.sent_attempts} 次；已提交 {p.send_status?.submitted||0} 次，未知 {p.send_status?.unknown||0} 次，未提交 {p.send_status?.not_submitted||0} 次）</p></div>}
     {p.last&&<p>{results[p.last.status]||p.last.status} · {p.last.reason}（模型 {p.last.used_calls} 次，条目 {p.last.used_items}）</p>}

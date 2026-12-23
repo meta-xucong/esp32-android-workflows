@@ -5,6 +5,7 @@ import re
 import time
 import tomllib
 from collections import Counter, deque
+from copy import deepcopy
 from contextlib import closing, suppress
 from threading import Event, Thread
 from uuid import uuid4
@@ -12,6 +13,7 @@ from uuid import uuid4
 from . import entry
 from .catalog import presets_for
 from .storage import open_store
+from .templates import RequestError
 
 BUTTON_PRESETS = frozenset(presets_for("esp32"))
 
@@ -85,11 +87,16 @@ def valid(message):
 
 
 class Buttons:
-    def __init__(self, store, source, preset, launch, *, profile=None, pulse=None):
+    def __init__(self, store, source, preset, launch, *, profile=None, pulse=None,profile_loader=None):
         if preset not in BUTTON_PRESETS:
             raise ValueError("Unknown preset")
         self.db, self.source = store.db, source
         self.preset, self.launch = preset, launch
+        self.profile_record=profile
+        self.profile_loader=profile_loader
+        self.routing=(profile or {}).get("routing")
+        self.active_routing=None
+        self.batch=None
         self.profile = profile if profile and profile["enabled"] else None
         self.slots = tuple(self.profile["slots"]) if self.profile else (preset,)
         self.position = 0
@@ -102,6 +109,23 @@ class Buttons:
         self.counts = Counter()
         self.recent = deque(maxlen=8)
         self.last = None
+
+    def refresh_profile(self):
+        """Reload only between physical gestures and batches, never during one."""
+        if not self.profile_loader or self.pending or (self.worker and self.worker.is_alive()):
+            return True
+        try:new=self.profile_loader()
+        except (OSError,ValueError,TypeError,KeyError,RequestError):
+            self.counts["profile_unavailable"]+=1;return False
+        if new==self.profile_record:return True
+        old=self.selected
+        self.profile_record=new
+        self.routing=(new or {}).get("routing")
+        self.profile=new if new and new["enabled"] else None
+        self.slots=tuple(self.profile["slots"]) if self.profile else (self.preset,)
+        self.position=self.slots.index(old) if old in self.slots else 0
+        self.last_press=self.stop_alias=self.busy_window=None
+        return True
 
     @property
     def selected(self):
@@ -117,11 +141,13 @@ class Buttons:
         if self.pending:
             state = "waiting"
         if busy:
-            state = "stop_requested" if self.cancel.is_set() else "busy" if self.blocked else "running"
+            state = "stop_requested" if self.cancel.is_set() or (self.batch and self.batch.stopping()) else "busy" if self.blocked else "running"
+        route={"routing_mode":self.routing["mode"],"targets":[t["alias"] for t in self.routing["targets"]]} if self.routing else {}
+        if self.batch is not None:route.update(batch_id=self.batch.batch_id,children=self.batch.state())
         self.pulse(dict(link=self.link, state=state, enabled=bool(self.profile), workflow=self.preset,
                         slots=list(self.slots), selected=self.selected, active=self.active,
                         run_id=self.run_id if busy else (self.last or {}).get("run_id"),
-                        events=dict(self.counts)))
+                        events=dict(self.counts),**route))
 
     def _work(self, choice, cancel):
         try:
@@ -134,6 +160,8 @@ class Buttons:
     def _start(self, key):
         self.key, self.active = key, self.selected
         self.run_id, self.blocked = uuid4().hex, False
+        self.active_routing=deepcopy(self.routing)
+        self.batch=None
         self.cancel = Event()
         self.worker = Thread(target=self._work, args=(self.active, self.cancel), daemon=True)
         self.worker.start()
@@ -175,6 +203,7 @@ class Buttons:
         if not added:
             self.counts["duplicates"] += 1
             return
+        if not stop and not self.refresh_profile():return
         if self.profile:
             now = time.monotonic() if now is None else now
             if self.pending and not stop and self.pending[0][0] != boot:
@@ -195,11 +224,10 @@ class Buttons:
         elif busy:
             self.blocked = True
             self.counts["busy"] += 1
-            if self.profile:
-                # M6 remembers the most recent press. If its busy acknowledgement is
-                # lost, accept precisely that press as a stop for this worker only.
+            if self.profile or self.active_routing:
+                # Lost busy acknowledgement is accepted only for this worker.
                 self.stop_alias = (boot, seq)
-                self.busy_window = (boot, now + self.profile["double_ms"] / 1000)
+                if self.profile:self.busy_window = (boot, now + self.profile["double_ms"] / 1000)
             if self.key[0] == boot and self.key[1] < seq:
                 # The board remembers the latest press. Restore the accepted sequence
                 # only when another start from that same boot was rejected.
@@ -458,6 +486,11 @@ def listen(work_dir, config, device, seconds, replay=None, jobs=0, reconnect_s=N
         timeout = settings.get("execution", {}).get("run_timeout_s", 180) + 4
 
     def launch(choice, stop):
+        if not replay and device and buttons.active_routing:
+            from .board_routing import Dispatch
+            batch=Dispatch(work_dir,buttons.active_routing,buttons.run_id)
+            buttons.batch=batch
+            return batch.run(choice,stop)
         return entry.launch(work_dir, **launch_settings(work_dir, choice), config=config, reserved_id=buttons.run_id,
                             device=device, stop=stop, expected_binding=expected)
 
@@ -465,7 +498,8 @@ def listen(work_dir, config, device, seconds, replay=None, jobs=0, reconnect_s=N
     channel = "replay" if replay else "serial"
     with ownership(work_dir, "button-" + channel + "/" + uid), open_store(work_dir) as store:
         pulse = Pulse(work_dir, uid, channel, "adb" if device else "mock")
-        buttons = Buttons(store, source, preset, launch, profile=profile, pulse=pulse)
+        buttons = Buttons(store, source, preset, launch, profile=profile, pulse=pulse,
+                          profile_loader=(lambda:Profiles(work_dir).get(uid)) if not replay and device else None)
         try:
             if replay:
                 for now, message in timeline:

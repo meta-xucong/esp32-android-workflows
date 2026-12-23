@@ -312,6 +312,8 @@ def main(argv=None):
         parts = result.pop("parts")
         result["part_count"] = len(parts)
         result["parts_completed"] = sum(p["status"] == "completed" for p in parts)
+    from .presentation import link_output
+    result=link_output(result,args.command,getattr(args,"work_dir",Path.cwd()))
     print(json.dumps(result, separators=(",", ":")))
     return exit_code(args.command, result)
 

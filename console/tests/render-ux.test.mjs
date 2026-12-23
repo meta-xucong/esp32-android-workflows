@@ -12,16 +12,17 @@ const server = await createServer({
 });
 globalThis.location = {search:"?demo=1"};
 after(async () => { delete globalThis.location; await server.close(); });
-const {ConnectionGate,Keepalive,Unlock} = await server.ssrLoadModule("/src/Phone.jsx");
-const {Form,Templates} = await server.ssrLoadModule("/src/Templates.jsx");
+const {ConnectionGate,DeviceOverview,Keepalive,Unlock,initialDevice} = await server.ssrLoadModule("/src/Phone.jsx");
+const {Form,Templates,deviceParams} = await server.ssrLoadModule("/src/Templates.jsx");
 const {Detail} = await server.ssrLoadModule("/src/Detail.jsx");
-const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
+const {Sidebar,initialTaskForm} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
+const {BoardInfo} = await server.ssrLoadModule("/src/Boards.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
-const {ConversationMessages,ImageDraftOption,DispositionButtons} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const {ConversationMessages,MediaDraftChoice,DispositionButtons,WechatInbox} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
-const {PublicInteraction}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
+const {PublicInteraction,interactionLocked}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
     names:{weekly_feedback:"反馈周报"},defaults:{weekly_feedback:{keyword:"城市骑行",posts:2,threads:2,seconds:180,screens:2,comment_screens:1,extra_screens:3,repair_limit:1,reserve_s:15,draft:0}}};
@@ -29,7 +30,7 @@ const initial = {preset:"weekly_feedback",params:cfg.defaults.weekly_feedback};
 const data = {run_id:"task",workflow:"weekly_feedback",title:"城市骑行",mode:"adb",device:"A",state:"completed",
     status:"completed",events:[],available:true,feedback:true,items:[]};
 
-test("单机直达，多台要选择，离线不能开始",()=>{
+test("唯一在线手机直达，多台在线需选择，离线不能开始",()=>{
     const html = render(Form,{cfg,initial});
     const first = html.split("<details")[0];
     assert.match(first,/手机 · A · 已连接/);
@@ -45,7 +46,10 @@ test("单机直达，多台要选择，离线不能开始",()=>{
     const multi = render(Form,{initial,cfg:{...cfg,devices:[offline,locked]}});
     assert.match(multi,/用哪台手机/);
     assert.match(multi,/disabled=""[^>]*>B · 未连接/);
-    assert.match(multi,/请选择手机/);
+    assert.match(multi,/value="C" selected=""/);
+    assert.equal(initialDevice([offline,locked]),"C");
+    assert.equal(initialDevice([offline,locked],"B"),"B");
+    assert.equal(initialDevice([{alias:"D",status:"ready"},locked]),"");
 });
 test("断连提示不可关闭，密码仅在有解锁请求时出现",()=>{
     const html = render(ConnectionGate,{connection:{phones:cfg.devices},active:[]});
@@ -91,8 +95,8 @@ test("中断可以接着完成，原手机不在时不提供错误的继续按�
     assert.doesNotMatch(render(Detail,{...props,data:{...props.data,mode:"adb",device:"A"}}),/接着完成/);
 });
 test("首页空状态和运行状态均有清楚的下一步",()=>{
-    assert.match(render(Home,{cfg,list:[]}),/第一次查看评论/);
-    assert.match(render(Home,{cfg,list:[{...data,status:"running",state:"running"}]}),/停止本次任务/);
+    assert.match(render(Home,{cfg,list:[]}),/完成第一个任务后/);
+    assert.match(render(Home,{cfg,list:[{...data,status:"running",state:"running"}]}),/看进度.*停止/s);
     assert.match(render(Templates,{cfg,view:"templates"}),/还没有常用任务/);
 });
 test("按键编辑的设备标识只在更多设置内",()=>{
@@ -105,9 +109,9 @@ test("按键编辑的设备标识只在更多设置内",()=>{
 
 test("首页分成三个独立应用，评论数注明合计",()=>{
     const html=render(Home,{cfg,list:[{...data,posts:5,comments:53}]});
-    assert.equal((html.match(/class="app-choice /g)||[]).length,3);
-    assert.match(html,/搜帖子和评论/);
-    assert.match(html,/搜视频和评论/);
+    assert.equal((html.match(/class="simple-app /g)||[]).length,3);
+    assert.match(html,/搜索帖子，自动收集评论/);
+    assert.match(html,/搜索视频，自动收集评论/);assert.match(html,/处理消息/);
     assert.match(html,/选中 5 篇 · 共采到 53 条评论/);
     assert.doesNotMatch(html,/→|->/);
 });
@@ -115,8 +119,8 @@ test("新入口独立，旧组合可以查看但不会占首页和新任务目�
     const legacy={id:"kept",title:"旧周报模板",preset:"weekly_feedback",pinned:true,params:{keyword:"旧检索"}};
     const named={...cfg,templates:[legacy],names:{...cfg.names,xhs_note_review:"笔记",douyin_review:"视频"}};
     const home=render(Home,{cfg:named,list:[{...data,title:"旧周报记录"}]});
-    assert.match(home,/看小红书记录/);
-    assert.match(home,/看抖音记录/);
+    assert.match(home,/最近结果/);
+    assert.doesNotMatch(home,/看小红书记录|看抖音记录/);
     assert.match(home,/旧周报记录/);
     assert.doesNotMatch(home,/小红书和抖音一起查|旧周报模板/);
     const catalog=render(Templates,{cfg:named,view:"catalog"});
@@ -154,7 +158,7 @@ test("简单搜索默认只填关键词，仍可展开数量和高级设置",()=
 });
 test("独立记录只保留一条新搜索入口，汇总让位给原文",()=>{
     const sidebar=render(Sidebar,{rows:[],cfg,scope:"douyin",view:"tasks",filters:{query:"",device:""}});
-    assert.match(sidebar,/抖音记录/);
+    assert.match(sidebar,/抖音结果/);
     assert.equal((sidebar.match(/搜抖音新内容/g)||[]).length,1);
     assert.doesNotMatch(sidebar,/全部任务|历史结果|所有应用记录/);
     const item={platform:"douyin",title:"一段视频",ref:"d",gaps:[],comments:[{text:"原话"}],eligible:true};
@@ -190,10 +194,10 @@ test("结果把帖子显示总数与实际采到的条数分开，演示合计�
     assert.match(html,/这篇采到 3 条/);
 });
 
-test("只有输入历史搜索词才提供新建入口，不会直接执行",()=>{
+test("历史搜索只筛选已有数据，不从搜索框触发手机任务",()=>{
     const history=query=>render(Sidebar,{rows:[],filters:{device:"",query},cfg,view:"tasks"});
     assert.doesNotMatch(history("  "), /搜小红书|搜抖音/);
-    assert.match(history("新话题"), /搜小红书.*搜抖音/s);
+    assert.doesNotMatch(history("新话题"), /搜小红书|搜抖音/);
     assert.doesNotMatch(history("新话题"), /开始任务|请选择设备/);
 });
 test("未知评论数、还没读取、确认零评论和只浏览分开",()=>{
@@ -281,23 +285,25 @@ test("模型连接诊断显示安全结果及耗时，不将协议自检当生�
  });
 
 
-test("微信图片拟稿明确选择且默认关闭，不自动发送，独立请求时限",()=>{
+test("微信附件明确选择、默认仅文字，独立请求时限",()=>{
  const model={ready:true,allow_private:true};
- const off=render(ImageDraftOption,{available:true,model});
- assert.match(off,/拟稿时参考本轮图片/);assert.doesNotMatch(off,/checked=""/);
- assert.match(off,/不会下载原文件或自动发送/);
- assert.match(render(ImageDraftOption,{available:true,model,selected:true}),/checked=""/);
- assert.equal(render(ImageDraftOption,{available:false,model}),"");
- assert.equal(render(ImageDraftOption,{available:true,model:{ready:true,allow_private:false}}),"");
- assert.equal(requestTimeout("wechat-ai-draft",{inspect_image:true}),90000);
- assert.equal(requestTimeout("wechat-ai-draft",{}),30000);
- assert.equal(requestTimeout("public-ai-draft",{inspect_image:true}),30000);
+ const choices=[{index:1,kind:"image"},{index:3,kind:"image"},{index:4,kind:"file",filename:"a.docx"}];
+ const off=render(MediaDraftChoice,{choices,model});
+ assert.match(off,/参考附件/);assert.match(off,/仅参考聊天文字/);
+ assert.match(off,/第 2 条 · 图片/);assert.match(off,/第 4 条 · 图片/);assert.match(off,/a.docx/);
+ assert.match(off,/不会自动发送/);assert.match(off,/value="" selected=""/);
+ assert.match(render(MediaDraftChoice,{choices,model,value:"3"}),/value="3" selected=""/);
+ assert.equal(render(MediaDraftChoice,{choices:[],model}),"");
+ assert.equal(render(MediaDraftChoice,{choices,model:{ready:true,allow_private:false}}),"");
+ assert.equal(requestTimeout("wechat-ai-draft",{inspect_image:true}),180000);
+ assert.equal(requestTimeout("wechat-ai-draft",{}),110000);
+ assert.equal(requestTimeout("public-ai-draft",{}),110000);
 });
 
  test("微信转写与引用是可核对的独立资料",()=>{
  const html=render(ConversationMessages,{context:{messages:[{speaker:"customer",type:"voice",transcript:"总结文件"},{speaker:"customer",type:"file",filename:"材料.pdf"},{speaker:"customer",type:"text",text:"这是什么",quote_text:"旧内容"}]}});
  assert.match(html,/语音（已原生转写）.*总结文件/s);assert.match(html,/文件名：材料.pdf/);assert.match(html,/引用消息（不是本轮新正文）：旧内容/);
- assert.equal(requestTimeout("wechat-ai-draft",{inspect_voice:true}),90000);assert.equal(requestTimeout("wechat-ai-draft",{inspect_file:true}),125000);
+ assert.equal(requestTimeout("wechat-ai-draft",{inspect_voice:true}),180000);assert.equal(requestTimeout("wechat-ai-draft",{inspect_file:true}),220000);assert.equal(requestTimeout("wechat-read",{}),30000);
  });
 
  test("微信人工处置与恢复待办不混同发送",()=>{
@@ -314,4 +320,106 @@ test("仅小红书原生转发提供选填备注及适用范围",()=>{
     assert.match(render(PublicInteraction,props),/近期联系人/);
     const d={...props,selection:{...props.selection,row:{...props.selection.row,platform:"douyin"}}};
     assert.doesNotMatch(render(PublicInteraction,d),/分享备注（选填）/);
+});
+
+test("多手机状态、账号、人设与独立默认参数清晰展示",()=>{
+ const devices=[{alias:"a",label:"中兴",status:"ready",transport:"wireless",profiles:{wechat:"甲账号"},reply_profile:"甲客服",defaults:{xhs_note_review:{posts:2}}},
+   {alias:"b",label:"华为",status:"offline",transport:"legacy_tcp",profiles:{wechat:"乙账号"},reply_profile:"乙客服",defaults:{xhs_note_review:{posts:8}}}];
+ const html=render(DeviceOverview,{devices,issues:[{profile:"local.bad.toml",message:"重复设备配置"}],runs:[{device:"a",status:"running"}]});
+ assert.match(html,/中兴.*已连接.*正在执行任务/s);assert.match(html,/华为.*未连接.*乙账号.*乙客服/s);assert.match(html,/重复设备配置/);
+ assert.match(html,/模型接口共用/);
+ const initial={keyword:"测试",posts:4,comment_limit:10};
+ const first=deviceParams(initial,initial,["keyword"],devices[0],"xhs_note_review");
+ assert.equal(first.posts,2);
+ const second=deviceParams(initial,{...first,comment_limit:6},["keyword","comment_limit"],devices[1],"xhs_note_review");
+ assert.deepEqual(second,{keyword:"测试",posts:8,comment_limit:6});
+ const saved=deviceParams(initial,initial,Object.keys(initial),devices[1],"xhs_note_review");
+ assert.deepEqual(saved,initial);
+});
+
+test("新任务实际入口只锁定用户填写项，单设备正确加载专属默认值",()=>{
+ const profile={alias:"A",label:"甲手机",status:"ready",defaults:{weekly_feedback:{posts:7}}};
+ const local={...cfg,devices:[profile]};
+ const fresh=initialTaskForm({preset:"weekly_feedback",topic:"新主题"},local);
+ assert.deepEqual(fresh.explicitKeys,["keyword"]);
+ assert.match(render(Form,{initial:fresh,cfg:local}),/value="7"/);
+ const saved=initialTaskForm({preset:"weekly_feedback",params:cfg.defaults.weekly_feedback},local);
+ assert.ok(saved.explicitKeys.includes("posts"));
+ const multi=render(WechatInbox,{devices:[profile,{alias:"B",label:"乙手机",status:"offline"}]});
+ assert.doesNotMatch(multi,/请选择手机|乙手机 · 未连接/);assert.match(multi,/微信客服收件箱/);assert.match(multi,/甲手机/);
+});
+
+test("实体按键双模式与选定设备组清晰显示",()=>{
+ const profile={id:"one",title:"工作按键",enabled:true,double_ms:350,slots:["douyin_feed"],routing:{mode:"multi",targets:["A","B"]}};
+ const phones=[{alias:"A",label:"中兴"},{alias:"B",label:"华为"}];
+ const html=render(BoardForm,{initial:{exists:true,profile},data:{choices:{douyin_feed:"刷视频"},wires:{one:"douyin_feed"},board_anchors:{one:"A"},phones}});
+ assert.match(html,/一芯一机/);assert.match(html,/一芯多机/);assert.match(html,/中兴/);assert.match(html,/华为/);assert.match(html,/已选 2 台/);assert.match(html,/长按停止本批任务/);
+ const state={slots:["douyin_feed"],selected:"douyin_feed",state:"running",enabled:true,link:"connected",batch_active:true,batch_id:"9".repeat(32),children:[{device:"A",status:"completed",run_id:"first"},{device:"B",status:"running",run_id:"second"}]};
+ const board=render(BoardInfo,{row:{profile,state,exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
+ assert.match(board,/一芯多机 · 中兴、华为/);assert.match(board,/本批手机任务/);assert.match(board,/中兴 · 完成/);assert.match(board,/华为 · 执行中/);assert.match(board,/停止本批/);
+ const resumed=render(BoardInfo,{row:{profile,state:{...state,batch_active:false,state:"resumed"},exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
+ assert.doesNotMatch(resumed,/<button[^>]*>停止本批/);
+});
+
+ test("两平台已提交或未知的原评论草稿不可改写重发",()=>{
+   assert.equal(interactionLocked({state:"submitted"}),true);
+   assert.equal(interactionLocked({state:"unknown"}),true);
+   assert.equal(interactionLocked({state:null},"暂时不能确认提交状态，请勿重复操作。"),true);
+   assert.equal(interactionLocked({state:null},"没有提交，原草稿已保留。"),false);
+ });
+
+ test("离线允许进入历史但不会展示新建手机任务的按钮",()=>{
+  const gate=render(ConnectionGate,{connection:{phones:[{alias:"A",status:"offline"}]},active:[],browse:()=>{}});
+  assert.match(gate,/只看已保存的结果/);
+  const sidebar=render(Sidebar,{rows:[],selected:null,filters:{query:"原主题",device:""},cfg,view:"results",scope:"xhs",readOnly:true});
+  assert.match(sidebar,/连接手机后可搜索新内容/);assert.doesNotMatch(sidebar,/搜小红书新内容/);
+  const report=render(Detail,{data:{...data,form:initial},devices:[],readOnly:true,results:true});
+  assert.doesNotMatch(report,/存为常用任务|再试一次|改数量再查一次/);
+ });
+
+ test("新手首页只有三个主要任务，不铺开设备配置与技术菜单",()=>{
+   const html=render(Home,{cfg,list:[]});assert.equal((html.match(/class="simple-app /g)||[]).length,3);
+   assert.doesNotMatch(html,/无线调试|按键设置|我的设备|独立 AI 计划|更多工具/);
+   assert.match(html,/今天想做什么/);assert.match(html,/最近结果/);
+   const gate=render(ConnectionGate,{connection:{phones:[{alias:"A",status:"offline"}]},active:[],close:()=>{}});assert.match(gate,/返回，稍后连接/);
+ });
+
+ test("首页收起微信内部扫描日志，正在运行的任务仍可停止",()=>{
+  const sample={...data,title:"真实作品结果",workflow:"xhs_feedback",status:"completed",state:"completed"};
+  const hidden={...data,title:"微信内部扫描",workflow:"wechat_inbox_scan",status:"completed",state:"completed"};
+  assert.doesNotMatch(render(Home,{cfg,list:[hidden,sample]}),/微信内部扫描/);
+  assert.match(render(Home,{cfg,list:[hidden,sample]}),/真实作品结果/);
+  assert.match(render(Home,{cfg,list:[{...hidden,status:"running",state:"running"}]}),/停止/);
+ });
+
+
+test("微信断线保留会话容器，明确连接提示且不换到其他设备",()=>{
+    const offline={alias:"lab",label:"测试手机",status:"offline",profiles:{wechat:"main"}};
+    const html=render(WechatInbox,{devices:[offline]});
+    assert.match(html,/已打开的原话和草稿会留在本页/);
+    assert.match(html,/微信客服收件箱/);
+    assert.match(html,/测试手机/);
+    assert.match(html,/连接手机后查看收件箱/);
+    const changed=render(WechatInbox,{devices:[{...offline,status:"changed"}]});
+    assert.doesNotMatch(changed,/微信客服收件箱/);
+});
+
+
+test("三平台使用官方 Beam 装饰，但仍保留三个原生按钮与独立入口",()=>{
+    const html=render(Home,{cfg,list:[]});
+    assert.equal((html.match(/class="beam-surface beam-tile"/g)||[]).length,3);
+    assert.equal((html.match(/class="simple-app (?:xhs|douyin|wechat)"/g)||[]).length,3);
+    assert.match(html,/class="simple-app xhs"[^>]*>.*开始搜索/s);
+    assert.match(html,/class="simple-app wechat"[^>]*>.*处理消息/s);
+    assert.doesNotMatch(html,/tabindex="0"[^>]*data-beam/);
+});
+
+
+test("科技首屏为纯装饰，默认静态服务端渲染，不改变三个任务按钮",()=>{
+    const html=render(Home,{cfg,list:[]});
+    assert.match(html,/class="hero-atmosphere" aria-hidden="true" data-motion="off"/);
+    assert.match(html,/focusable="false"/);
+    assert.equal((html.match(/class="hero-signal"/g)||[]).length,3);
+    assert.equal((html.match(/class="simple-app (?:xhs|douyin|wechat)"/g)||[]).length,3);
+    assert.doesNotMatch(html,/<canvas|<iframe|<video/);
 });

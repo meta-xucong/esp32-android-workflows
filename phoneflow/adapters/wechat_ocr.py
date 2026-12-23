@@ -46,6 +46,10 @@ def search(phone, target, kind, settings):
     from ..device.windows_ocr import locations
     if kind != "contact" or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", target):
         raise TargetUnavailable
+    from ..device.commands import PhoneOwnerActive
+    if phone.keyboard_visible() is True:
+        from .wechat_context_visual import ime_preflight
+        ime_preflight(phone,settings,target)
 
     def scan(region, language="zh-Hans-CN"):
         return locations(png, region, min(4, phone.control.remaining()), language)
@@ -53,34 +57,76 @@ def search(phone, target, kind, settings):
     try:
         png = phone.capture(PACKAGE, activity="LauncherUI")
     except LayoutUnavailable:
-        # A previous search can remain at the top of this instance's activity stack.
-        phone.require_focus(PACKAGE, activity="FTSMainUI")
-        phone.key("BACK")
-        phone.pause(.45)
-        try:
-            png = phone.capture(PACKAGE, activity="LauncherUI")
-        except LayoutUnavailable:
+        from .wechat_context_visual import CHAT_ACTIVITIES
+        instance=phone.focused_component(PACKAGE)
+        if instance[1] in CHAT_ACTIVITIES or instance[1]==b"com.tencent.mm.plugin.brandservice.ui.flutter.BizFlutterTLFlutterViewActivity":
+            if phone.keyboard_visible() is not False:raise PhoneOwnerActive
+            png=phone.capture(PACKAGE)
+            if any(t=="发送" for t,_ in scan((.72,.89,.28,.11))):raise PhoneOwnerActive
+            phone.guard_call(force=True)
+            if phone.focused_component(PACKAGE)!=instance:raise LayoutUnavailable
+            phone.key("BACK");phone.pause(.5)
+            png=phone.capture(PACKAGE,activity="LauncherUI")
+        else:
+            # A previous search can remain at the top of this instance's stack.
             phone.require_focus(PACKAGE, activity="FTSMainUI")
             phone.key("BACK")
             phone.pause(.45)
-            png = phone.capture(PACKAGE, activity="LauncherUI")
-    width, height = unpack(">II", png[16:24])
-    titles = [(x, y) for name, (x, y) in scan((0, .037, 1, .058))
-              if re.fullmatch(r"微信(?:[（(]\d+[）)])?", name) and .38 * width < x < .62 * width]
-    if len(titles) != 1 or width >= height:
-        raise LayoutUnavailable
+            try:
+                png = phone.capture(PACKAGE, activity="LauncherUI")
+            except LayoutUnavailable:
+                phone.require_focus(PACKAGE, activity="FTSMainUI")
+                phone.key("BACK")
+                phone.pause(.45)
+                png = phone.capture(PACKAGE, activity="LauncherUI")
+    def find_title():
+        return [(x,y) for name,(x,y) in scan((0,.037,1,.058))
+                if re.fullmatch(r"微信(?:[（(]\d+[）)])?",name) and .38*width<x<.62*width]
+    width,height=unpack(">II",png[16:24]);titles=find_title()
+    if len(titles)!=1 and width<height:
+        from .wechat_context_visual import embedded_composer
+        from .wechat_inbox_visual import recover_list
+        from ..device.windows_ocr import pixels
+        from types import SimpleNamespace
+        w,h,buf=pixels(png,min(4,phone.control.remaining()))
+        footer=scan((0,.89,1,.11))
+        if embedded_composer(footer,w,h,buf):
+            if phone.keyboard_visible() is not False or any(t=="发送" and x>w*.73 for t,(x,y) in footer):raise PhoneOwnerActive
+            phone.require_focus(PACKAGE,activity="LauncherUI")
+            phone.key("BACK");phone.pause(.5)
+            png=phone.capture(PACKAGE,activity="LauncherUI")
+        else:
+            png,_,_,_=recover_list(phone,SimpleNamespace(control=phone.control),png,w,h,buf)
+        width,height=unpack(">II",png[16:24]);titles=find_title()
+    if len(titles)!=1 or width>=height:raise LayoutUnavailable
     phone.tap(round(width * .831), titles[0][1])
     phone.pause(.85)
     # This is a package-scoped editor write, never send raw keys to an arbitrary app.
     phone.require_focus(PACKAGE, activity="FTSMainUI")
-    if settings.get("search_shift"):
-        phone.key("SHIFT_LEFT")
-        phone.pause(.4)
-    # Some physical-keyboard IMEs deliver shifted symbols ahead of pending letters.
-    for token in re.findall(r"[a-zA-Z0-9]+|[^a-zA-Z0-9]", target):
-        phone.text(token)
-        phone.pause(.25)
-    phone.pause(1.2)
-    png = phone.capture(PACKAGE, activity="FTSMainUI")
-    width, height = unpack(">II", png[16:24])
-    return contact_rows(target, width, height, scan)
+    # The keyboard may already be English. Blind SHIFT toggles it back to Chinese.
+    # Verify the actual query before accepting search results, retry at most once.
+    def fill():
+        for token in re.findall(r"[a-zA-Z0-9]+|[^a-zA-Z0-9]", target):
+            phone.text(token)
+            phone.pause(.5)
+        phone.pause(1.2)
+    for attempt in range(2):
+        if attempt:
+            phone.require_focus(PACKAGE, activity="FTSMainUI")
+            phone.tap(round(width*.905), round(height*.078))
+            phone.pause(.4)
+            phone.key("SHIFT_LEFT")
+            phone.pause(.4)
+        fill()
+        png = phone.capture(PACKAGE, activity="FTSMainUI")
+        width, height = unpack(">II", png[16:24])
+        if [t for t,_ in scan((.16,.047,.66,.06),"en-US")]==[target]:
+            return contact_rows(target, width, height, scan)
+    # We opened this search and failed to type the verified query.
+    # Do not leave our own keyboard as if it were an owner's next input.
+    try:
+        phone.require_focus(PACKAGE,activity="FTSMainUI")
+        if phone.keyboard_visible() is True:
+            phone.key("BACK");phone.pause(.4)
+    except LayoutUnavailable:pass
+    raise LayoutUnavailable

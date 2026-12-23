@@ -69,6 +69,10 @@ class PublicInteractionTests(unittest.TestCase):
             self.assertEqual(calls[0]["target"]["ref"],post["ref"])
             with self.assertRaises(RequestError):
                 interaction.start(self.app,{**args,"confirm":True})
+            with self.assertRaises(RequestError):
+                interaction.save(self.app,{**args,"text":"改稿也不能重置已提交状态"})
+            after=interaction.get(self.app,body)
+            self.assertEqual((after["state"],after["revision"],after["text"]),("submitted",item["revision"],item["text"]))
         self.assertEqual(len(calls),1)
 
     def test_exact_reply_isolated_across_platforms_and_authors(self):

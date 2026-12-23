@@ -34,6 +34,7 @@ class ComposeTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.phone = Mock()
+        self.phone.focused_component.return_value=(b"0",b"com.tencent.mm.ui.transmit.SelectConversationUI")
         self.actions = registry(self.phone, {"allowed_recipients": ["测试组"]})
         self.args = dict(account="main", target="测试组", kind="group", text="合成样例", member="小王")
         self.search = self.enterContext(patch.object(Handset, "search", return_value=(
@@ -140,17 +141,17 @@ class ComposeTests(unittest.TestCase):
             self.phone.reset_mock()
             self.phone.shell.return_value = f"Row: 0 _id=8, mime_type={mime}, _size=256\n".encode()
             uri = "content://media/external/" + collection + "/8"
-            with patch("phoneflow.adapters.wechat.share_picker", side_effect=[(1, 2), (3, 4)]):
+            with patch("phoneflow.adapters.wechat.share_picker", side_effect=[(1, 2), (3, 4),(3,4)]):
                 button = self.actions["wechat." + action].execute(
                     None, account="main", target="测试组", uri=uri, mime=mime)
-            args = self.phone.start.call_args.args
-            self.assertIn("android.intent.extra.STREAM", args)
-            self.assertIn("--grant-read-uri-permission", args)
-            self.assertNotIn("android.intent.extra.TEXT", args)
-            self.assertEqual(args.count(uri), 1)
-            self.phone.tap.assert_called_once_with(1, 2)
-            button()
-            self.phone.tap.assert_called_with(3, 4)
+                args = self.phone.start.call_args.args
+                self.assertIn("android.intent.extra.STREAM", args)
+                self.assertIn("--grant-read-uri-permission", args)
+                self.assertNotIn("android.intent.extra.TEXT", args)
+                self.assertEqual(args.count(uri), 1)
+                self.phone.tap.assert_called_once_with(1, 2)
+                button()
+                self.phone.tap.assert_called_with(3, 4)
 
     def test_invalid_or_missing_attachment_never_falls_back_to_text(self):
         self.phone.shell.return_value = b"Row: 0 _id=8, mime_type=image/png, _size=0"
@@ -167,7 +168,7 @@ class ComposeTests(unittest.TestCase):
                          mime="application/pdf")
         self.phone.shell.return_value = b"Row: 0 _id=8, mime_type=application/pdf, _size=10"
         self.phone.tap.side_effect = [None, CommandTimeout()]
-        with patch("phoneflow.adapters.wechat.share_picker", side_effect=[(1, 2), (3, 4)]):
+        with patch("phoneflow.adapters.wechat.share_picker", side_effect=[(1, 2), (3, 4),(3,4)]):
             result = self.workflow("share_file")
             self.assertEqual(result["unknown"], 1)
             self.assertEqual(self.workflow("share_file", prior=result["run_id"])["unknown"], 1)

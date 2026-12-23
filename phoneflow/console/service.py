@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from threading import Lock, Thread
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 from .. import archive, entry, quality, repair, tasks
 from ..storage import open_store
+from ..templates import device_catalog, profile_overrides
 from ..resident_keepalive import CONFIG_ERRORS, Resident
 from .access import Access
 from .catalog import (NAMES, EXTRA, DEFAULTS, RANGES, RequestError, Templates,
@@ -17,7 +19,7 @@ from .catalog import (NAMES, EXTRA, DEFAULTS, RANGES, RequestError, Templates,
 ACTIVE = {"running", "stop_requested"}
 KNOWN = {**NAMES, **EXTRA, "wechat_inbox_scan": "微信未读扫描", "wechat_inbox_context": "微信会话读取"}
 ERRORS = {
-    "DeviceMismatch": "设备绑定已改变，请在原设备配置下继续。",
+    "DeviceMismatch": "设备或原应用账号设置已改变，请在原手机、原账号下继续。",
     "DeviceNotConfigured": "手机设置不可用，请检查本机配置。",
     "AlreadyRunning": "任务已在执行。", "LookupError": "没有可操作的目标，已保留原有结果。",
     "PermissionError": "无法写入，请关闭占用文件的程序或检查工作目录。",
@@ -51,13 +53,16 @@ class Console:
         from .boards import Boards
         self.work = work.resolve()
         configs = tuple(configs)
-        self.devices = devices(configs)
-        self.access = Access(self.devices)
+        self.devices,self.device_metadata,self.device_errors=device_catalog(configs)
+        self.device_labels={alias:info["label"] for alias,info in self.device_metadata.items()}
+        self.access=Access(self.devices, identities={alias:info["identity"] for alias,info in self.device_metadata.items()},
+                           profiles={alias:info["profiles"] for alias,info in self.device_metadata.items()},
+                           reply_profiles={alias:info["reply_profile"] for alias,info in self.device_metadata.items()})
         from .session_unlock import SessionUnlocks
         self.session_unlocks=SessionUnlocks()
         self.unlock_broker_url=None
         self.keepalive = Resident(self.work)
-        self.board_panel = Boards(self.work, configs)
+        self.board_panel = Boards(self.work, [path for path,_ in self.devices.values()])
         self.templates = Templates(self.work)
         self.lock = Lock()
         self.busy = {}
@@ -65,6 +70,9 @@ class Console:
         self.files = {}
         with open_store(self.work):
             pass
+
+    def device_info(self, alias, *, include_defaults=False):
+        return {k:v for k,v in self.device_metadata[alias].items() if k!="identity" and (include_defaults or k!="defaults")}
 
     def keepalive_states(self):
         return {alias: self.keepalive.status(config, alias) for alias, (config, _) in self.devices.items()}
@@ -74,6 +82,7 @@ class Console:
         if not isinstance(alias, str) or alias not in self.devices or type(enabled) is not bool:
             raise RequestError("请选择手机并指定开启或关闭。")
         try:
+            if enabled:self.access.binding(alias)
             return self.keepalive.toggle(self.devices[alias][0], alias, enabled)
         except CONFIG_ERRORS:
             raise RequestError("这台手机没有可用的无线配对配置。") from None
@@ -82,7 +91,7 @@ class Console:
         defaults = {k: {n: "" if n in ("keyword", "creator", "include") else v for n, v in params.items()}
                     for k, params in DEFAULTS.items()}
         return {"names": NAMES, "defaults": defaults, "ranges": RANGES, "assistant": True,
-                "devices": [{"alias": k, "profiles": v[1]} for k, v in self.devices.items()],
+                "devices": [self.device_info(k,include_defaults=True) for k in self.devices], "device_errors":self.device_errors,
                 "templates": self.templates.read()}
 
     def boards(self):
@@ -115,7 +124,7 @@ class Console:
                         item["comment_limit"] = limit
                     if cap is not None:
                         item["collect_limit"] = cap
-                    answer.append(display(item, topic))
+                    answer.append({**display(item,topic),"device_label":self.device_labels.get(item.get("device"),item.get("device"))})
                     if len(answer) == 50:
                         return {"runs": answer, "next": rid}
             if len(page) < 50:
@@ -193,7 +202,7 @@ class Console:
                 # An in-progress or paused task may not have a final report yet.
                 info.update(posts=len(collected), comments=sum(len(n["comments"]) for n in collected))
         keyword = (saved or {}).get("keyword") or snapshot["flow"].get("params", {}).get("keyword")
-        row = display(info, keyword)
+        row = {**display(info, keyword),"device_label":self.device_labels.get(info["device"],info["device"])}
         with open_store(self.work) as store:
             events = [dict(action=act, status=s, count=n) for act, s, n in store.db.execute(
                 "SELECT action,status,count(*) FROM steps WHERE run_id=? GROUP BY action,status ORDER BY min(rowid)",
@@ -210,7 +219,7 @@ class Console:
         with self.lock:
             if alias in self.busy:
                 raise RequestError("这台手机已有任务在运行。请先等它完成，或到“我的任务”停止当前任务。")
-            self.busy[alias] = {"run_id": rid, "device": alias}
+            self.busy[alias] = {"run_id": rid, "device": alias,"device_label":self.device_labels.get(alias,alias)}
             self.failures.pop(rid, None)
 
         def run():
@@ -238,13 +247,15 @@ class Console:
         return {"run_id": rid}
 
     def start(self, body):
-        form = normalize(body)
+        alias=body.get("device")
+        opts=self.access.binding(alias)
+        settings=tomllib.loads(opts["config"].read_text(encoding="utf8"))
+        form = normalize(body,profile_overrides(settings))
         params = body.get("params", {})
         for name in ("keyword", "creator"):
             if name in form["params"] and name not in params:
                 raise RequestError("请填写要搜索的主题或博主昵称。")
         opts = launch_options(form)
-        alias = body.get("device")
         if set(body) - {"preset", "params", "device"}:
             raise RequestError("请重新打开任务表单。")
         opts.update(self.access.binding(alias))

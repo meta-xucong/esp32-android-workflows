@@ -15,8 +15,9 @@ const states = {
 };
 const nameOf = (key, choices) => choices[key] || "原任务已移除，请重新选择";
 const connection = s => !s ? "等待按键连接" : links[s.link];
+const batchStates={waiting:"等待",running:"执行中",completed:"完成",partial:"部分完成",interrupted:"已停止",not_started:"未启动",failed:"失败"};
 
-function BoardInfo({ row, choices, go, edit }) {
+export function BoardInfo({ row, choices, go, edit,stopBatch,stopping=false }) {
     const { profile, state, exists } = row;
     const slots = state?.slots || profile.slots;
     const key = state?.selected || slots[0];
@@ -24,6 +25,10 @@ function BoardInfo({ row, choices, go, edit }) {
     const enabled = state?.enabled ?? profile.enabled;
     const events = state?.events || {};
     const previous = state?.active && state.active !== key;
+    const configuredTargets=profile.routing?.targets||[];
+    const routeMode=profile.routing?.mode||"single";
+    const label=a=>row.phones?.find(p=>p.alias===a)?.label||a;
+    const children=state?.children||[];
     const changed = exists && state && (state.enabled !== profile.enabled ||
         (enabled && slots.join("|") !== profile.slots.join("|")));
     return (
@@ -31,7 +36,7 @@ function BoardInfo({ row, choices, go, edit }) {
             <div className="board-title">
                 <div>
                     <h2>{profile.title}</h2>
-                    <p>实体按键 · 手机任务</p>
+                    <p>实体按键 · {routeMode==="multi"?"一芯多机":"一芯一机"} · {configuredTargets.length?configuredTargets.map(label).join("、"):row.phone||"尚未绑定手机"}</p>
                 </div>
                 <button className="quiet edit-board" onClick={() => edit(row)}><PencilSimple />{exists ? "改按键任务" : "选择任务"}</button>
             </div>
@@ -45,10 +50,16 @@ function BoardInfo({ row, choices, go, edit }) {
                     {previous && <span>上次任务 · {nameOf(state.active, choices)}</span>}
                     <strong className={"board-state " + status}>{states[status]}</strong>
 
-                    {state?.run_id && <button onClick={() => go(state.run_id)}>{status === "interrupted" ? "查看进度" : "查看任务"}<ArrowUpRight /></button>}
+                    {state?.run_id && children.length<2 && <button onClick={() => go(state.run_id)}>{status === "interrupted" ? "查看进度" : "查看任务"}<ArrowUpRight /></button>}
                 </div>
             </div>
-            {changed && <p className="board-help">这里显示上次使用的设置。实体按键下次开始接收信号时才使用新设置。</p>}
+            {children.length>0&&<section className="help-block" aria-label="本批手机任务">
+                <div className="board-title"><strong>本批手机任务</strong>{stopBatch&&state?.batch_active&&state?.batch_id&&children.some(c=>["waiting","running","stop_requested"].includes(c.status))&&<button className="quiet danger" disabled={stopping||status==="stop_requested"} onClick={()=>stopBatch(row)}>停止本批</button>}</div><ul>{children.map(child=><li key={child.device}>{label(child.device)} · {batchStates[child.status]||"状态未知"}
+                    {child.reason==="binding_changed"?"（配置已变化，未启动）":child.reason==="stopped"?"（未启动）":""}
+                    {child.run_id&&<button className="quiet" onClick={()=>go(child.run_id)}>查看任务</button>}
+                </li>)}</ul><small>长按停止这一批，不会停止其他手机上不属于本按键的任务。</small>
+            </section>}
+            {changed && <p className="board-help">这里显示上次使用的设置。下一次空闲按键才应用新设置。</p>}
             <p className="board-help">{enabled && slots.length > 1 ? "按两下切换任务，按一下开始，长按停止。" :
                 "按一下开始，长按停止。"}使用实体按键前，请保持手机解锁。</p>
             {enabled && slots.length > 1 && <details className="help-block board-summary">
@@ -75,6 +86,7 @@ export function Boards({ go, notify }) {
     const [error, fail] = useState("");
     const [tick, refresh] = useState(0);
     const [editing, setEditing] = useState(null);
+    const [stopping,setStopping]=useState(false);
     useEffect(() => {
         let timer, disposed = false, reading = false;
         async function update() {
@@ -112,9 +124,15 @@ export function Boards({ go, notify }) {
         const saved = data.profiles.find(p => p.id === id);
         const profile = saved || { id, title: id === "default" ? "默认开发板" : "开发板 " + (i + 1),
             slots: state?.slots || [data.wires[id]], enabled: state?.enabled ?? false, double_ms: data.double_ms };
-        return { profile, state, exists: !!saved, wire: Object.hasOwn(data.wires, id) ? data.wires[id] : "douyin_feed" };
+        return { profile, state, exists: !!saved, phone:data.assignments?.[id], phones:data.phones||[], wire: Object.hasOwn(data.wires, id) ? data.wires[id] : "douyin_feed" };
     });
     const row = rows.find(r => r.profile.id === selected) || rows[0];
+    async function stopBatch(target){
+        if(stopping||!target.state?.batch_id)return;
+        setStopping(true);
+        try{await api("board-stop-batch",{id:target.profile.id,batch_id:target.state.batch_id});notify("正在停止本批任务");refresh(n=>n+1);}
+        catch(e){notify(e.message)}finally{setStopping(false)}
+    }
     function edit(target) {
         const form = target.profile;
         const slots = target && !target.exists && !form.enabled ? [...new Set([target.wire, ...data.defaults])] : form.slots;
@@ -124,7 +142,7 @@ export function Boards({ go, notify }) {
         setEditing(null);
         select(removed ? null : id);
         refresh(n => n + 1);
-        notify(removed ? "已移除按键设置" : "已保存，重新连接按键后生效");
+        notify(removed ? "已移除按键设置" : "已保存，下一次空闲按键生效");
     }
     return (
         <main className="library boards">
@@ -134,7 +152,7 @@ export function Boards({ go, notify }) {
                     <button className="icon-btn" aria-label="刷新开发板" onClick={() => refresh(n => n + 1)}><ArrowClockwise /></button>
                 </div>
             </div>
-            <p className="board-help">选择已添加的开发板，设置实体按键对应的手机任务。</p>
+            <p className="board-help">选择已添加的开发板，设置实体按键对应的手机任务。</p>{data?.board_errors?.map((e,i)=><p key={i} className="warn">{e.board} · {e.phone}：{e.message}</p>)}
             {error && <p role="alert" className="bad">{error}</p>}
             {row ? (
                 <div className="board-layout">
@@ -145,7 +163,7 @@ export function Boards({ go, notify }) {
                             </button>
                         ))}
                     </aside>
-                    <BoardInfo key={row.profile.id} {...{ row, go, edit }} choices={buttonChoices(data.choices)} />
+                    <BoardInfo key={row.profile.id} {...{ row, go, edit,stopBatch,stopping }} choices={buttonChoices(data.choices)} />
                 </div>
             ) : <Empty title={data ? "还没有按键，请先连接并配置开发板" : "正在读取开发板"} />}
             {editing && <BoardForm initial={editing} data={data} close={() => setEditing(null)} saved={saved} />}

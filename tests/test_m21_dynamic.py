@@ -25,6 +25,14 @@ class ReplyContract(unittest.TestCase):
         self.assertNotIn("target",request)
         for bad in (self.answer(text="测试",reply_kind=[]),self.answer(text="测试",reply_kind="general",auto_eligible="true"),self.answer(text="测试",target="别人")):
             with self.assertRaises(model.ModelInvalid):model.validate(bad,"wechat",{1})
+    def test_single_persona_without_default_is_not_silently_ignored(self):
+        from phoneflow.assistant import records
+        with patch.object(records,"preferences",return_value={"profiles":[{"name":"小满","default":False,"style":"natural","revision":1}]}):
+            self.assertEqual(wechat_reply.select_profile(self.work)["name"],"小满")
+        with patch.object(records,"preferences",return_value={"profiles":[{"name":"a","default":False},{"name":"b","default":False}]}):
+            with self.assertRaises(LookupError):wechat_reply.select_profile(self.work)
+            self.assertEqual(wechat_reply.select_profile(self.work,"b")["name"],"b")
+
     def test_visible_turn_model_indices_align_with_window(self):
         data={"messages":[{"speaker":"operator","text":str(i)} for i in range(5)]+[{"speaker":"customer","text":str(i)} for i in range(20)],"current_turn_start":5,"new_visible_start":6,"unread_boundary":"unknown"}
         req,m=wechat_reply.build_request(data,{})
@@ -133,6 +141,71 @@ class DynamicAuthorization(unittest.TestCase):
             self.assertEqual(self.sch.tick(lambda _:provider)["outcome"],"partial")
             self.assertEqual(submit.call_count,1)
         self.assertEqual(self.sch.get(p["id"])["send_status"],{"submitted":1})
+
+    def test_durable_automatic_draft_retries_only_when_proven_unsent(self):
+        self.enable();run=self.sch.claim();name="测试";dev="fake-device"
+        wx.mark(self.work,dev,"main",{name:(1,"needs_review")})
+        context={"messages":[{"speaker":"operator","text":"前文"},{"speaker":"customer","text":"改12件"}],"unclassified_lines":0}
+        rev=wx.store_context(self.work,dev,"main",name,context);reply="记下12件"
+        intent={"plan":run["plan"],"epoch":run["epoch"],"reply_kind":"general"}
+        wx.save_draft(self.work,dev,"main",name,rev,reply,[],auto_intent=intent)
+        self.assertEqual(wx.automatic_intent(self.work,dev,"main",name,rev,run["plan"],run["epoch"]),intent)
+        self.assertIsNone(wx.automatic_intent(self.work,dev,"main",name,rev,"other",run["epoch"]))
+        self.assertIsNone(wx.automatic_intent(self.work,dev,"main",name,rev,run["plan"],run["epoch"]+1))
+        args=dict(reply_kind="general",refs=[],auto_eligible=True)
+        grant=self.sch.reserve_send(run,name,rev,reply,**args)
+        self.assertIsNotNone(grant)
+        self.sch.record_send(grant,"not_submitted")
+        self.assertEqual(self.sch.reserve_send(run,name,rev,reply,retry=True,**args),grant)
+        self.sch.record_send(grant,"not_submitted")
+        self.assertIsNone(self.sch.reserve_send(run,name,rev,reply,retry=True,**args))
+        wx.save_draft(self.work,dev,"main",name,rev,"人工更改",[])
+        self.assertIsNone(wx.automatic_intent(self.work,dev,"main",name,rev,run["plan"],run["epoch"]))
+
+    def test_existing_owner_input_waits_without_model_or_send(self):
+        from phoneflow.device.commands import PhoneOwnerActive
+        self.enable()
+        provider=Mock()
+        with patch.object(wechat_watch,"check_ready",return_value=True),patch.object(wechat_watch,"do_phone",side_effect=PhoneOwnerActive()),patch.object(wechat_watch,"unchanged"),patch.object(wechat_watch,"send_approved") as submit:
+            result=self.sch.tick(lambda _:provider)
+        self.assertEqual(result["outcome"],"device_wait")
+        self.assertIn("手机正在输入",result["reason"])
+        self.assertEqual(self.sch.get(self.p["id"])["runs"],0)
+        self.assertTrue(self.sch.get(self.p["id"])["enabled"])
+        provider.complete.assert_not_called();submit.assert_not_called()
+
+    def test_two_runs_resume_same_ai_draft_without_another_model_call(self):
+        self.enable();name="测试";dev="fake-device"
+        data={"messages":[{"speaker":"operator","text":"前文"},{"speaker":"customer","text":"改12件"}],"unclassified_lines":0}
+        scanned=0
+        def phone(work,spec,stop,seconds,target=None):
+            nonlocal scanned
+            if target:wx.store_context(work,dev,"main",target,data)
+            else:
+                if scanned==0:wx.mark(work,dev,"main",{name:(1,"needs_review")})
+                scanned+=1
+            return True
+        provider=Mock();provider.complete.return_value={"items":[{"number":1,"text":"记下12件","reply_kind":"general","auto_eligible":True}]}
+        with patch.object(wechat_watch,"check_ready",return_value=True),patch.object(wechat_watch,"do_phone",side_effect=phone),patch.object(wechat_watch,"unchanged"),patch.object(wechat_watch,"send_approved",side_effect=["not_submitted","submitted"]) as submit:
+            self.assertEqual(self.sch.tick(lambda _:provider)["outcome"],"partial")
+            self.assertEqual(self.sch.get(self.p["id"])["send_status"],{"not_submitted":1})
+            due=self.sch.get(self.p["id"])["next"];self.sch.clock=lambda:due
+            self.assertEqual(self.sch.tick(lambda _:provider)["outcome"],"partial")
+            self.assertEqual(self.sch.get(self.p["id"])["send_status"],{"submitted":1})
+            self.assertEqual(provider.complete.call_count,1)
+            self.assertEqual(submit.call_count,2)
+        self.assertEqual(self.sch.get(self.p["id"])["sent_attempts"],1)
+
+    def test_retry_rejects_global_dispatch_even_if_local_grant_not_submitted(self):
+        self.enable();run=self.sch.claim();name="测试";dev="fake-device"
+        wx.mark(self.work,dev,"main",{name:(1,"needs_review")})
+        rev=wx.store_context(self.work,dev,"main",name,{"messages":[{"speaker":"customer","text":"新问题"}]})
+        wx.save_draft(self.work,dev,"main",name,rev,"回复",[],auto_intent={"plan":run["plan"],"epoch":run["epoch"],"reply_kind":"general"})
+        args=dict(reply_kind="general",refs=[],auto_eligible=True)
+        grant=self.sch.reserve_send(run,name,rev,"回复",**args);self.sch.record_send(grant,"not_submitted")
+        with patch("phoneflow.storage.open_store") as st:
+            st.return_value.__enter__.return_value.dispatched.return_value=True
+            self.assertIsNone(self.sch.reserve_send(run,name,rev,"回复",retry=True,**args))
 
     def test_media_conversation_retains_draft_but_does_not_spend_send_grant(self):
         self.enable()

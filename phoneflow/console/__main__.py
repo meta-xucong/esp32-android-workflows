@@ -19,6 +19,13 @@ CLIENT = ROOT / "console/dist/client"
 MAX_BODY = 16384
 
 
+def default_configs(directory):
+    """Load local phone profiles while keeping examples out of the console."""
+    primary = directory / "local.toml"
+    extras = sorted(p for p in directory.glob("local.*.toml") if not p.name.endswith(".example.toml"))
+    return ([primary] if primary.is_file() else []) + extras
+
+
 class LocalHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # No keywords, paths or content in access logs.
@@ -83,7 +90,6 @@ class LocalHandler(BaseHTTPRequestHandler):
         app = self.server.local
         action = path.split("/")[-1]
         if get and action == "download":
-            app.access.require_connection()
             return self.stream(app.file(qs.get("token")))
         if self.headers.get("X-PhoneFlow") != "console":
             return self.reject("请通过本机控制台操作。",403)
@@ -106,7 +112,7 @@ class LocalHandler(BaseHTTPRequestHandler):
                                    else wechat_inbox.status(app, alias, qs.get("id")))
             if action == "phones":
                 states = app.keepalive_states()
-                return self.result({"phones": [{**phone, "keepalive": states[phone["alias"]]}
+                return self.result({"phones": [{**phone, **app.device_info(phone["alias"]), "keepalive": states[phone["alias"]]}
                                                for phone in app.access.phones()]})
             if action == "config":
                 return self.result(app.options())
@@ -119,7 +125,11 @@ class LocalHandler(BaseHTTPRequestHandler):
                 return self.result(knowledge.operation(app.work,op,qs))
             if action == "assistant":
                 from .assistant import panel
-                app.access.require_connection()
+                # Offline reading is narrowly scoped to the explicit linked
+                # task. A normal list/profile query still requires a phone.
+                from ..presentation import ID
+                offline=qs.get("offline")=="1" and bool(ID.fullmatch(qs.get("id", "")))
+                if not offline:app.access.require_connection()
                 return self.result(panel(app, qs))
             if action == "history":
                 return self.result(app.history(qs.get("before")))
@@ -179,11 +189,11 @@ class LocalHandler(BaseHTTPRequestHandler):
                 from .assistant import change
                 app.access.require_connection()
                 return self.result(change(app, body))
-            if action in {"board-create", "board-save", "board-remove", "save", "delete", "open", "export"}:
+            if action in {"board-create", "board-save", "board-remove", "save", "delete"}:
                 app.access.require_connection()
             if action == "start":
                 return self.result(app.start(body))
-            if action in {"board-create", "board-save", "board-remove"}:
+            if action in {"board-create", "board-save", "board-remove","board-stop-batch"}:
                 return self.result(app.board_panel.change(action, body))
             if action in {"resume", "stop", "export", "repair"}:
                 return self.result(app.action(action, body))
@@ -243,7 +253,7 @@ def main():
     if not (CLIENT / "index.html").is_file():
         parser.error("请先在 console 目录执行 npm run build。")
     try:
-        server = Desktop(args.work_dir, args.config or [ROOT / "config/local.toml"], args.port)
+        server = Desktop(args.work_dir, args.config or default_configs(ROOT / "config"), args.port)
     except OSError as exc:
         # Reopening the shortcut should focus the existing console, never start a second runner.
         if args.open and not args.config:

@@ -1,6 +1,7 @@
 """Short-lived console access to a configured phone. Never persist unlock input."""
 import time
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from secrets import token_urlsafe
 from threading import Lock
 
@@ -23,15 +24,31 @@ class AccessError(RequestError):
 
 
 class Access:
-    def __init__(self, devices):
+    def __init__(self, devices, *, identities=None, profiles=None, reply_profiles=None):
         self.devices = devices
+        self.identities=identities or {}
+        self.profiles=profiles or {}
+        self.reply_profiles=reply_profiles or {}
         self.lock = Lock()
         self.prompts = {}
 
-    def binding(self, alias):
+    def binding(self, alias, *, read_only=False):
         if not isinstance(alias, str) or alias not in self.devices:
             raise RequestError("请选择已连接的手机。")
-        return {"device": alias, "config": self.devices[alias][0]}
+        path=self.devices[alias][0]
+        if alias in self.identities:
+            try:settings=live.binding(path,alias)[0]
+            except (OSError,ValueError,KeyError,live.DeviceNotConfigured):raise AccessError("offline",OFFLINE) from None
+            self.check_profile(alias,settings,read_only=read_only)
+        return {"device": alias, "config": path}
+
+    def check_profile(self,alias,settings,*,read_only=False):
+        if alias in self.identities and settings["_binding"]!=self.identities[alias]:raise runtime.DeviceMismatch
+        if read_only:return
+        if alias in self.profiles:
+            current={k:v["profile"] for k,v in settings.get("apps",{}).items() if k in {"wechat","xhs","douyin"} and isinstance(v,dict) and "profile" in v}
+            if current!=self.profiles[alias]:raise runtime.DeviceMismatch
+        if alias in self.reply_profiles and settings.get("device",{}).get("reply_profile")!=self.reply_profiles[alias]:raise runtime.DeviceMismatch
 
     @contextmanager
     def target(self, alias, *, writing=False, original=None, stop=None, timeout=None):
@@ -40,6 +57,7 @@ class Access:
         try:
             settings, serial, service = live.binding(config, alias)
             identity = settings["_binding"]
+            self.check_profile(alias,settings)
             if original is not None:
                 runtime.check_binding(original, identity)
             if writing:
@@ -69,16 +87,22 @@ class Access:
                 return screen.read_screen(phone).status
         except AccessError as exc:
             return exc.status
+        except runtime.DeviceMismatch:
+            return "changed"
 
     def phones(self):
-        return [{"alias": name, "status": self.status(name)} for name in self.devices]
+        names=list(self.devices)
+        if len(names)<2:return [{"alias":name,"status":self.status(name)} for name in names]
+        with ThreadPoolExecutor(max_workers=min(8,len(names))) as pool:
+            return [{"alias":name,"status":status} for name,status in zip(names,pool.map(self.status,names))]
 
     def require_connection(self):
         for alias in self.devices:
             try:
                 with self.target(alias):
                     return
-            except AccessError:
+            except (AccessError, runtime.DeviceMismatch):
+                # A changed/disconnected profile must not block another phone.
                 continue
         raise AccessError("offline", OFFLINE)
 
@@ -96,7 +120,10 @@ class Access:
 
     def unlock(self, body, stop=None, *, on_attempt=None):
         alias = body.get("device")
-        self.binding(alias)
+        try:self.binding(alias)
+        except runtime.DeviceMismatch:
+            with self.lock:self.prompts.pop(alias,None)
+            raise RequestError("手机或账号配置已变化，请重开控制台后重新发起解锁。") from None
         pin = body.pop("pin", None)
         if not isinstance(pin, str) or not pin.isascii() or not pin.isdigit() or not 4 <= len(pin) <= 16:
             raise RequestError("请输入 4 至 16 位数字锁屏密码。")

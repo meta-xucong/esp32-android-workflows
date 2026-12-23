@@ -21,6 +21,10 @@ class UserActionRequired(Exception):
     """Pause at an app prompt and release the device until the owner resumes."""
 
 
+class PhoneOwnerActive(UserActionRequired):
+    """An existing human editor is active. Do not dismiss or read it."""
+
+
 class PhoneCallActive(UserActionRequired):
     """Do not interact with the device while a call is ringing or in progress."""
 

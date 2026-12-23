@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { BeamSurface, beamPalette } from "./BeamSurface";
 import {
     ArrowRight,
     Star,
@@ -10,7 +11,7 @@ import {
     DeviceMobile,
     CopySimple,
 } from "@phosphor-icons/react";
-import { online, phoneLabel } from "./Phone";
+import { online, phoneLabel, phoneName, initialDevice } from "./Phone";
 import { api, Modal, Select, platform } from "./common";
 
 import { goals, fieldsFor, planText, commentChoice, hasComments, suggestedTitle } from "./intent";
@@ -58,7 +59,7 @@ function Field({ name: k, preset, params, cfg, update, quick }) {
         k === "posts" ? (preset.startsWith("xhs_") ? "最多选几篇帖子？" : preset.startsWith("douyin_") ? "最多选几个视频？" : "每个平台选几篇？") :
         fields[k];
     if (k.endsWith("_ms")) return <label>{label}
-        <input aria-label={label} type="number" required step="0.001" defaultValue={value/1000}
+        <input aria-label={label} type="number" required step="0.001" value={value === "" ? "" : value/1000}
             min={range[0]/1000} max={range[1]/1000}
             onChange={e=>update(k, e.target.value === "" ? "" : Math.round(Number(e.target.value)*1000))} />
     </label>;
@@ -85,32 +86,45 @@ function Field({ name: k, preset, params, cfg, update, quick }) {
     </label>;
 }
 
-function Destination({ cfg, device, setDevice, preset }) {
+function Destination({ cfg, device, setDevice, preset, simple=false }) {
     const profile = cfg.devices.find(d => d.alias === device);
     const accounts = Object.entries(profile?.profiles || {}).filter(([key]) =>
         preset.startsWith(key) || (key === "wechat" && preset === "open_primary_wechat") ||
         (["cross_platform_review", "cross_platform_feedback", "weekly_feedback", "bounded_review"].includes(preset) && key !== "wechat")
     ).map(([key,v]) => (platform[key] || key) + " " + v).join("、");
     return <>
-        {cfg.devices.length > 1 && <label>用哪台手机？
+        {cfg.devices.length > 1 && (!simple||!device||!online(profile)||cfg.devices.filter(online).length>1) && <label>{simple?"使用手机":"用哪台手机？"}
             <Select required value={device} onChange={e => setDevice(e.target.value)}>
                 <option disabled value="">选择已连接的手机</option>
                 {cfg.devices.map(d => <option key={d.alias} value={d.alias} disabled={!online(d)}>
-                    {d.alias} · {phoneLabel[d.status]}</option>)}
+                    {phoneName(d)} · {phoneLabel[d.status]}</option>)}
             </Select>
         </label>}
         {device && <div className={"mode-note destination " + (online(profile) ? "live" : "bad")} role="status">
             <DeviceMobile />
-            <span>手机 · {device} · {phoneLabel[profile?.status] || "未连接"}
-                {online(profile) && <small>{accounts ? accounts + " · " : ""}{profile.status === "locked"
+            <span>手机 · {phoneName(profile)} · {phoneLabel[profile?.status] || "未连接"}
+                {online(profile) && <small>{accounts ? accounts + " · " : ""}{!simple&&Object.keys(profile.defaults?.[preset]||{}).length?"已应用本机默认参数 · ":""}{profile.status === "locked"
                     ? "开始时会先解锁，不会发布内容。" : "不会发布内容。"}</small>}</span>
         </div>}
     </>;
 }
 
+export function deviceParams(base, current, explicit, target, preset){
+    const next={...base,...(target?.defaults?.[preset]||{})};
+    for(const key of explicit)if(Object.hasOwn(current,key))next[key]=current[key];
+    return next;
+}
+
 export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
-    const [form, setForm] = useState(initial);
-    const [device, setDevice] = useState(() => initial.device || (cfg.devices.length === 1 ? cfg.devices[0].alias : ""));
+    const startDevice=initialDevice(cfg.devices,initial.device);
+    const explicitInitial=initial.explicitKeys||Object.keys(initial.params||{});
+    const [device, selectDevice] = useState(startDevice);
+    const [explicit,setExplicit]=useState(explicitInitial);
+    const [form, setForm] = useState(()=>({...initial,params:deviceParams(initial.params,initial.params,explicitInitial,cfg.devices.find(d=>d.alias===startDevice),initial.preset)}));
+    function setDevice(alias){
+        selectDevice(alias);
+        setForm(old=>({...old,params:deviceParams(initial.params,old.params,explicit,cfg.devices.find(d=>d.alias===alias),old.preset)}));
+    }
     const selected = cfg.devices.find(d => d.alias === device);
     const connected = online(selected);
     const [saving, setSaving] = useState(!!initial.edit);
@@ -126,6 +140,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
     const optional = [...range, ...extra].filter(k=>!primary.includes(k));
     const title = saving ? (form.id ? "编辑常用任务" : "存为常用任务") : form.origin ? form.title : goals[preset];
     function update(k, v) {
+        setExplicit(old=>old.includes(k)?old:[...old,k]);
         setForm({ ...form, params: { ...params, [k]: v } });
         setError("");
     }
@@ -164,7 +179,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                         onChange={e => setForm({ ...form, title: e.target.value })} />
                 </label>}
                 {(saving || form.origin) && <p className="hint">{goals[preset]} · {saving ? "只保存做法，不会启动任务。" : "可以调整这一次的设置。"}</p>}
-                {!saving && <Destination {...{ cfg, device, setDevice, preset }} />}
+                {!saving && <Destination {...{ cfg, device, setDevice, preset }} simple={quick} />}
                 {fields(main)}
                 {!quick && primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
                 {!quick && sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
@@ -174,6 +189,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                         {quick && primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
                         {quick && sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
                         {optional.length > 0 && <div className="params">{fields(optional)}</div>}
+                        {quick&&<p className="hint">{planText(preset,params)}</p>}
                         {quick && <button type="button" className="text-btn" onClick={savePreset}><BookmarkSimple />存为常用任务</button>}
                     </details>}
                 {saving && <label className="check">
@@ -181,16 +197,18 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                         onChange={e => setForm({ ...form, pinned: e.target.checked })} />在首页优先显示
                 </label>}
             </div>
-            <p className="scope-summary" aria-live="polite">{planText(preset, params)}</p>
+            <p className="scope-summary" aria-live="polite">{quick?`预计搜索 ${params.posts} ${preset.startsWith("douyin_")?"个视频":"篇帖子"}，自动采集评论。`:planText(preset, params)}</p>
             {error && <p className="bad form-error" role="alert">{error}</p>}
             <footer className="modal-actions">
                 {saving ? <button type="button" className="quiet" onClick={() => initial.edit ? close() : setSaving(false)}>取消</button> :
                     !quick && <button type="button" className="text-btn" onClick={savePreset}><BookmarkSimple />存为常用任务</button>}
-                <button className="primary" disabled={waiting || (!saving && !connected)}>
-                    {saving ? <Star /> : <Play />}
-                    {waiting ? "处理中…" : saving ? "保存常用任务" : !device ? "请选择手机" :
-                        !connected ? "手机未连接" : selected.status === "locked" ? "下一步，解锁手机" : quick ? "开始搜索" : "开始任务"}
-                </button>
+                <BeamSurface className="beam-cta" palette={quick?beamPalette[preset.startsWith("douyin_")?"douyin":"xhs"]:"ocean"} size="line" radius={8} duration={5} strength={.68} active={!waiting&&(saving||connected)}>
+                    <button className="primary" disabled={waiting || (!saving && !connected)}>
+                        {saving ? <Star /> : <Play />}
+                        {waiting ? "处理中…" : saving ? "保存常用任务" : !device ? "请选择手机" :
+                            !connected ? "手机未连接" : selected.status === "locked" ? "下一步，解锁手机" : quick ? "开始搜索" : "开始任务"}
+                    </button>
+                </BeamSurface>
             </footer>
         </form>
     </Modal>;

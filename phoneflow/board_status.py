@@ -8,6 +8,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 from .board_profiles import Profiles, board_id, choices
+from .board_routing import public_profile,aggregate,batch_marker
 from .storage import timestamp
 from .templates import RequestError
 
@@ -73,22 +74,54 @@ def overview(work, *, now=None):
                 if stale and row.get("link") in ("connected", "reconnecting", "opening"):
                     row["link"] = "stale"
                 saved = progress(db, row.pop("run_id", None))
-                if stale and row.get("state") in ("running", "busy", "stop_requested", "waiting"):
+                batch=bool(row.get("children"))
+                batch_active=batch and row.get("state") in ("running","busy","stop_requested","stale") and any(
+                    isinstance(c,dict) and c.get("status") in ("waiting","running","stop_requested") for c in row["children"])
+                if stale and not batch and row.get("state") in ("running", "busy", "stop_requested", "waiting"):
                     status = saved.get("run_status")
                     row["state"] = status if status in ("completed", "partial", "failed", "interrupted") else "stale"
                 keys = ("id", "channel", "mode", "updated_at", "slots", "enabled", "state", "link",
                         "workflow", "selected", "active", "events")
-                rows.append({**{key: row[key] for key in keys}, **saved})
+                result={**{key: row[key] for key in keys}, **saved}
+                if row.get("routing_mode") in ("single","multi") and isinstance(row.get("targets"),list):
+                    result.update(routing_mode=row["routing_mode"],targets=[a for a in row["targets"] if isinstance(a,str)])
+                if isinstance(row.get("children"),list):
+                    children=[]
+                    for child in row["children"][:32]:
+                        if not isinstance(child,dict) or not isinstance(child.get("device"),str):continue
+                        item={k:child[k] for k in ("device","status","reason") if k in child}
+                        details=progress(db,child.get("run_id"))
+                        item.update(details)
+                        if details.get("run_status") in ("running","stop_requested","completed","partial","failed","interrupted"):item["status"]=details["run_status"]
+                        children.append(item)
+                    result["children"]=children
+                    if row.get("batch_id"):
+                        try:
+                            batch_marker(work,row["batch_id"])
+                            result["batch_id"]=row["batch_id"]
+                        except RequestError:pass
+                    if children:
+                        result["batch_active"]=bool(batch_active and any(c.get("status") in ("waiting","running","stop_requested") for c in children))
+                        result["done"]=sum(child.get("done",0) for child in children)
+                        result.pop("run_status",None)
+                        overall=aggregate(children,result["state"] in ("stop_requested","interrupted"))
+                        if overall is not None:result["state"]=overall
+                        elif not batch_active and any(c.get("run_status")=="running" for c in children):
+                            result["state"]="resumed"
+                        elif stale and result["state"] not in ("stop_requested",):
+                            result["state"]="stale"
+                rows.append(result)
             except (ValueError, TypeError, KeyError, OSError, RequestError):
                 continue
     # A user can resume the same run from the task center after the physical
     # worker has exited. Refresh its result without granting the old key a new stop target.
     terminal = ("completed", "partial", "failed", "interrupted")
     for row in rows:
+        if row.get("children"):continue
         status = row.get("run_status")
         if row["state"] in terminal and status in terminal:
             row["state"] = status
         elif row["state"] in terminal and status == "running":
             row["state"] = "resumed"
     rows.sort(key=lambda r: r["updated_at"], reverse=True)
-    return {"profiles": list(Profiles(work).read().values()), "choices": choices(work), "states": rows}
+    return {"profiles": [public_profile(p) for p in Profiles(work).read().values()], "choices": choices(work), "states": rows}

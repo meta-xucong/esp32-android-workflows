@@ -3,7 +3,15 @@ import { ArrowClockwise, Plug, CheckCircle, DeviceMobile, LockKey, WifiSlash, Wi
 import { api, Modal } from "./common";
 
 export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
-export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知"};
+export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知", changed:"配置已变化"};
+export const phoneName = device => device?.label || device?.alias || "";
+// Select only a uniquely available phone for a NEW task. Never replace an
+// already selected phone just because another reconnects or stays online.
+export function initialDevice(devices,explicit="") {
+    if(explicit)return explicit;
+    const ready=devices.filter(online);
+    return ready.length===1?ready[0].alias:devices.length===1?devices[0].alias:"";
+}
 
 export function usePhones() {
     const [phones, setPhones] = useState(null);
@@ -59,6 +67,27 @@ export function PhoneStatus({ phones }) {
     </span>;
 }
 
+export function DeviceOverview({devices=[],issues=[],runs=[],always=false}){
+    const active=runs.filter(r=>["running","stop_requested"].includes(r.status));
+    if(!always&&devices.length<2&&!issues.length)return null;
+    const routes={wireless:"无线调试",legacy_tcp:"无线连接",usb:"USB"};
+    const apps={wechat:"微信",xhs:"小红书",douyin:"抖音"};
+    return <section className="callout" aria-label="设备管理">
+        <div className="section-head"><h2>我的设备</h2><small>{devices.filter(online).length} / {devices.length} 台已连接</small></div>
+        <div className="recents">{devices.map(d=><article className="template" key={d.alias}>
+            <div><strong>{phoneName(d)}</strong> <small>{routes[d.transport]||"手机"}</small>
+                <p>{phoneLabel[d.status]||"未连接"}{active.some(r=>r.device===d.alias)?" · 正在执行任务":""}</p>
+                <small>{Object.entries(d.profiles||{}).map(([app,profile])=>(apps[app]||app)+"："+profile).join(" · ")||"使用本机当前应用账号"}
+                    {Object.keys(d.defaults||{}).length?" · 已配置独立任务参数":""} · 人设：{d.reply_profile||"通用默认"}</small>
+            </div>
+        </article>)}</div>
+        <p className="hint">每台手机独立运行、独立保活；开始任务时明确选择设备，不会自动换到另一台。模型接口共用，人设和任务参数可按手机分别配置。</p>
+        {issues.length>0&&<details><summary>有 {issues.length} 份设备配置需要处理</summary>
+            {issues.map((issue,index)=><p className="warn" key={index}>{issue.profile}：{issue.message}</p>)}
+            <small>修正本机各自的配置文件后重新打开控制台。</small></details>}
+    </section>;
+}
+
 const keepaliveLabels = {off:"已关闭", starting:"正在启动", running:"后台运行中",
     waiting:"等待手机重连", busy:"手机忙 · 暂避", error:"后台未启动"};
 const lastPulse = value => value ? new Date(value * 1000).toLocaleString("zh-CN",
@@ -98,14 +127,14 @@ export function Keepalive({ phones, refresh, compact = false }) {
                 return <div className="keepalive-device" key={phone.alias}>
                     <div className="keepalive-readout">
                         <span className="keepalive-state" data-state={state} role="status">
-                            <i aria-hidden="true" />{available.length > 1 ? phone.alias + " · " : ""}{label}
+                            <i aria-hidden="true" />{available.length > 1 ? phoneName(phone) + " · " : ""}{label}
                         </span>
                         {!!status.last_ok && <small className="keepalive-last">最近成功 {lastPulse(status.last_ok)}</small>}
                     </div>
                     <div className="keepalive-control">
                         <span aria-hidden="true">保活</span>
                         <button className="keepalive-switch" type="button" role="switch"
-                            aria-label={"无线调试保活 · " + phone.alias} aria-checked={status.enabled}
+                            aria-label={"无线调试保活 · " + phoneName(phone)} aria-checked={status.enabled}
                             disabled={!!busy} onClick={() => toggle(phone, !status.enabled)}>
                             <span aria-hidden="true" />{status.enabled ? "开" : "关"}
                         </button>
@@ -117,7 +146,7 @@ export function Keepalive({ phones, refresh, compact = false }) {
     </section>;
 }
 
-export function ConnectionGate({ connection, active, stop, pending }) {
+export function ConnectionGate({ connection, active, stop, pending, issues=[], browse, close }) {
     const { phones, failed, checking, refresh } = connection;
     const dialog = useRef(null);
     const [planCount,setPlanCount]=useState(0),[stoppingPlans,stopPlans]=useState(false),[planError,setPlanError]=useState("");
@@ -133,6 +162,7 @@ export function ConnectionGate({ connection, active, stop, pending }) {
     }
     useLayoutEffect(() => {
         const el = dialog.current;
+        if(close){el.showModal();return ()=>el.close();}
         // A browser may dispatch a non-cancelable close request on Escape.
         // Only an actual connection change releases the modal.
         const keepOpen = () => {
@@ -152,15 +182,16 @@ export function ConnectionGate({ connection, active, stop, pending }) {
         };
     }, []);
     const unknown = phones.some(d => d.status === "unknown");
-    const title = failed ? "控制台连接中断" : unknown ? "暂时读不到手机状态" :
+    const title = failed ? "控制台连接中断" : phones.some(d=>d.status==="changed") ? "手机配置已变化，请重开控制台" : unknown ? "暂时读不到手机状态" :
         !phones.length ? "还没有添加手机" : "手机未连接";
     return <dialog className="connection-gate" ref={dialog} aria-labelledby="connection-title"
-        onCancel={e => e.preventDefault()}>
+        onCancel={e => {e.preventDefault();close?.();}}>
         <header>
             <span className="phone-icon"><WifiSlash weight="duotone" /></span>
             <div><h2 id="connection-title" role="alert">{title}</h2>
                 <p>连接恢复后，控制台会自动开放操作。</p></div>
         </header>
+        {issues.length>0&&<details><summary>查看无效设备配置（{issues.length}）</summary>{issues.map((d,i)=><p className="warn" key={i}>{d.profile}：{d.message}</p>)}</details>}
         {failed ? <p>请确认电脑上的 PhoneFlow 正在运行。</p> :
             unknown ? <p>请先在手机上解锁，再检查一次连接。</p> : <>
             <div className="connection-route"><WifiHigh />
@@ -177,6 +208,8 @@ export function ConnectionGate({ connection, active, stop, pending }) {
             停止任务 · {row.title}</button>)}
         {planCount>0&&<p><button className="quiet danger" onClick={pausePlans} disabled={stoppingPlans}>暂停全部后台 AI 计划（{planCount}）</button></p>}
         {planError&&<p role="alert">{planError}</p>}
+        {browse&&!failed&&<button className="quiet" onClick={browse}>只看已保存的结果</button>}
+        {close&&<button className="quiet" onClick={close}>返回，稍后连接</button>}
         <footer><span role="status"><i />{checking ? "正在检查连接" : "每 5 秒自动检查"}</span>
             <button type="button" disabled={checking} onClick={refresh} className="primary">
                 <ArrowClockwise className={checking ? "spin" : ""} />重新检测</button></footer>

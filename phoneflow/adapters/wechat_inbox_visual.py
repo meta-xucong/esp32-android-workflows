@@ -75,6 +75,22 @@ def page_matches(names, lines, boxes, w, h):
 def recover_list(phone,ctx,png,w,h,data):
     """One recognized correction: the pull-down mini-program page, not an arbitrary BACK."""
     from ..device.windows_ocr import locations,pixels
+    # WeChat subscriptions/news feed is a read-only activity, not a chat.
+    # It was observed on the physical test phone after an unexpected tap.
+    # A verified return from this exact activity is safe; never tap the feed,
+    # notification, or guess from unrelated text. Reconfirm the real list.
+    feed=(b"0",b"com.tencent.mm.plugin.brandservice.ui.flutter.BizFlutterTLFlutterViewActivity")
+    try:focused=phone.focused_component(PKG)
+    except (AttributeError,LayoutUnavailable):focused=None
+    if focused==feed:
+        if phone.keyboard_visible() is not False:raise LayoutUnavailable
+        phone.guard_call(force=True)
+        if phone.focused_component(PKG)!=feed:raise LayoutUnavailable
+        phone.key("BACK");phone.pause(.6)
+        png=phone.capture(PKG,activity="LauncherUI")
+        w,h,data=pixels(png,min(4,ctx.control.remaining()))
+        button(locations(png,(0,.89,1,.11),min(4,ctx.control.remaining())),w,h)
+        return png,w,h,data
     labels=locations(png,(0,.87,1,.13),min(4,ctx.control.remaining()))
     try:
         button(labels,w,h)

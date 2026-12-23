@@ -25,12 +25,16 @@ def route(device):
     usb = device.get("usb_serial") or (None if endpoint or tls else serial)
     if (tls and tls != service) or (not endpoint and not tls and usb != serial):
         raise ValueError("Inconsistent device mapping")
-    # A bare endpoint can be reassigned. It is never sufficient for resumption.
-    stable = bool(usb or service) and not (endpoint and not service)
-    key = service or (serial if endpoint else usb)
-    identity = device.get("device_id") or key
-    if device.get("device_id"):
-        key = "device/" + identity
+    # A legacy endpoint needs an explicit physical serial, verified by SerialBoundTcp.
+    stable = bool(service or usb)
+    previous_key=service or usb or serial
+    identity=device.get("device_id") or previous_key
+    # The lock belongs to the physical handset, not an editable user-facing
+    # identity. Keep binding digests unchanged for historical records.
+    inferred=re.fullmatch(r"adb-([A-Za-z0-9]+)-[A-Za-z0-9]+",service or "")
+    if inferred and usb and inferred[1]!=usb:
+        raise ValueError("Inconsistent physical serial and paired service")
+    key=usb or (inferred[1] if inferred else previous_key)
     binding = {"device_id": digest("device", identity)[:24],
                "revision": digest("binding", identity, usb, service, device.get("generation", 1)),
                "stable": stable}

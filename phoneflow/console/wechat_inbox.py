@@ -59,21 +59,24 @@ def send(app,body):
     return app._enqueue(rid,alias,callback)
 
 
-def target(app, alias):
-    opts = app.access.binding(alias)
+def target(app, alias, *, read_only=False):
+    from ..runtime import DeviceMismatch
     try:
+        opts = app.access.binding(alias,read_only=read_only)
         local, _, _ = live.binding(opts["config"], alias)
         binding = local["_binding"]
         settings = local.get("apps", {}).get("wechat", {})
         if not binding["stable"]:
             raise ValueError
         return opts, binding, wechat_inbox.identity(binding, settings), settings.get("profile", "main")
+    except DeviceMismatch:
+        raise RequestError("原手机或账号配置已变化，请重新打开控制台。") from None
     except (OSError, ValueError, live.DeviceNotConfigured):
         raise RequestError("请先绑定这台手机和微信，再扫描未读。") from None
 
 
 def inbox(app, alias):
-    _, _, device, account = target(app, alias)
+    _, _, device, account = target(app, alias,read_only=True)
     names = wechat_inbox.scope(app.work, device, account)
     items=wechat_inbox.pending(app.work,device,account,names)
     return {"account":account,"names":names,"items":[{**i,"context_available":bool(
@@ -141,7 +144,7 @@ def context(app, body):
     data=wechat_inbox.get_context(app.work,device,account,name)
     if data:
         data["send_state"]=submission(app,device,account,name,data["revision"])
-        from ..assistant.wechat_media import image_index,attachment_index
+        from ..assistant.wechat_media import image_index,attachment_index,media_choices
         options=app.access.binding(body.get("device"))
         settings,_,_=live.binding(options["config"],body.get("device"))
         visual=(settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"
@@ -149,6 +152,7 @@ def context(app, body):
         data["image_preview_available"]=visual and image_index(data) is not None
         data["voice_preview_available"]=visual and attachment_index(data,"voice") is not None
         data["file_preview_available"]=visual and attachment_index(data,"file") is not None
+        data["media_choices"]=media_choices(data) if visual else []
     from .one_shot import model_view
     return {"context":data,"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
@@ -189,7 +193,7 @@ def capture_thumbnail(app,body,ident,account,name,current):
         with media_target(app,alias,expected,ident,wx,60) as phone:
             launch=wechat.registry(phone,wx)["wechat.open"].execute
             try:
-                return wechat_media.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current)
+                return wechat_media.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current,selected=body.get("media_index"))
             except (LayoutUnavailable,ImportError,ValueError,TimeoutError):
                 raise RequestError("当前单张图片无法可靠定位或会话已变化，请重新读取会话；未上传图片。") from None
             except (BudgetExpired,CommandTimeout):
@@ -216,7 +220,7 @@ def capture_attachment(app,body,ident,account,name,current,kind):
     reader=wechat_document if kind=="file" else wechat_voice
     with media_target(app,alias,expected,ident,wx,90 if kind=="file" else 55) as phone:
         launch=wechat.registry(phone,wx)["wechat.open"].execute
-        try:return reader.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current)
+        try:return reader.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current,selected=body.get("media_index"))
         except (LayoutUnavailable,ImportError,ValueError,TimeoutError,IndexError):
             raise RequestError("未能可靠识别指定附件、原生预览或当前会话变化。未上传未确认内容。") from None
         except (BudgetExpired,CommandTimeout):

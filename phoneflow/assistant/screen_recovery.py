@@ -96,6 +96,11 @@ class ScreenRecovery:
         try:
             p.guard_call(force=True)
             p.require_focus(package)
+            # Customer-service recovery must never close an editor the
+            # task did not open, even if Android reports the same package.
+            from ..device.commands import PhoneOwnerActive
+            if action.startswith("wechat.inbox_") and getattr(p,"keyboard_visible",lambda:None)() is True:
+                raise PhoneOwnerActive
             tree=self._tree()
             recognized=known(tree,package)
             options=candidates(tree,package)
@@ -121,7 +126,11 @@ class ScreenRecovery:
                  "back_allowed":back_allowed(tree,package)}],
                  "image":self.capture(p,package)}
             p.control.metrics["screen_ai_requests"]+=1
-            deadline=time.monotonic()+min(32,p.control.remaining()-3)
+            # API calls retain a short visual-recovery budget. A local
+            # harness is a polled mailbox; give it the remaining bounded
+            # run budget, not an arbitrary 32-second deadline.
+            local=bool(config is not None and config.provider=="harness")
+            deadline=time.monotonic()+min(270 if local else 32,p.control.remaining()-3)
             # An independent model need not monopolize the phone. Release only
             # during the decision, then acquire the same lease and re-identify
             # the original screen before making a recovery gesture.
