@@ -1,5 +1,6 @@
 """Local console endpoints for the independent WeChat inbox."""
 from uuid import uuid4
+from contextlib import contextmanager
 
 from .. import entry, live
 from ..adapters import wechat_inbox
@@ -34,7 +35,7 @@ def send(app,body):
     _,_,name=selected(app,body)
     revision,text=body.get("revision"),body.get("text")
     current=wechat_inbox.get_context(app.work,device,account,name)
-    if (body.get("confirm") is not True or not current or current["revision"]!=revision or
+    if (body.get("confirm") is not True or not current or wechat_inbox.manual_state(current.get("handling_state")) or current["revision"]!=revision or
             current["draft_stale"] or current["refresh_required"] or current["draft"]!=text or not isinstance(text,str) or not text.strip()):
         raise RequestError("请先核对当前原话、保存草稿，并确认发送。")
     if submission(app,device,account,name,revision):
@@ -77,7 +78,8 @@ def inbox(app, alias):
     items=wechat_inbox.pending(app.work,device,account,names)
     return {"account":account,"names":names,"items":[{**i,"context_available":bool(
         wechat_inbox.get_context(app.work,device,account,i["name"]))} for i in items],
-        "handled":wechat_inbox.pending(app.work,device,account,names,handled=True)}
+        "handled":[{**i,"revision":(wechat_inbox.get_context(app.work,device,account,i["name"]) or {}).get("revision")}
+                   for i in wechat_inbox.pending(app.work,device,account,names,handled=True)]}
 
 
 def save(app, body):
@@ -100,9 +102,37 @@ def selected(app, body):
 
 def manual(app,body):
     device,account,name=selected(app,body)
-    if not wechat_inbox.pending(app.work,device,account,{name}):
+    if any(i["state"]=="no_reply" for i in wechat_inbox.pending(app.work,device,account,{name},handled=True)):
+        raise RequestError("此会话已标记无需回复，请在已处理列表恢复待办。")
+    items=wechat_inbox.pending(app.work,device,account,{name})
+    if any(i["state"]=="handoff" for i in items):
+        raise RequestError("此会话已转人工，请点击恢复待办。")
+    if not items:
         wechat_inbox.mark(app.work,device,account,{name:(None,"manual")})
     return inbox(app,body.get("device"))
+
+
+def disposition(app,body):
+    alias=body.get("device");device,account,name=selected(app,body)
+    opts,binding,_,_=target(app,alias)
+    settings,_,_=live.binding(opts["config"],alias)
+    operation=body.get("operation");revision=body.get("revision");state=body.get("expected_state");seen=body.get("expected_seen")
+    if (not isinstance(operation,str) or operation not in {"handoff","no_reply","reopen"} or not isinstance(state,str)
+            or (revision is None and (operation=="no_reply" or not isinstance(seen,str)))
+            or (revision is not None and not isinstance(revision,str))):
+        raise RequestError("请选择当前会话的处理方式。")
+    with app.lock:
+        if alias in app.busy:raise RequestError("手机任务正在执行，请先完成或停止任务。")
+        if settings["_binding"]!=binding:raise RequestError("设备绑定已变化。")
+        lease=live.Foreground(settings["_lock_key"])
+        if not lease.try_acquire():raise RequestError("手机任务正在执行，请稍后再试。")
+        try:
+            if revision is not None and submission(app,device,account,name,revision):
+                raise RequestError("该回复已提交或结果不确定，请勿改变其处理状态。")
+            try:wechat_inbox.disposition(app.work,device,account,name,revision,state,operation,seen)
+            except (ValueError,LookupError):raise RequestError("会话内容或处理状态已变化，请刷新并核对新消息。") from None
+        finally:lease.release()
+    return inbox(app,alias)
 
 
 def context(app, body):
@@ -111,8 +141,86 @@ def context(app, body):
     data=wechat_inbox.get_context(app.work,device,account,name)
     if data:
         data["send_state"]=submission(app,device,account,name,data["revision"])
+        from ..assistant.wechat_media import image_index,attachment_index
+        options=app.access.binding(body.get("device"))
+        settings,_,_=live.binding(options["config"],body.get("device"))
+        visual=(settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"
+                and not wechat_inbox.manual_state(data.get("handling_state")))
+        data["image_preview_available"]=visual and image_index(data) is not None
+        data["voice_preview_available"]=visual and attachment_index(data,"voice") is not None
+        data["file_preview_available"]=visual and attachment_index(data,"file") is not None
     from .one_shot import model_view
     return {"context":data,"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
+
+
+@contextmanager
+def media_target(app, alias, expected, ident, wx, timeout):
+    """Reuse normal lock preparation only when required, never prepare twice."""
+    from ..device import screen
+    from .access import AccessError,MANUAL
+    for attempt in range(2):
+        with app.access.target(alias,writing=True,timeout=timeout) as (phone,binding):
+            if binding!=expected or wechat_inbox.identity(binding,wx)!=ident:
+                raise RequestError("手机或微信绑定已变化。")
+            if screen.read_screen(phone).status=="ready":
+                yield phone
+                return
+        if attempt==0:
+            # Access.ready obtains its own lease; release the preview lease first.
+            app.access.ready(alias,expected)
+    raise AccessError("manual",MANUAL)
+
+
+def capture_thumbnail(app,body,ident,account,name,current):
+    """Explicit one-shot preview; leave all model waiting outside the phone lease."""
+    from types import SimpleNamespace
+    from ..assistant import wechat_media
+    from ..device import screen
+    from ..device.android import LayoutUnavailable
+    from ..device.commands import BudgetExpired,CommandTimeout
+    from ..adapters import wechat
+    alias=body.get("device")
+    options,expected,device,expected_account=target(app,alias)
+    if (device,expected_account)!=(ident,account):raise RequestError("会话绑定已变化。")
+    settings,_,_=live.binding(options["config"],alias)
+    wx=settings.get("apps",{}).get("wechat",{})
+    if wx.get("search_mode")!="windows_ocr":raise RequestError("当前微信适配方式尚不支持读取图片缩略预览。")
+    try:
+        with media_target(app,alias,expected,ident,wx,60) as phone:
+            launch=wechat.registry(phone,wx)["wechat.open"].execute
+            try:
+                return wechat_media.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current)
+            except (LayoutUnavailable,ImportError,ValueError,TimeoutError):
+                raise RequestError("当前单张图片无法可靠定位或会话已变化，请重新读取会话；未上传图片。") from None
+            except (BudgetExpired,CommandTimeout):
+                raise RequestError("图片预览读取超时，原会话和草稿未修改；未上传图片。") from None
+    except RequestError:
+        raise
+    except (LayoutUnavailable,ImportError,ValueError,TimeoutError):
+        raise RequestError("没有可靠定位当前的单张图片，或会话已经变化。请重新读取会话；没有上传其他图片。") from None
+
+
+def capture_attachment(app,body,ident,account,name,current,kind):
+    """One exact selected media attachment; release foreground before AI."""
+    from types import SimpleNamespace
+    from ..assistant import wechat_document,wechat_voice
+    from ..device import screen
+    from ..device.android import LayoutUnavailable
+    from ..device.commands import BudgetExpired,CommandTimeout
+    from ..adapters import wechat
+    if kind not in {"voice","file"}:raise RequestError("请指定本轮语音或文件。")
+    alias=body.get("device");options,expected,device,expected_account=target(app,alias)
+    if (device,expected_account)!=(ident,account):raise RequestError("会话绑定已变化。")
+    settings,_,_=live.binding(options["config"],alias);wx=settings.get("apps",{}).get("wechat",{})
+    if wx.get("search_mode")!="windows_ocr":raise RequestError("当前微信适配方式暂不支持原生媒体预览。")
+    reader=wechat_document if kind=="file" else wechat_voice
+    with media_target(app,alias,expected,ident,wx,90 if kind=="file" else 55) as phone:
+        launch=wechat.registry(phone,wx)["wechat.open"].execute
+        try:return reader.capture(phone,SimpleNamespace(control=phone.control),launch,account,name,wx,current)
+        except (LayoutUnavailable,ImportError,ValueError,TimeoutError,IndexError):
+            raise RequestError("未能可靠识别指定附件、原生预览或当前会话变化。未上传未确认内容。") from None
+        except (BudgetExpired,CommandTimeout):
+            raise RequestError("本轮附件预览读取超时，原草稿未修改。") from None
 
 
 def draft(app, body):
@@ -120,6 +228,8 @@ def draft(app, body):
     revision,text=body.get("revision"),body.get("text")
     if not isinstance(revision,str) or not isinstance(text,str) or len(text)>4000:
         raise RequestError("请填写本次回复草稿。")
+    if submission(app,device,account,name,revision):
+        raise RequestError("该回复已提交或提交结果不确定，不能覆盖原草稿。")
     try:
         wechat_inbox.save_draft(app.work,device,account,name,revision,text,body.get("knowledge_refs"),body.get("expected_draft"))
     except LookupError:
@@ -136,8 +246,9 @@ def start(app, body, *, read=False):
     args={"account":account}
     if read:
         _,_,name=selected(app,body)
-        if not wechat_inbox.pending(app.work,device,account,{name}):
-            raise RequestError("该会话没有待回复记录。")
+        items=wechat_inbox.pending(app.work,device,account,{name})
+        if not items or wechat_inbox.manual_state(items[0]["state"]):
+            raise RequestError("该会话没有可读取的待办，请先恢复处理。")
         args["target"]=name
     frozen = {"wechat_inbox_identity": device, "flow": {"version": 1, "name": CONTEXT if read else WORKFLOW, "params": {}, "steps": [
         {"id": "unread", "action": "wechat.inbox_context" if read else "wechat.inbox_scan", "args": args}]}}

@@ -9,10 +9,12 @@ from ..runner import Action
 
 
 def title_matches(title, visible):
-    def prefix(value):
-        return re.sub(r"\s+", "", value).rstrip(".…")
-    expected, actual = prefix(title), prefix(visible)
-    return bool(expected and actual and actual.startswith(expected[:12]))
+    # Verify the entire saved card caption, not just its first twelve chars.
+    # A visible title shorter than this evidence cannot authorize a mutation.
+    def normalized(value):
+        return re.sub(r"\s+", "", value or "").rstrip(".…")
+    expected, actual = normalized(title), normalized(visible)
+    return bool(expected and actual and actual.startswith(expected))
 
 
 def editors(tree, package):

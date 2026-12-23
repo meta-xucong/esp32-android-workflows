@@ -32,6 +32,22 @@ class PublicInteractionTests(unittest.TestCase):
         body={"source_run":rid,"device":"test","platform":platform,"ref":post["ref"],"kind":"comment"}
         return body,post
 
+    def test_creator_result_can_open_local_interaction_without_keyword(self):
+        self.registry.return_value=fixture_actions("douyin_creator")
+        rid=self.app.start({"preset":"douyin_creator","device":"test","params":{"creator":"演示骑手","account":"rider_demo","posts":1,"screens":1}})["run_id"]
+        self.wait()
+        reports=self.app.detail(rid)["items"]
+        self.assertTrue(reports)
+        post=reports[0];self.assertTrue(post["interaction_available"])
+        data=interaction.get(self.app,{"device":"test","source_run":rid,"platform":"douyin","ref":post["ref"],"kind":"like"})
+        self.assertEqual(data["revision"],"like")
+
+    def test_prelaunch_failure_is_not_uncertain_submission(self):
+        rid="fixture-prelaunch-failure"
+        self.app.failures[rid]="设备任务未开始"
+        status=interaction.status(self.app,{"device":"test","id":rid})
+        self.assertEqual(status,{"status":"failed","send_state":"not_submitted","reason":"设备任务未开始"})
+
     def test_local_draft_confirmation_repeat(self):
         body,post=self.sample("xhs")
         start=interaction.get(self.app,body)
@@ -103,6 +119,21 @@ class PublicInteractionTests(unittest.TestCase):
                 interaction.start(self.app,{**body,"revision":"forward","confirm":True})
         self.assertEqual([(c["target"]["ref"],c["recipient"]) for c in calls],[(post["ref"],"测试联系人")])
 
+
+    def test_xhs_forward_note_bound_to_one_work_and_recipient(self):
+        body,post=self.sample("xhs")
+        body.update(kind="forward",recipient="测试联系人",note="ESP32芯片测试")
+        entry=interaction.get(self.app,body)
+        self.assertEqual(entry["target"]["note"],body["note"])
+        self.assertEqual(entry["key"],interaction.get(self.app,{**body,"note":"另一个备注"})["key"])
+        calls=[]
+        self.registry.return_value={"xhs.forward":Action(lambda ctx,**kw:lambda:calls.append(kw),device=True,publish=True)}
+        with patch("phoneflow.ownership.enroll",return_value="scope"),patch("phoneflow.ownership.Fence.available",return_value=True):
+            rid=interaction.start(self.app,{**body,"revision":"forward","confirm":True})["run_id"]
+            self.wait()
+            self.assertEqual(interaction.status(self.app,{"device":"test","id":rid})["send_state"],"submitted")
+            with self.assertRaises(RequestError):interaction.start(self.app,{**body,"note":"另一个备注","revision":"forward","confirm":True})
+        self.assertEqual([c["note"] for c in calls],[body["note"]])
 
     def test_single_ai_draft_on_each_platform_without_phone_or_submission(self):
         from phoneflow.console import one_shot

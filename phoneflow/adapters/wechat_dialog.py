@@ -33,6 +33,20 @@ def prepend(older, newer):
     return older + newer
 
 
+def prepend_observed(older,newer):
+    """Real pages require a unique, readable overlap; never invent continuity."""
+    if not newer:return list(older)
+    if not older:return None
+    matches=[n for n in range(2,min(len(older),len(newer))+1) if older[-n:]==newer[:n]]
+    if len(matches)!=1:return None
+    n=matches[0]
+    overlap=newer[:n]
+    if any(not m.get("sender") or m.get("type")!="text" or not isinstance(m.get("text"),str)
+           or not m["text"].strip() for m in overlap):return None
+    if len({(m["sender"],m["text"]) for m in overlap})<2:return None
+    return older[:-n]+newer
+
+
 class Fixture:
     device = False
 
@@ -122,8 +136,8 @@ class Handset:
                 if rows:
                     break
                 raise
-            merged = prepend(page, rows)
-            if len(merged) == len(rows):
+            merged = prepend_observed(page, rows)
+            if merged is None or len(merged) == len(rows):
                 break
             rows = merged
             if len(rows) >= limit or i + 1 == screens:

@@ -209,6 +209,30 @@ class ScreenTests(unittest.TestCase):
         with self.assertRaises(LayoutUnavailable):
             message_page(chat("另一个组(5)"), candidate)
 
+    def test_group_sender_uses_outer_avatar_not_first_line_or_quoted_avatar(self):
+        root=chat()
+        listing=root[0][1]
+        row=node(listing,top=1000,cls="RelativeLayout")
+        node(row,desc="\u5c0f\u738b\u7684\u5934\u50cf",top=1010,x=12,width=75)
+        node(row,desc="\u5c0f\u674e\u7684\u5934\u50cf",top=1040,x=250,width=75)
+        node(row,"first line",top=1050)
+        node(row,"second line",top=1100)
+        rows,_=message_page(root,Candidate("group","\u6d4b\u8bd5\u7ec4"))
+        self.assertEqual(rows[-1]["sender"],"\u5c0f\u738b")
+        self.assertEqual(rows[-1]["text"],"first line\nsecond line")
+        node(row,desc="other\u5934\u50cf",top=1110,x=960,width=75)
+        rows,_=message_page(root,Candidate("group","\u6d4b\u8bd5\u7ec4"))
+        self.assertIsNone(rows[-1]["sender"])
+
+    def test_observed_pagination_never_guesses_continuity(self):
+        from phoneflow.adapters.wechat_dialog import prepend_observed
+        t=lambda value:{"sender":"a","type":"text","text":value}
+        media={"sender":"a","type":"image","text":None}
+        self.assertEqual(prepend_observed([media,t("a"),t("b")],[t("a"),t("b"),media]),[media,t("a"),t("b"),media])
+        self.assertIsNone(prepend_observed([t("a"),media],[media,t("b")]))
+        self.assertIsNone(prepend_observed([t("a"),t("b")],[t("c"),t("d")]))
+        self.assertIsNone(prepend_observed([t("a"),t("b"),t("a"),t("b")],[t("a"),t("b"),t("a"),t("b"),t("c")]))
+
     def test_message_text_is_never_a_chat_header(self):
         wrong = chat("其他群(5)")
         node(wrong[0][1], "测试组", 235)

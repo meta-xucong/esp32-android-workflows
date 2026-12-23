@@ -20,7 +20,9 @@ def cards(root, *, counters=None):
     for container in root.iter("node"):
         if container.get("clickable") != "true" or not len(container):
             continue
-        x, y, right, bottom = bounds(container)
+        rectangle=bounds(container)
+        if len(rectangle)!=4:continue
+        x, y, right, bottom = rectangle
         if not 0.35 * width < right - x < 0.60 * width or bottom - y < height * 0.08:
             continue
         if excluded_card(container, counters):
@@ -33,12 +35,14 @@ def cards(root, *, counters=None):
         count = metric(likes.get("content-desc"))
         if count is None:
             continue
+        if len(bounds(title))!=4:continue
         point = centre(title)
         if not 0.16 * height < point[1] < 0.94 * height:
             continue
         author = next((label(n) for n in fields[fields.index(title) + 1:]
-                       if n.get("text") and bounds(n)[0] < x + 0.55 * (right - x)), "")
+                       if n.get("text") and len(bounds(n))==4 and bounds(n)[0] < x + 0.55 * (right - x)), "")
         text = label(title)
+        if not author or not text:continue
         yield {"platform": "douyin", "title": text, "likes": count, "author_name": author,
                **identities("douyin", author, text, 40), "kind": "video"}, point
 
@@ -46,22 +50,27 @@ def cards(root, *, counters=None):
 def feed(root):
     """Extract one foreground video. Only explicit comment controls are tap targets."""
     width, height = size(root)
-    title, author, likes, total, panel = "", "", None, None, None
+    titles, authors, like_values, panels = set(), set(), set(), set()
     for node in root.iter("node"):
         value = label(node)
-        if not value:
+        if not value or len(bounds(node))!=4 or node.get("package") not in (None,"","com.ss.android.ugc.aweme"):
             continue
         x, y = centre(node)
         desc = node.get("content-desc", "")
         if x > width * 0.74 and node.get("clickable") == "true" and desc.startswith("评论"):
-            panel, total = (x, y), metric(desc)
+            panels.add(((x,y),metric(desc)))
         elif x > width * 0.74 and ("点赞" in desc or "喜欢" in desc):
-            likes = metric(desc)
+            count=metric(desc)
+            if count is not None:like_values.add(count)
         elif x < width * 0.8 and y > height * 0.38:
             if value.startswith("@") and rid(node) in {"title", ""}:
-                author = value[1:].strip()
+                authors.add(value[1:].strip())
             elif rid(node) == "desc":
-                title = value
+                titles.add(value)
+    title=next(iter(titles)) if len(titles)==1 else ""
+    author=next(iter(authors)) if len(authors)==1 else ""
+    likes=next(iter(like_values)) if len(like_values)==1 else None
+    panel,total=next(iter(panels)) if len(panels)==1 else (None,None)
     return ({"ref": reference(author, title), "platform": "douyin", "title": title,
              "author_name": author, "likes": likes, "comments_total": total, "kind": "video"}, panel)
 

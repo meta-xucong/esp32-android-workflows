@@ -34,7 +34,7 @@ class Access:
         return {"device": alias, "config": self.devices[alias][0]}
 
     @contextmanager
-    def target(self, alias, *, writing=False, original=None, stop=None):
+    def target(self, alias, *, writing=False, original=None, stop=None, timeout=None):
         config = self.binding(alias)["config"]
         lease = None
         try:
@@ -46,7 +46,7 @@ class Access:
                 lease = Foreground(settings["_lock_key"])
                 if not lease.try_acquire():
                     raise RequestError("手机正在执行其他任务，请稍后再试。")
-            phone = screen.connected_phone(settings, serial, service, timeout=24 if writing else 4, **({"stop":stop} if stop is not None else {}))
+            phone = screen.connected_phone(settings, serial, service, timeout=timeout if timeout is not None else (24 if writing else 4), **({"stop":stop} if stop is not None else {}))
             yield phone, identity
         except StopRequested:
             raise AccessError("cancelled","本次授权已停止。") from None

@@ -7,8 +7,9 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
     const forward=kind==="forward";
     const draft=kind==="comment"||kind==="reply";
     const [recipient,setRecipient]=useState("");
+    const [note,setNote]=useState("");
     const request={device:data.device,source_run:data.run_id,platform:row.platform,ref:row.ref,kind,
-        ...(kind==="reply"?{comment_id:row.id}:{}),...(forward?{recipient:recipient.trim()}: {})};
+        ...(kind==="reply"?{comment_id:row.id}:{}),...(forward?{recipient:recipient.trim(),...(row.platform==="xhs"&&note.trim()?{note:note.trim()}: {})}: {})};
     const query=new URLSearchParams(request).toString();
     const [entry,setEntry]=useState(null);
     const [text,setText]=useState("");
@@ -39,7 +40,7 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
                     timer=setTimeout(poll,900);return;
                 }
                 setOutcome(s.send_state==="submitted"?"已提交，是否显示请以平台为准。":
-                    s.send_state==="unknown"?"提交结果不确定，请到平台检查，不要再提交。":"没有提交，原草稿已保留。");
+                    s.send_state==="unknown"?"提交结果不确定，请到平台检查，不要再提交。":"没有提交，原草稿已保留。"+(s.reason?"原因："+s.reason:""));
                 setRunning(false);
                 const e=await api("public-interaction?"+query);
                 if(live)setEntry(e);
@@ -73,7 +74,7 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
         }catch(e){setError(e.message);}finally{setPending(false);}
     }
     const blocked=entry?.knowledge_stale||entry?.state==="submitted"||entry?.state==="unknown"||outcome.startsWith("暂时不能确认")||
-        (forward&&entry?.target.recipient!==recipient.trim());
+        (forward&&(entry?.target.recipient!==recipient.trim()|| (row.platform==="xhs"&&(entry?.target.note||"")!==note.trim())));
     return <Modal title={names[row.platform]+" · "+label} close={()=>!running&&close()}>
         <section className="form-scroll public-interaction">
             <p>手机 · {data.device}　使用这台手机当前登录的账号</p>
@@ -84,6 +85,7 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
             {forward&&<label>平台内联系人昵称
                 <input type="text" value={recipient} maxLength={80} placeholder="输入准确昵称" disabled={running||pending||entry?.state==="unknown"} onChange={e=>setRecipient(e.target.value)}/>
             </label>}
+            {forward&&row.platform==="xhs"&&<label>分享备注（选填）<input type="text" value={note} maxLength={500} disabled={running||pending||entry?.state==="unknown"} onChange={e=>setNote(e.target.value)}/><small>带备注的分享适用于原生面板中已有的近期联系人。</small></label>}
             {draft&&entry&&<label>本地草稿（可让当前 Codex 按已设人设拟写）
                 <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={running||pending||entry.state==="unknown"} />
             </label>}

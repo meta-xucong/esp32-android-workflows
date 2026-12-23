@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from ..comment_sampling import empty_panel, scan, validate
 from ..device.android import LayoutUnavailable
-from ..device.commands import CommandError, CommandTimeout, DeviceOffline
+from ..device.commands import BudgetExpired, CommandError, CommandTimeout, DeviceOffline
 from ..runner import Action
 from ..device.views import centre, label
 from ..publishing import TargetUnavailable, unique
@@ -20,6 +20,7 @@ PACKAGE = "com.ss.android.ugc.aweme"
 
 class Douyin(SearchList):
     cards = staticmethod(ui.cards)
+    package = PACKAGE
 
     def registry(self):
         return {
@@ -83,7 +84,7 @@ class Douyin(SearchList):
         self.phone.key("MEDIA_PAUSE")
         self.phone.pause(0.45)
         try:
-            return ui.feed(self.phone.layout(timeout=5))
+            return ui.feed(self.require_view(self.phone.layout(timeout=5)))
         except (LayoutUnavailable, CommandTimeout):
             if time.monotonic() >= end or not self.settings.get("ocr_on_error", True):
                 raise
@@ -106,37 +107,52 @@ class Douyin(SearchList):
         limit = min(count, self.settings.get("browse_limit", 20))
         if limit <= 0:
             return {"items": [], "visited": 0, "unread": 0}
-        self.open_feed()
-        swipe = self.settings.get("swipe", [500, 1450, 500, 480])
-        end = time.monotonic() + seconds if seconds > 0 else float("inf")
-        visited, matches, unread = 0, {}, 0
-        for index in range(limit):
-            if time.monotonic() >= end:
-                break
-            if index:
-                self.phone.swipe(*swipe, duration_ms=300)
-            visited += 1
-            self.phone.pause(max(0, min(dwell_ms / 1000, end - time.monotonic())))
-            if not match:
-                continue
-            try:
-                post, panel = self.read_feed(end)
-            except (LayoutUnavailable, CommandTimeout):
-                unread += 1
-                continue
-            if not post["title"]:
-                unread += 1
-            elif match.casefold() in post["title"].casefold():
-                # A feed can reorder between steps. Collect requested comments on this visit.
-                if comment_screens:
-                    try:
-                        post["comments"] = self.read_comments(post, panel, comment_screens)
-                    except (LayoutUnavailable, CommandTimeout):
-                        post.update(comments=[], gap="comment_panel_unavailable")
-                        unread += 1
-                        if panel and index + 1 < limit and time.monotonic() < end:
-                            self.open_feed()
-                matches[post["ref"]] = post
+        control=self.phone.control
+        original=control.deadline
+        local_end=time.monotonic()+seconds if seconds>0 else float("inf")
+        end=min(original,local_end)
+        visited,matches,unread=0,{},0
+        control.deadline=end
+        try:
+            self.open_feed()
+            swipe = self.settings.get("swipe", [500, 1450, 500, 480])
+            for index in range(limit):
+                if time.monotonic() >= end:
+                    break
+                if index:
+                    self.phone.swipe(*swipe, duration_ms=300)
+                visited += 1
+                self.phone.pause(max(0, min(dwell_ms / 1000, end - time.monotonic())))
+                if not match:
+                    continue
+                try:
+                    post, panel = self.read_feed(end)
+                except (LayoutUnavailable, CommandTimeout):
+                    unread += 1
+                    continue
+                if not post["title"]:
+                    unread += 1
+                elif match.casefold() in post["title"].casefold():
+                    # Preserve the verified match even when the local deadline
+                    # expires during optional comment reading.
+                    matches[post["ref"]] = post
+                    if comment_screens:
+                        try:
+                            post["comments"] = self.read_comments(post, panel, comment_screens)
+                        except BudgetExpired:
+                            post.update(comments=[],gap="comment_time_budget")
+                            unread+=1
+                            raise
+                        except (LayoutUnavailable, CommandTimeout):
+                            post.update(comments=[], gap="comment_panel_unavailable")
+                            unread += 1
+                            if panel and index + 1 < limit and time.monotonic() < end:
+                                self.open_feed()
+                    matches[post["ref"]] = post
+        except BudgetExpired:
+            if local_end>=original or time.monotonic()<local_end:raise
+        finally:
+            control.deadline=original
         return {"items": list(matches.values()), "visited": visited, "unread": unread}
 
     def scroll_panel(self):
@@ -163,7 +179,9 @@ class Douyin(SearchList):
 
             rows = scan(self, post, scroll=self.scroll_panel, parse=parse, context=context,
                         pause=.65, on_progress=on_progress)
-            self.back()
+            if post.get("comment_stop")=="error":
+                self.visible,self.position=None,0
+            else:self.back()
             return rows
         records, expanded, linked = {}, set(), set()
         for page in range(screens):
@@ -216,7 +234,19 @@ class Douyin(SearchList):
         self.select(ctx, target)
         self.pause_video()
         tree = self.phone.layout()
-        detail, panel = ui.feed(tree)
+        detail, panel = ui.feed(self.require_view(tree))
+        expected_author = ctx.item.get("author_name")
+        if expected_author and detail.get("author_name") and expected_author != detail["author_name"]:
+            raise LayoutUnavailable
+        expected_title = ctx.item.get("title")
+        if expected_title and detail.get("title"):
+            # A detail may expand a card caption, but a different visible caption
+            # must never contribute counters or comments to this saved item.
+            from .douyin_interactions import folded_prefix, norm_title
+            prefix = folded_prefix(detail["title"])
+            if not (title_matches(expected_title, detail["title"]) or
+                    prefix and norm_title(expected_title).startswith(prefix)):
+                raise LayoutUnavailable
         post = {**ctx.item, "comments_total": detail["comments_total"]}
         if threads is not None:
             post.update(detail_title=detail["title"], ranked_by="likes", rank_value=ctx.item.get("likes"))
@@ -235,7 +265,7 @@ class Douyin(SearchList):
         if comment_limit:
             post["comment_limit"] = comment_limit
         post["comments"] = self.read_comments(post, panel, screens, threads, context=ctx)
-        self.back()
+        if post.get("comment_stop")!="error":self.back()
         return post
 
     def review(self, ctx, *, target, screens, threads=None, comment_limit=0):

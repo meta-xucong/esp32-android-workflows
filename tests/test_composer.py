@@ -100,7 +100,8 @@ class ComposerTests(unittest.TestCase):
 
     def test_target_caption_short_partial_and_wrong(self):
         self.assertTrue(title_matches("demo title", "demo title and details"))
-        self.assertTrue(title_matches("abcdefghijklm", "abcdefghijkl…"))
+        self.assertFalse(title_matches("abcdefghijklm", "abcdefghijkl…"))
+        self.assertFalse(title_matches("abcdefghijkl-original", "abcdefghijkl-OTHER"))
         self.assertFalse(title_matches("demo title", "demo"))
         self.assertFalse(title_matches("demo", "unrelated"))
 
@@ -126,8 +127,8 @@ class ComposerTests(unittest.TestCase):
             self.phone.layout.return_value = screen("")
             with self.assertRaises(TargetUnavailable):
                 app.address_post(self.post)
-            self.assertEqual(self.phone.start.call_count, 2)
-            self.assertEqual(self.phone.layout.call_count, 4)
+            self.assertEqual(self.phone.start.call_count, 1)
+            self.assertEqual(self.phone.layout.call_count, 2)
             self.phone.tap.assert_not_called()
 
 

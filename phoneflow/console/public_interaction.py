@@ -58,7 +58,8 @@ def source(app,body):
         raise RequestError("原作品找不到或不唯一。")
     post=choices[0]
     target={k:post[k] for k in FIELDS if k in post}
-    if not all(target.get(k) for k in ("keyword","search_screens","title","author_name")):
+    from ..adapters.cards import addressable
+    if not addressable(target):
         raise RequestError("这份记录没有足够信息重新定位原作品。请从搜索结果重新采集。")
     args={"target":target}
     comment_id=body.get("comment_id")
@@ -82,6 +83,11 @@ def source(app,body):
         args["recipient"]=recipient
     elif recipient:
         raise RequestError("本次动作不接受转发收件人。")
+    note=body.get("note")
+    if note is not None and note!="":
+        if platform!="xhs" or kind!="forward" or not isinstance(note,str) or not note.strip() or len(note)>500 or not note.isprintable():
+            raise RequestError("只有小红书原生分享可附单行备注（最多500字）。")
+        args["note"]=note
     key=ownership.digest(binding,platform,profile,ref,kind,comment_id or recipient or "")
     return opts,snapshot,binding,key,platform,kind,args
 
@@ -119,7 +125,7 @@ def get(app,body):
     return {"key":key,"platform":platform,"kind":kind,
             "target":{"title":post["title"],"author":post["author_name"],
                       **({"comment":comment["text"],"commenter":comment.get("commenter_name") or ""} if comment else {}),
-                      **({"recipient":args["recipient"]} if kind=="forward" else {})},
+                      **({"recipient":args["recipient"],"note":args.get("note","")} if kind=="forward" else {})},
             **current(app,key,kind),"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
 
@@ -175,9 +181,9 @@ def start(app,body):
     def callback(identity):
         if identity!=binding:
             raise RequestError("原手机绑定有变更。")
-        _,_,_,latest_key,_,_,_=source(app,body)
+        _,_,_,latest_key,_,_,latest_args=source(app,body)
         latest=current(app,key,kind)
-        if latest_key!=key or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest["text"]!=saved["text"]:
+        if latest_key!=key or (kind in PASSIVE and latest_args!=args) or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest["text"]!=saved["text"]:
             raise RequestError("来源、账号或草稿已变化，请重新确认。")
         def reference_check():
             entry=current(app,key,kind)
@@ -206,5 +212,7 @@ def status(app,body):
         if app.busy.get(alias,{}).get("run_id")==rid:
             return {"status":"running"}
         if rid in app.failures:
-            raise RequestError(app.failures[rid])
+            # No durable run or send step exists. A known launch failure is
+            # not an uncertain external submission; keep the original draft.
+            return {"status":"failed","send_state":"not_submitted","reason":app.failures[rid]}
     raise RequestError("未找到这次互动。")

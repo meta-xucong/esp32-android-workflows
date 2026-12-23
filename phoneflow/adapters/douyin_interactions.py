@@ -30,10 +30,8 @@ def address(work_dir, run_id, post_ref, comment_id=None):
 
 
 def check_target(target):
-    if (not isinstance(target, dict) or target.get("platform") != "douyin"
-            or not all(target.get(k) for k in ("ref", "title", "author_name", "search_screens"))
-            or not target.get("author_ref" if target.get("origin") == "creator" else "keyword")):
-        raise TargetUnavailable
+    from .cards import addressable
+    if not addressable(target) or target.get("platform")!="douyin":raise TargetUnavailable
 
 
 def norm_title(value):

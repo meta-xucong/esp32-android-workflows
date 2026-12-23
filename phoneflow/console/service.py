@@ -164,9 +164,9 @@ class Console:
                                              "author_ref", "likes", "comments_total", "gaps", "pinned",
                                              "ranked_by", "interest_hits", "sample_requested",
                                              "comment_limit", "comment_stop", "read") if k in note}
+                from ..adapters.cards import addressable
                 item["interaction_available"] = bool(snapshot.get("mode") == "adb" and "permit_digest" not in snapshot
-                    and note.get("platform") in {"xhs", "douyin"}
-                    and all(note.get(k) for k in ("ref", "keyword", "search_screens", "title", "author_name")))
+                    and addressable(note))
                 if note.get("comment_limit"):
                     from ..comment_sampling import stop_label
                     item["comment_reason"] = stop_label(note, len(note["comments"]))

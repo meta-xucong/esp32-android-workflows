@@ -40,7 +40,7 @@ class ShareProbeTests(unittest.TestCase):
         panel=tree(package,[("复制链接","[0,900][100,1000]",True),("微信好友","[200,900][300,1000]",True)])
         phone=Phone(original,panel,original)
         details=[]
-        app=SimpleNamespace(phone=phone,address_post=lambda t,**kw:None,comment_detail=lambda t:details.append(t))
+        app=SimpleNamespace(phone=phone,address_post=lambda t,**kw:None,verified_detail=lambda t:(details.append(t) or phone.layout(),None),comment_detail=lambda t:details.append(t))
         with patch.object(share,"verify") as verify:
             result=share.exercise(app,"xhs",{"ref":"fixed","title":"public caption"})
         self.assertEqual(result,{"opened":True,"cancelled":True,"same_work":True,"sent":False,"copied":False})
@@ -53,6 +53,6 @@ class ShareProbeTests(unittest.TestCase):
         phone=Phone(tree(package,[("分享按钮","[700,200][800,300]",True)]),tree(package,[]))
         with patch.object(share,"verify"):
             with self.assertRaises(LayoutUnavailable):
-                share.exercise(SimpleNamespace(phone=phone,address_post=lambda t,**kw:None,comment_detail=lambda t:None),"xhs",{"title":"test"})
+                share.exercise(SimpleNamespace(phone=phone,address_post=lambda t,**kw:None,verified_detail=lambda t:(phone.layout(),None),comment_detail=lambda t:None),"xhs",{"title":"test"})
         self.assertEqual(len(phone.taps),1)
         self.assertEqual(phone.keys,[])

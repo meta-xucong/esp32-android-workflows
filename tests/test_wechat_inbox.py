@@ -77,6 +77,59 @@ class InboxTests(unittest.TestCase):
             self.assertIsNone(inbox.visible_customer_turn({"messages":[row("customer","重复")]}))
             self.assertIsNone(inbox.visible_customer_turn({**newer,"unclassified_lines":1}))
 
+    def test_media_outside_overlap_preserves_real_history_and_turn(self):
+        from phoneflow.adapters.wechat_context_visual import join_older,collect_history
+        from phoneflow.assistant.wechat_reply import customer_text_ready
+        c=lambda text:{"speaker":"customer","text":text}
+        o=lambda text:{"speaker":"operator","text":text}
+        image={"speaker":"customer","type":"image","text":None}
+        file={"speaker":"operator","type":"file","text":None}
+        old=[o("old"),file,c("A"),c("B")]
+        new=[c("A"),c("B"),image,c("C")]
+        self.assertEqual(join_older(old,new),old[:2]+new)
+        result=collect_history(new,0,lambda:(old,0))
+        self.assertEqual(result["messages"],old[:2]+new)
+        self.assertFalse(result["history_gap"]);self.assertEqual(result["current_view_start"],2)
+        self.assertFalse(customer_text_ready(result))
+        self.assertIsNone(join_older([o("old"),c("A"),image],[c("A"),image,c("C")]))
+
+    def test_handled_anchor_ignores_historical_media_but_preserves_new_media(self):
+        from phoneflow.assistant.wechat_reply import customer_text_ready
+        c=lambda text:{"speaker":"customer","text":text}
+        o=lambda text:{"speaker":"operator","text":text}
+        file={"speaker":"operator","type":"file","text":None}
+        image={"speaker":"customer","type":"image","text":None}
+        before={"messages":[file,c("A"),o("B")],"unclassified_lines":0}
+        after={"messages":[file,c("A"),o("B"),image,c("C")],"unclassified_lines":0}
+        self.assertEqual(inbox.new_after_handled(before,after),3)
+        self.assertEqual(inbox.visible_customer_turn(after),3)
+        self.assertFalse(customer_text_ready(after))
+        self.assertIsNone(inbox.new_after_handled({"messages":[c("A"),image]},after))
+        twice={"messages":[c("A"),o("B"),c("A"),o("B"),image]}
+        self.assertIsNone(inbox.new_after_handled(before,twice))
+        repeated={"messages":[c("same"),c("same")]}
+        self.assertIsNone(inbox.new_after_handled(repeated,{"messages":[c("same"),c("same"),c("new")]}))
+
+    def test_actual_customer_adapter_markers_before_any_write(self):
+        from types import SimpleNamespace
+        from phoneflow.runner import RecoverableLayout,Runner
+        from phoneflow.device.commands import Control
+        with TemporaryDirectory() as tmp:
+            work=Path(tmp);inbox.save_scope(work,"device","main",["test"])
+            settings={"search_mode":"windows_ocr"}
+            ctx=SimpleNamespace(output_dir=work/"outputs"/"run")
+            runner=object.__new__(Runner);runner.control=Control();runner.recover_screen=Mock(return_value=True)
+            with patch("phoneflow.adapters.wechat_inbox_visual.scan",side_effect=[LayoutUnavailable(),({"test":(1,"pending")},1,False,False)]):
+                result=runner.invoke({"action":"wechat.inbox_scan"},inbox.action(None,None,settings,"device"),ctx,{"account":"main"})
+            self.assertEqual(result["count"],1)
+            self.assertEqual(len(inbox.pending(work,"device","main",["test"])),1)
+            data={"messages":[{"speaker":"customer","text":"test"}],"unclassified_lines":0}
+            with patch("phoneflow.adapters.wechat_context_visual.read",side_effect=[LayoutUnavailable(),data]):
+                result=runner.invoke({"action":"wechat.inbox_context"},inbox.context_action(None,None,settings,"device"),ctx,{"account":"main","target":"test"})
+            self.assertEqual(result["count"],1)
+            self.assertEqual(inbox.get_context(work,"device","main","test")["messages"],data["messages"])
+            self.assertEqual(runner.control.metrics["screen_resume_completed"],2)
+
     def test_exact_scope_and_explicit_badges(self):
         tree = page(("客户一", "2条未读消息", "单聊"), ("客户二", "dot", "联系人"),
                     ("客户三", None, "单聊"), ("隔壁客户一", "5条未读消息", "单聊"))
@@ -313,7 +366,7 @@ class InboxTests(unittest.TestCase):
         lines=[("附件.xlsx",(130,135)),("37KB未下载",(130,175)),
                ("截图内的旧字",(260,290)),("改成12件",(110,482)),("图片里的字",(150,610))]
         rows,missed=extract(w,h,lines,data)
-        self.assertEqual(rows,[{"speaker":"customer","type":"file","text":None},
+        self.assertEqual(rows,[{"speaker":"customer","type":"file","text":None,"filename":"附件.xlsx"},
                                {"speaker":"operator","type":"image","text":None},
                                {"speaker":"customer","text":"改成12件"},
                                {"speaker":"customer","type":"image","text":None}])

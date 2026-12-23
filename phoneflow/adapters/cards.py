@@ -3,6 +3,7 @@
 import re
 
 from ..device.views import label, reference, size
+from ..device.android import LayoutUnavailable
 from ..publishing import TargetUnavailable, unique
 
 
@@ -47,6 +48,17 @@ def identities(platform, author, title, legacy_length):
     return {"ref": "v2-" + reference(platform, author, normalized), "legacy_ref": legacy}
 
 
+def addressable(target):
+    """One capability contract shared by the console and device interaction."""
+    if not isinstance(target,dict) or target.get("platform") not in {"xhs","douyin"}:return False
+    if not all(isinstance(target.get(k),str) and target[k].strip() for k in ("ref","title","author_name")):return False
+    screens=target.get("search_screens")
+    if type(screens) is not int or screens<1:return False
+    # Creator-profile discovery has a stronger public account ID, not a keyword.
+    field="author_ref" if target.get("platform")=="douyin" and target.get("origin")=="creator" else "keyword"
+    return isinstance(target.get(field),str) and bool(target[field].strip())
+
+
 def exact(card, target):
     return (target["ref"] in (card["ref"], card.get("legacy_ref"))
             and all(card[k] == target.get(k) for k in ("title", "author_name")))
@@ -61,8 +73,23 @@ class SearchList:
         self.visible = None
         self.position = 0
 
+    package = None
+
+    def require_view(self, tree):
+        # Existing business read: inspect the hierarchy already received.
+        # An interruption can return a different app's UI without raising ADB.
+        roots = [n.get("package") for n in tree.findall("node") if n.get("package")]
+        if self.package and roots and self.package not in roots:
+            self.visible,self.position=None,0
+            raise LayoutUnavailable
+        if self.package and hasattr(self, "check_view"):
+            self.check_view(tree)
+        return tree
+
     def read_list(self):
-        tree = self.phone.layout()
+        self.visible = None
+        tree = self.require_view(self.phone.layout())
+        tree = self.require_view(self.address_tree(tree))
         self.width, self.height = size(tree)
         metrics = self.phone.control.metrics
         self.visible, self.ambiguous, self.legacy = {}, set(), {}
@@ -79,7 +106,7 @@ class SearchList:
             metrics["ambiguous_cards"] += len(self.ambiguous)
 
     def read_panel(self):
-        tree = self.phone.layout()
+        tree = self.require_view(self.phone.layout())
         metrics = self.phone.control.metrics
         metrics["comment_screens"] += 1
         for node in tree.iter("node"):
@@ -136,7 +163,9 @@ class SearchList:
                 self.phone.control.metrics["ambiguous_targets"] += 1
                 raise AmbiguousNote
             key = keys[0] if keys else target
-            if key in self.visible and ((not keys and not lookup) or exact(self.visible[key][0], post)):
+            if key in self.visible and (
+                    exact(self.visible[key][0], post) if keys or lookup or all(post.get(k) for k in ("title","author_name"))
+                    else key == target):
                 _, point = self.visible[key]
                 self.phone.control.metrics["retry_hits" if ctx.attempt > 1 else "first_hits"] += 1
                 self.visible = None
@@ -154,13 +183,13 @@ class SearchList:
     def address_post(self, target, *, recovery_keyword=None):
         """Find a specific author and title again, never use previously saved coordinates."""
         keyword = target["keyword"]
-        for lookup in (keyword, recovery_keyword or keyword):
+        for lookup in dict.fromkeys((keyword, recovery_keyword or keyword)):
             self.open_search(lookup)
             budget = target["search_screens"] if lookup == keyword else max(3, target["search_screens"])
             for screen in range(min(6, budget)):
                 if screen:
                     self.scroll(1)
-                tree = self.address_tree(self.phone.layout())
+                tree = self.require_view(self.address_tree(self.require_view(self.phone.layout())))
                 self.width, self.height = size(tree)
                 candidates = [(post, point) for post, point in self.cards(tree)
                               if target["ref"] in (post["ref"], post.get("legacy_ref"))]

@@ -78,6 +78,30 @@ class ForwardTests(unittest.TestCase):
         self.assertEqual(f.xhs_confirm(root,X,"test"),(500,1875))
         node(frame,X,"Button","[600,1250][780,1500]","other")
         with self.assertRaises(TargetUnavailable):f.xhs_confirm(root,X,"test")
+    def test_xhs_note_is_written_and_read_back_before_single_confirm(self):
+        def sheet(value):
+            root,frame=base(X)
+            node(frame,X,"TextView","[400,1100][600,1200]","分享至")
+            for i,name in enumerate(("test","邀请好友")):
+                chip=node(frame,X,"Button",f"[{100+i*210},1250][{280+i*210},1500]",name)
+                node(chip,X,"TextView",f"[{110+i*210},1400][{270+i*210},1460]",name)
+            node(frame,X,"EditText","[60,1530][700,1720]",value,True)
+            node(frame,X,"TextView","[40,1800][960,1950]","发送",True)
+            return root
+        note="ESP32芯片测试"
+        for actual in (note,"错误备注"):
+            phone=Phone(sheet("跟朋友说点什么吧…"),sheet(actual))
+            phone.keyboard_visible=lambda:False
+            writes=[]
+            dispatch=f.Forward(SimpleNamespace(phone=phone),"xhs",X).xhs_dispatch((190,1150),"test",note,lambda:writes.append(note))
+            if actual==note:
+                dispatch()
+                self.assertEqual(phone.taps,[(190,1150),(380,1625),(500,1875)])
+            else:
+                with self.assertRaises(TargetUnavailable):dispatch()
+                self.assertEqual(phone.taps,[(190,1150),(380,1625)])
+            self.assertEqual(writes,[note])
+
     def test_duplicate_semantic_wrapper_is_not_a_second_control(self):
         root,frame=base(X)
         wrap=node(frame,X,"Button","[100,1500][300,1750]","\u79c1\u4fe1\u597d\u53cb")

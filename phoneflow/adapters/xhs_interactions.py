@@ -76,8 +76,7 @@ class Likes:
                 target.get(k) for k in ("ref","keyword","author_name","title","search_screens")):
             raise TargetUnavailable
         self.app.address_post(target)
-        self.app.comment_detail(target)
-        tree=self.phone.layout()
+        tree,_=self.app.verified_detail(target)
         node=candidate(tree)
         if not label(node).startswith("未点赞"):
             from ..device.windows_ocr import pixels

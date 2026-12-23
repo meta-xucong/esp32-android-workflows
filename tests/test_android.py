@@ -63,6 +63,17 @@ class AndroidTests(unittest.TestCase):
             self.assertEqual((code, result["error"]), (1, "DeviceNotConfigured"))
             call.assert_not_called()
 
+    def test_ime_visibility_and_exact_foreground_component(self):
+        fake=Scripted(b"mInputShown=true",b"mInputShown=false",
+                      b"mInputShown=true mInputShown=false",b"not a state",
+                      b"mCurrentFocus=Window{abc u0 com.tencent.mm/.ui.LauncherUI}",
+                      b"mCurrentFocus=Window{abc u10 com.tencent.mm.other/.ui.LauncherUI}")
+        phone=Android(fake,Control())
+        self.assertIs(phone.keyboard_visible(),True);self.assertIs(phone.keyboard_visible(),False)
+        self.assertIsNone(phone.keyboard_visible());self.assertIsNone(phone.keyboard_visible())
+        self.assertEqual(phone.focused_component("com.tencent.mm"),(b"0",b".ui.LauncherUI"))
+        with self.assertRaises(LayoutUnavailable):phone.focused_component("com.tencent.mm")
+
     def test_navigation_and_a_single_business_read(self):
         fake = Scripted(b"", b"", b"", b'<?xml version="1.0"?><hierarchy><node text="demo"/>'
                                       b'</hierarchy>UI hierarchy dumped to /dev/tty')

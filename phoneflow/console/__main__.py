@@ -159,8 +159,10 @@ class LocalHandler(BaseHTTPRequestHandler):
             if action in {"public-draft","public-send"}:
                 from . import public_interaction as interaction
                 return self.result(interaction.save(app,body) if action=="public-draft" else interaction.start(app,body))
-            if action in {"wechat-scope", "wechat-scan", "wechat-read", "wechat-draft", "wechat-send", "wechat-manual"}:
+            if action in {"wechat-scope", "wechat-scan", "wechat-read", "wechat-draft", "wechat-send", "wechat-manual", "wechat-disposition"}:
                 from . import wechat_inbox
+                if action == "wechat-disposition":
+                    return self.result(wechat_inbox.disposition(app,body))
                 if action == "wechat-manual":
                     return self.result(wechat_inbox.manual(app,body))
                 if action == "wechat-send":

@@ -3,6 +3,7 @@ from collections import Counter
 from ..device.android import LayoutUnavailable
 from ..device.commands import CommandTimeout
 from .wechat_inbox_visual import PKG, button, REGIONS
+from . import wechat_message_meta as meta
 
 
 def title_matches(lines,name):
@@ -15,7 +16,7 @@ def rgb(data,w,x,y):
 
 
 def runs(w,h,data,side):
-    rail=(.181,.189,.197) if side=="customer" else (.803,.811,.819)
+    rail=(.16,.166,.172,.181,.189,.197) if side=="customer" else (.803,.811,.819,.823,.83,.838)
     background=Counter(rgb(data,w,round(w*.50),y) for y in range(round(h*.12),round(h*.94),5)).most_common(1)[0][0]
     out=[]
     for y in range(round(h*.12),round(h*.945)):
@@ -74,16 +75,86 @@ def media_regions(w,h,lines,data):
             def within(x,y):
                 return top-w*.012<=y<=bottom+w*.012 and ((.13*w<x<.77*w) if side=="customer" else (.23*w<x<.87*w))
             words=" ".join(t for t,(x,y) in lines if within(x,y))
-            file_marker=bool(search(r"(?:\.(?:xlsx?|docx?|pdf|pptx?|zip|rar|txt|csv)\b)|(?:[KMG]B.{0,10}(?:未下载|下载中))",words,flags=2))
+            card_words=[t for t,(x,y) in lines if within(x,y)]
+            name=meta.filename(card_words)
+            file_marker=bool(search(r"(?:[.\u00b7](?:xlsx?|docx?|pdf|pptx?|zip|rar|txt|csv)\b)|(?:[KMG]B.{0,10}(?:\u672a\u4e0b\u8f7d|\u4e0b\u8f7d\u4e2d))",words,flags=2))
+            size_marker=any(search(r"\d+(?:[.\u00b7]\d+)?\s*[KMG]B",t,flags=2) for t in card_words)
+            format_marker=bool(name and any(t.strip().upper()==name.rsplit(".",1)[-1].upper() for t in card_words))
             color_score=sum(value for _,value in group)/len(group)
-            if file_marker and color_score<.35:kind="file"
+            if (name and (size_marker or format_marker)) or file_marker and color_score<.35:kind="file"
             elif color_score>=.35:kind="image"
             else:continue
             regions.append((side,top,bottom,kind))
     return regions
 
 
-def extract(w,h,lines,data,limit=20):
+def avatar_at(w,h,data,side,top):
+    rail=(.04,.055,.07,.085,.10,.115) if side=="customer" else (.885,.90,.915,.93,.945,.96)
+    gap=.145 if side=="customer" else .855
+    samples=range(max(0,top+round(w*.008)),min(h,top+round(w*.095)),max(1,round(w*.006)))
+    differences=[]
+    for y in samples:
+        bg=rgb(data,w,round(w*gap),y)
+        differences.extend(max(abs(a-b) for a,b in zip(rgb(data,w,round(w*x),y),bg)) for x in rail)
+    # Dark avatars may have no bright patch across an entire row; use
+    # presence across the actual outer avatar area, not a single stroke.
+    return bool(differences and sum(d>=12 for d in differences)>=len(differences)*.55
+                and sum(d>=22 for d in differences)>=len(differences)*.40)
+
+
+def voice_icon(w,h,data,top,bottom):
+    # Observed left-hand voice wave: two or three centered bright strokes
+    # increasing in height, within a one-row bubble. Do not use raw duration
+    # text alone, which can be an ordinary dimension.
+    if not .065*w<=bottom-top<=.135*w:return False
+    mid=(top+bottom)//2;groups=[]
+    for x in range(round(w*.174),round(w*.215)):
+        ys=[y for y in range(max(0,mid-round(w*.029)),min(h,mid+round(w*.029))) if min(rgb(data,w,x,y))>135]
+        if len(ys)<max(2,round(w*.002)):continue
+        if groups and x-groups[-1][-1][0]<=max(2,round(w*.002)):groups[-1].append((x,min(ys),max(ys)))
+        else:groups.append([(x,min(ys),max(ys))])
+    if not 2<=len(groups)<=3:return False
+    ext=[(min(a[1] for a in g),max(a[2] for a in g)) for g in groups]
+    heights=[b-a+1 for a,b in ext]
+    return (heights[0]<=w*.018 and heights[-1]>=w*.026 and heights[-1]>=heights[0]*1.8
+            and all(abs((a+b)/2-mid)<=w*.012 for a,b in ext))
+
+
+def tone(w,data,side,top,bottom):
+    xs=(.162,.166,.170) if side=="customer" else (.823,.83,.838)
+    ys=range(top+max(2,(bottom-top)//5),bottom-max(1,(bottom-top)//5),max(1,(bottom-top)//10))
+    points=[rgb(data,w,round(w*x),y) for x in xs for y in ys]
+    return Counter(points).most_common(1)[0][0] if points else None
+
+
+def attach_supplements(w,h,data,rows,regions,missed):
+    """Keep native voice transcription and gray quoted references attached."""
+    result=[];boxes=[]
+    for row,box in zip(rows,regions):
+        side,top,bottom,kind=box
+        if result and row.get("type","text")=="text" and isinstance(row.get("text"),str):
+            previous=result[-1];prev_box=boxes[-1];ps,pt,pb,pk=prev_box
+            nearby=side==ps and 0<=top-pb<=w*.07 and not avatar_at(w,h,data,side,top)
+            if nearby and previous.get("type")=="voice":
+                if (current_tone:=tone(w,data,side,top,bottom)) and current_tone==tone(w,data,side,pt,pb):
+                    previous["transcript"]=row["text"]
+                    continue
+            if nearby and previous.get("type","text")=="text":
+                # In this WeChat theme, the quote is a separate, darker
+                # rectangle below the real bubble, with no sender avatar.
+                prior=tone(w,data,side,pt,pb);current=tone(w,data,side,top,bottom)
+                first=row["text"].splitlines()[0]
+                import re
+                marked=bool(re.match(r"^[^:：\n]{1,40}[:：]\s*.+",first))
+                if (prior and current and marked and 5<=sum(prior)/3-sum(current)/3<=18
+                        and max(current)-min(current)<=9):
+                    previous["quote_text"]=row["text"]
+                    continue
+        result.append(row);boxes.append(box)
+    return result,boxes,missed
+
+
+def extract(w,h,lines,data,limit=20,*,with_regions=False):
     media=media_regions(w,h,lines,data)
     def overlaps(side,top,bottom):
         return any(s==side and top<=b and bottom>=a for s,a,b,_ in media)
@@ -91,7 +162,14 @@ def extract(w,h,lines,data,limit=20):
            for side in ("customer","operator")}
     grouped={}
     missed=0
+    voice_bands=set()
+    for top,bottom in bands["customer"]:
+        if avatar_at(w,h,data,"customer",top) and (
+            voice_icon(w,h,data,top,bottom) or any(
+                t.lstrip(" .\uff0e\u00b7")=="\u53ef\u65b9\u8a00\u8f6c\u6587\u5b57" and .45*w<x<.82*w and top<=y<=bottom for t,(x,y) in lines)):
+            voice_bands.add(("customer",top,bottom))
     for text,(x,y) in sorted(lines,key=lambda row:row[1][1]):
+        if text.lstrip(" .\uff0e\u00b7")=="\u53ef\u65b9\u8a00\u8f6c\u6587\u5b57" and any(a<=y<=b for _,a,b in voice_bands):continue
         if not text.strip() or not h*.13<y<h*.943:
             continue
         if any(top-w*.012<=y<=bottom+w*.012 and ((.13*w<x<.77*w) if side=="customer" else (.23*w<x<.87*w))
@@ -106,30 +184,67 @@ def extract(w,h,lines,data,limit=20):
         grouped.setdefault(matches[0],[]).append(text.strip())
     # An actual detected bubble without readable characters is not an empty
     # conversation or a known image/voice. Keep an explicit placeholder.
-    rows=[]
+    rows=[];regions=[]
     for side,top,bottom,kind in sorted(media+[(side,top,bottom,None) for side,items in bands.items()
                                              for top,bottom in items],key=lambda item:item[1]):
+        regions.append((side,top,bottom,kind))
         if kind:
-            rows.append({"speaker":side,"type":kind,"text":None})
+            row={"speaker":side,"type":kind,"text":None}
+            if kind=="file":
+                words=[t for t,(x,y) in lines if top<=y<=bottom and ((.13*w<x<.77*w) if side=="customer" else (.23*w<x<.87*w))]
+                name=meta.filename(words)
+                if name:row["filename"]=name
+            rows.append(row)
             continue
         values=grouped.get((side,top,bottom))
-        if values:rows.append({"speaker":side,"text":"\n".join(values)})
+        if (side,top,bottom) in voice_bands:
+            row={"speaker":side,"type":"voice","text":None}
+            seconds=meta.duration(values or [])
+            if seconds is not None:row["duration_seconds"]=seconds
+            rows.append(row);regions[-1]=(side,top,bottom,"voice")
+        elif values:rows.append({"speaker":side,"text":"\n".join(values)})
         else:rows.append({"speaker":side,"type":"unreadable","text":None});missed+=1
+    rows,regions,missed=attach_supplements(w,h,data,rows,regions,missed)
+    if with_regions:return rows[-limit:],missed,regions[-limit:]
     return rows[-limit:],missed
 
 
+def text_anchor(row):
+    """Only described, readable text from a classified participant is evidence."""
+    if (not isinstance(row,dict) or row.get("speaker") not in {"customer","operator"}
+            or row.get("type","text")!="text" or row.get("quote_text") or not isinstance(row.get("text"),str)
+            or not row["text"].strip()):
+        return None
+    return row["speaker"],row["text"]
+
+
+def message_shape(row):
+    anchor=text_anchor(row)
+    if anchor is not None:return ("text",*anchor)
+    if (isinstance(row,dict) and row.get("speaker") in {"customer","operator"}
+            and row.get("type","text")=="text" and isinstance(row.get("text"),str)
+            and isinstance(row.get("quote_text"),str) and row["quote_text"].strip()):
+        return ("quoted",row["speaker"],row["text"],row["quote_text"])
+    if isinstance(row,dict) and row.get("speaker") in {"customer","operator"} and row.get("type") in {
+            "image","file","voice","video","sticker"} and row.get("text") is None:
+        return (row["type"],row["speaker"],row.get("filename"),row.get("duration_seconds"))
+    return None
+
+
 def join_older(older,newer):
-    """Join adjacent, completely classified text pages only with unique overlap."""
+    """Join only a unique text overlap; media may safely lie outside it."""
     if not older or not newer or older==newer:return None
-    if any(m.get("type","text")!="text" or not isinstance(m.get("text"),str) or not m["text"].strip()
-           for m in older+newer):return None
+    a=[message_shape(row) for row in older];b=[message_shape(row) for row in newer]
+    if None in a or None in b:return None
     overlaps=[]
-    for n in range(2,min(len(older),len(newer))+1):
-        if older[-n:]==newer[:n]:overlaps.append(n)
+    # Include lookalike media shapes when assessing ambiguity, but never
+    # use a media shape as positive evidence that the two messages match.
+    for n in range(2,min(len(a),len(b))+1):
+        if a[-n:]==b[:n]:overlaps.append(n)
     if len(overlaps)!=1:return None
     n=overlaps[0]
-    anchor={(m.get("speaker"),m.get("text")) for m in newer[:n]}
-    if len(anchor)<2 or len(older)<=n:return None
+    anchors=[text_anchor(m) for m in newer[:n]]
+    if None in anchors or len(set(anchors))<2 or len(older)<=n:return None
     return older[:-n]+newer
 
 
@@ -178,7 +293,7 @@ def select_point(name, lines, refine, w,h):
     return groups[0][-1] if len(groups)==1 else None
 
 
-def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3):
+def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view=None):
     from ..device.windows_ocr import locations,pixels
     def screenshot():
         png=phone.capture(PKG)
@@ -248,7 +363,12 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3):
             raise LayoutUnavailable
     # Include the newest visible conversation, but not the composer. Only
     # fetch older text if the customer's messages extend beyond this viewport.
-    messages,missed=extract(w,h,ocr(png,(.10,.12,.80,.825)),data)
+    lines=ocr(png,(.10,.10,.80,.845))
+    if latest_view is None:
+        messages,missed=extract(w,h,lines,data)
+    else:
+        messages,missed,regions=extract(w,h,lines,data,with_regions=True)
+        if messages:latest_view(w,h,data,messages,missed,regions)
     if not messages:raise LayoutUnavailable
     swipes=0;restorable=True
     def fetch_older():

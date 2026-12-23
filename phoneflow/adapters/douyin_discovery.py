@@ -1,6 +1,7 @@
 """Bounded feed sampling and public creator discovery, independent of publish actions."""
 
 import time
+import re
 
 from ..device.android import LayoutUnavailable
 from ..device.commands import BudgetExpired, CommandTimeout
@@ -58,6 +59,8 @@ class Discovery:
                             item["comment_limit"] = comment_limit
                         rows = app.read_comments(item, panel, comment_screens, threads, on_progress=remember)
                         plan.collect(item, rows, threads)
+                        if item.get("comment_stop")=="error" and index+1<limit:
+                            app.open_feed()
                     except BudgetExpired:
                         if latest:
                             item["comment_stop"] = "time"
@@ -80,8 +83,11 @@ class Discovery:
         app = self.app
         if not creator.strip() or not 1 <= screens <= 60:
             raise ValueError
-        app.open_search(creator)
-        page = self.phone.layout()
+        # An authoritative account ID is more selective than a public nickname.
+        # Do not choose among duplicate nicknames just because one appears first.
+        lookup=account if account and re.fullmatch(r"[A-Za-z0-9_.-]+",account) else creator
+        app.open_search(lookup)
+        page = app.require_view(self.phone.layout())
         users = [centre(n) for n in page.iter("node") if ui.rid(n) == "text1" and label(n) == "用户"
                  and len(bounds(n)) == 4 and centre(n)[1] < size(page)[1] * .2]
         if len(users) != 1:
@@ -91,22 +97,40 @@ class Discovery:
         for index in range(min(screens, 6)):
             if index:
                 app.scroll(1)
-            page = self.phone.layout()
+            page = app.require_view(self.phone.layout())
             app.width, app.height = size(page)
             points = self.names(page, creator)
+            if len(points)>1 and account:
+                # If the result row also exposes an exact public account label,
+                # bind it to the corresponding nickname before entering it.
+                points=self.account_points(page,points,account)
+                if not points:return None,"ambiguous_creator"
             if len(points) > 1:
                 return None, "ambiguous_creator"
             if not points:
                 continue
             self.phone.tap(*points[0])
             self.phone.pause(1)
-            tree = self.phone.layout()
+            tree = app.require_view(self.phone.layout())
             public = ui.public_id(tree)
             if not public or (account and account != public):
                 app.back()
                 return None, "account_mismatch" if public else "account_unavailable"
             return tree, public
         return None, "creator_not_found"
+
+    @staticmethod
+    def account_points(page,points,account):
+        matches=[]
+        for panel in page.iter("node"):
+            if not panel.get("class", "").endswith("RecyclerView"):continue
+            for row in panel.findall("node"):
+                rect=bounds(row)
+                if len(rect)!=4:continue
+                labels={match[1] for n in row.iter("node") if (match:=re.search(r"抖音号\s*[:：]\s*([A-Za-z0-9_.-]+)",label(n)))}
+                if labels!={account}:continue
+                matches.extend(pt for pt in points if rect[0]<=pt[0]<rect[2] and rect[1]<=pt[1]<rect[3])
+        return list(dict.fromkeys(matches))
 
     def names(self, page, creator):
         from .douyin_live import PACKAGE
