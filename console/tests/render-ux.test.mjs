@@ -391,3 +391,15 @@ test("实体按键双模式与选定设备组清晰显示",()=>{
   assert.match(render(Home,{cfg,list:[hidden,sample]}),/真实作品结果/);
   assert.match(render(Home,{cfg,list:[{...hidden,status:"running",state:"running"}]}),/停止/);
  });
+
+
+test("微信断线保留会话容器，明确连接提示且不换到其他设备",()=>{
+    const offline={alias:"lab",label:"测试手机",status:"offline",profiles:{wechat:"main"}};
+    const html=render(WechatInbox,{devices:[offline]});
+    assert.match(html,/已打开的原话和草稿会留在本页/);
+    assert.match(html,/微信客服收件箱/);
+    assert.match(html,/测试手机/);
+    assert.match(html,/连接手机后查看收件箱/);
+    const changed=render(WechatInbox,{devices:[{...offline,status:"changed"}]});
+    assert.doesNotMatch(changed,/微信客服收件箱/);
+});

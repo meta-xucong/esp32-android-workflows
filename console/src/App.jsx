@@ -398,7 +398,7 @@ export function App() {
             ) : view === "templates" || view === "catalog" ? (
                 available?<Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }}/>:<Empty title="连接手机后使用这项功能"><button className="primary" onClick={()=>requestConnection({view})}>连接手机</button></Empty>
             ) : view === "wechat" ? (
-                available ? <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone}/> : <Empty title="连接手机后处理微信消息"><button className="primary" onClick={()=>requestConnection({view:"wechat"})}>连接手机</button></Empty>
+                <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone} onConnect={()=>requestConnection({view:"wechat"})}/>
             ) : view === "assistant" ? (
                 !cfg.assistant ? <Empty title="更新控制台后可以查看助手任务" /> :
                     available||offlineResults ? <Assistant key={assistantId} requestedId={assistantId} readOnly={offlineResults}/> : <Empty title="连接手机后查看待处理内容"><button className="primary" onClick={()=>requestConnection({view:"assistant"})}>连接手机</button></Empty>
