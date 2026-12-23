@@ -125,7 +125,7 @@ def generate(app,body,*,private=False):
         else:decision=model.validate(adapter.complete(request,deadline),phase,{1})[0]
         if not active() or not unchanged():raise RequestError("等待期间原内容或模型已变化，未覆盖草稿。")
         preview={"image_preview":detail} if inspect_image else {}
-        if inspect_file:preview["file_preview"]={k:evidence[k] for k in ("total_pages","coverage","truncated_text_pages","excerpt_truncated") if k in evidence}|{"read_pages":len(evidence.get("pages",[]))}
+        if inspect_file:preview["file_preview"]={k:evidence[k] for k in ("total_pages","coverage","missing_pages","truncated_text_pages","excerpt_truncated") if k in evidence}|{"read_pages":len(evidence.get("pages",[]))}
         if inspect_voice:preview["voice_preview"]={"new_conversion":bool(evidence.get("new_conversion"))}
         if "text" not in decision:
             why=next((decision[k] for k in ("question","fact","skip") if k in decision),"缺少可核对的内容")

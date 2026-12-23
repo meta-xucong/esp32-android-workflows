@@ -94,9 +94,9 @@ def page_markers(lines,w):
     return out
 
 
-def collect_preview(phone,*,max_pages=8,max_screens=10,allow_excerpt=False):
+def collect_preview(phone,*,max_pages=8,max_screens=12,allow_excerpt=False):
     from ..device.windows_ocr import pixels,locations
-    pages={};truncated=[];total=None;page_height=None;numbered=False;moved=False
+    pages={};truncated=[];total=None;page_height=None;numbered=False;moved=False;gap_retries={}
     for attempt in range(max_screens):
         if phone.control.remaining()<7:break
         png=confirmed_view(phone);w,h,data=pixels(png,min(4,phone.control.remaining()))
@@ -143,11 +143,27 @@ def collect_preview(phone,*,max_pages=8,max_screens=10,allow_excerpt=False):
         if total is not None and all(n in pages for n in range(1,min(total,max_pages)+1)):break
         if attempt+1>=max_screens or phone.control.remaining()<10:break
         if not bands:break
-        start=round(h*.90);end=round(h*.25)
+        # Native scrolling may skip a page whose footer was clipped or missed
+        # by OCR. As soon as a later verified page is seen, revisit the first
+        # missing numbered page, without discarding the pages already read.
+        # Keep the original time/screen budget and no more than two attempts.
+        highest=max(pages,default=0)
+        missing=next((n for n in range(1,highest) if n not in pages and gap_retries.get(n,0)<2),None)
+        if missing is not None:
+            gap_retries[missing]=gap_retries.get(missing,0)+1
+            later=[(n,y) for n,t,y in marks if t==total and n>=missing]
+            if later:
+                n,y=min(later)
+                estimated=y-(n-missing)*(page_height+round(h*.015))
+                distance=max(round(h*.12),min(round(h*.62),round(h*.89-estimated)))
+            else:distance=min(round(h*.60),max(round(h*.20),page_height))
+            start=round(h*.25);end=start+distance
+        else:
+            start=round(h*.90);end=round(h*.25)
         phone.swipe(w//2,start,w//2,end,750);phone.pause(.6);moved=True
     if not pages:raise LayoutUnavailable
     return {"pages":[{"number":n,"text":pages[n]} for n in sorted(pages)],
-            "total_pages":total,"truncated_text_pages":sorted(truncated),"coverage":"all_numbered_pages" if total and set(pages)==set(range(1,total+1)) else "partial_visible_pages"}
+            "total_pages":total,"missing_pages":[n for n in range(1,total+1) if n not in pages] if total else [],"truncated_text_pages":sorted(truncated),"coverage":"all_numbered_pages" if total and set(pages)==set(range(1,total+1)) else "partial_visible_pages"}
 
 
 def open_document(phone,side,top,bottom,w,name,expected):

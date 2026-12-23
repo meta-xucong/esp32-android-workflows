@@ -189,7 +189,7 @@ function ContextCard({device,item,active,busy,perform,refreshKey}) {
         }catch(e){setError(e.message)}
     }
     function receiveDraft(d){
-            const preview=d.image_preview==="viewer"?"已参考核对过的大图预览。":d.image_preview==="thumbnail"?"仅参考可见缩略图，细节可能不足。":d.file_preview?.coverage==="partial_visible_excerpt"?"已参考文件当前可见文字，未确认全文。"+(d.file_preview.excerpt_truncated?"部分文字受长度限制。":""):d.file_preview?"已参考文件 "+d.file_preview.read_pages+"／"+(d.file_preview.total_pages||"?")+" 页可见文字。"+(d.file_preview.truncated_text_pages?.length?"其中部分页文字受长度限制，未完整读取。":""):d.voice_preview?"已参考微信原生语音转写。"+(d.voice_preview.new_conversion?"新转写已显示，保存/发送前请重新读取原话。":""):"";
+            const preview=d.image_preview==="viewer"?"已参考核对过的大图预览。":d.image_preview==="thumbnail"?"仅参考可见缩略图，细节可能不足。":d.file_preview?.coverage==="partial_visible_excerpt"?"已参考文件当前可见文字，未确认全文。"+(d.file_preview.excerpt_truncated?"部分文字受长度限制。":""):d.file_preview?"已参考文件 "+d.file_preview.read_pages+"／"+(d.file_preview.total_pages||"?")+" 页可见文字。"+(d.file_preview.missing_pages?.length?" 未覆盖第 "+d.file_preview.missing_pages.join("、")+" 页。":"")+(d.file_preview.truncated_text_pages?.length?"其中部分页文字受长度限制，未完整读取。":""):d.voice_preview?"已参考微信原生语音转写。"+(d.voice_preview.new_conversion?"新转写已显示，保存/发送前请重新读取原话。":""):"";
             if(d.text){setDraft(d.text);setSaved(false);setGenerated(d.knowledge_refs||[]);setNote("AI 已拟稿，请核对后保存；未发送。"+preview+(d.knowledge_refs?.length?" 已附确认资料引用。":"")+(d.unconfirmed_facts?.length?" 待人工核实："+d.unconfirmed_facts.join("、")+"。":""));}
             else setNote(preview+"AI 需要更多信息："+d.reason);
     }

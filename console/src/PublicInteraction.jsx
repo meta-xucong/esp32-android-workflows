@@ -2,6 +2,7 @@ import React,{useEffect,useState} from "react";
 import {api,Modal} from "./common";
 
 const names={xhs:"小红书",douyin:"抖音"};
+export const interactionLocked=(entry,outcome="")=>entry?.state==="submitted"||entry?.state==="unknown"||outcome.startsWith("暂时不能确认");
 export function PublicInteraction({data,selection,started,runOnPhone,close}){
     const {row,kind}=selection;
     const forward=kind==="forward";
@@ -73,7 +74,8 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
             await runOnPhone("public-send",{...request,revision:entry.revision,text:entry.text,confirm:true});
         }catch(e){setError(e.message);}finally{setPending(false);}
     }
-    const blocked=entry?.knowledge_stale||entry?.state==="submitted"||entry?.state==="unknown"||outcome.startsWith("暂时不能确认")||
+    const draftLocked=interactionLocked(entry,outcome);
+    const blocked=entry?.knowledge_stale||draftLocked||
         (forward&&(entry?.target.recipient!==recipient.trim()|| (row.platform==="xhs"&&(entry?.target.note||"")!==note.trim())));
     return <Modal title={names[row.platform]+" · "+label} close={()=>!running&&close()}>
         <section className="form-scroll public-interaction">
@@ -87,12 +89,12 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
             </label>}
             {forward&&row.platform==="xhs"&&<label>分享备注（选填）<input type="text" value={note} maxLength={500} disabled={running||pending||entry?.state==="unknown"} onChange={e=>setNote(e.target.value)}/><small>带备注的分享适用于原生面板中已有的近期联系人。</small></label>}
             {draft&&entry&&<label>本地草稿（可让当前 Codex 按已设人设拟写）
-                <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={running||pending||entry.state==="unknown"} />
+                <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={running||pending||draftLocked} />
             </label>}
             {draft&&entry&&<p className="hint">{entry.draft_model?.ready?"用 "+entry.draft_model.model+" 拟稿，不会发送。"+(entry.draft_model.provider==="harness"?" 当前助手需在线。":""):"先在我的助手设置模型，或直接手写。"}</p>}
             <div className="actions">
                 {draft&&<button className="quiet" disabled={!entry?.draft_model?.ready||pending||running||entry.state==="submitted"||entry.state==="unknown"||outcome.startsWith("暂时不能确认")} onClick={generate}>{pending?"请稍候…":"AI 拟稿"}</button>}
-                {draft&&<button className="quiet" disabled={!entry||pending||running||entry.state==="unknown"||!text.trim()||text===entry.text}
+                {draft&&<button className="quiet" disabled={!entry||pending||running||draftLocked||!text.trim()||text===entry.text}
                     onClick={save}>保存草稿</button>}
                 <button className="primary" disabled={!entry||pending||running||blocked||
                     (draft&&(!text.trim()||text!==entry.text))}

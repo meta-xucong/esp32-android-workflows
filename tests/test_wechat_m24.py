@@ -77,6 +77,23 @@ class M24Test(unittest.TestCase):
             result=doc.collect_preview(phone,max_screens=1)
         self.assertEqual(result["coverage"],"partial_visible_pages")
 
+    def test_numbered_page_gap_triggers_bounded_reverse_scroll(self):
+        phone=Mock();phone.control.remaining.return_value=80
+        def locations(png,region,*args):
+            if args[-1]=="en-US":return [(f"{png}/3",(50,135))]
+            return [("真实可见正文"*20,(50,80))]
+        codec=SimpleNamespace(locations=locations,pixels=Mock(return_value=(100,200,b"data")))
+        with patch.dict(sys.modules,{"phoneflow.device.windows_ocr":codec}),patch.object(doc,"confirmed_view",side_effect=[1,3,2]),patch.object(doc,"white_bands",return_value=[(45,140)]):
+            result=doc.collect_preview(phone)
+        self.assertEqual([p["number"] for p in result["pages"]],[1,2,3]);self.assertEqual(result["missing_pages"],[])
+        calls=phone.swipe.call_args_list;self.assertEqual(len(calls),2)
+        self.assertGreater(calls[0].args[1],calls[0].args[3]);self.assertLess(calls[1].args[1],calls[1].args[3])
+        phone.reset_mock();phone.control.remaining.return_value=80
+        with patch.dict(sys.modules,{"phoneflow.device.windows_ocr":codec}),patch.object(doc,"confirmed_view",side_effect=[1,3,3,3,3]),patch.object(doc,"white_bands",return_value=[(45,140)]):
+            result=doc.collect_preview(phone,max_screens=5)
+        self.assertEqual(result["coverage"],"partial_visible_pages");self.assertEqual(result["missing_pages"],[2])
+        self.assertEqual(sum(c.args[1]<c.args[3] for c in phone.swipe.call_args_list),2)
+
     def test_transcript_and_quote_attach_to_original(self):
         rows=[row("voice"),row("text",text="转写"),row("text",text="这是啥"),row("text",text="张三：旧链接")]
         boxes=[("customer",20,35,"voice"),("customer",36,50,"text"),("customer",80,91,"text"),("customer",92,108,"text")]

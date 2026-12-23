@@ -22,7 +22,7 @@ const {BoardInfo} = await server.ssrLoadModule("/src/Boards.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
 const {ConversationMessages,MediaDraftChoice,DispositionButtons,WechatInbox} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
-const {PublicInteraction}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
+const {PublicInteraction,interactionLocked}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
     names:{weekly_feedback:"反馈周报"},defaults:{weekly_feedback:{keyword:"城市骑行",posts:2,threads:2,seconds:180,screens:2,comment_screens:1,extra_screens:3,repair_limit:1,reserve_s:15,draft:0}}};
@@ -357,3 +357,10 @@ test("实体按键双模式与选定设备组清晰显示",()=>{
  const resumed=render(BoardInfo,{row:{profile,state:{...state,batch_active:false,state:"resumed"},exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
  assert.doesNotMatch(resumed,/<button[^>]*>停止本批/);
 });
+
+ test("两平台已提交或未知的原评论草稿不可改写重发",()=>{
+   assert.equal(interactionLocked({state:"submitted"}),true);
+   assert.equal(interactionLocked({state:"unknown"}),true);
+   assert.equal(interactionLocked({state:null},"暂时不能确认提交状态，请勿重复操作。"),true);
+   assert.equal(interactionLocked({state:null},"没有提交，原草稿已保留。"),false);
+ });
