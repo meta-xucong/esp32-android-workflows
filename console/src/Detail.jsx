@@ -341,11 +341,11 @@ function Observations({ tab, items, comments, openPost, filter, setFilter, activ
                                       ? r.likes + " 赞"
                                       : ""}
                                 {tab === 0 && !active && r.gaps.length > 0 && <small className="warn">{accountOnly(r) ? "未读到博主账号" : "没读完"}</small>}
-                                {!active && interact && r.interaction_available && tab===0 && <div className="interaction-options">
+                                {!active && interact && r.interaction_available && tab===0 && <details className="interact-fold"><summary>互动</summary><div className="interaction-options">
                                     <button className="text-btn" onClick={()=>interact(r,"like")}>点赞</button>
                                     <button className="text-btn" onClick={()=>interact(r,"comment")}>评论</button>
                                     <button className="text-btn" onClick={()=>interact(r,"forward")}>转发</button>
-                                </div>}
+                                </div></details>}
                                 {!active && interact && r.interaction_available && tab===1 && r.id && r.text &&
                                     <button className="text-btn" onClick={()=>interact(r,"reply")}>回复</button>}
                                 {tab === 1 && r.sample_origin === "supplement" && (
@@ -431,7 +431,7 @@ function Summary({ data, items, comments, onClues, onAll, filtered }) {
 }
 
 const clean = { source: "", key: "", query: "" };
-export function Detail({ data, devices=[], action, pending, exportFile, show, go, notify, back, results, compact = false, interactionStarted,runOnPhone,readOnly=false }) {
+export function Detail({ data, devices=[], action, pending, exportFile, show, go, notify, back, results, compact = false, interactionStarted,runOnPhone,readOnly=false,simple=false }) {
     const [interaction,setInteraction]=useState(null);
     const targetOnline=devices.some(d=>d.alias===data.device);
     useEffect(()=>{if(!targetOnline)setInteraction(null);},[targetOnline]);
@@ -472,12 +472,12 @@ export function Detail({ data, devices=[], action, pending, exportFile, show, go
         }
     }
     return (
-        <section className="detail">
+        <section className={"detail"+(simple?" simple-detail":"")}>
             {interaction&&!readOnly&&devices.some(d=>d.alias===data.device)&&<PublicInteraction key={interaction.kind+":"+interaction.row.key+":"+(interaction.row.id||"")}
                 data={data} selection={interaction} started={interactionStarted} runOnPhone={runOnPhone} close={()=>setInteraction(null)}/>}
-            <button className="mobile-back" onClick={back}>
+            <button className={simple?"simple-back":"mobile-back"} onClick={back}>
                 <ArrowLeft />
-                任务列表
+                {simple?"返回结果列表":"任务列表"}
             </button>
             <div className="detail-head">
                 <div className="title-block">
@@ -514,7 +514,7 @@ export function Detail({ data, devices=[], action, pending, exportFile, show, go
                     {!readOnly && !compact && collects && data.form && !active && data.status !== "interrupted" && items.length > 0 &&
                         <button className="quiet" onClick={()=>show({...data.form,device:data.device})}>改数量再查一次</button>}
                     {data.available && items.length > 0 && !active && <div className="save-options">
-                        <button className={compact || progress.resume || (tab === 2 && gaps.some(r => r.eligible) && canFill(data, devices)) ? "quiet" : "primary"} onClick={() => exportFile(true)}><Export />保存全部结果为表格</button>
+                        <button className={simple?"primary":compact || progress.resume || (tab === 2 && gaps.some(r => r.eligible) && canFill(data, devices)) ? "quiet" : "primary"} onClick={() => exportFile(true)}><Export />{simple?"导出 Excel":"保存全部结果为表格"}</button>
                         <button className="text-btn" onClick={() => exportFile(false)}>更多格式</button>
                     </div>}
                 </div>

@@ -12,9 +12,9 @@ const contentTypes={image:"图片",voice:"语音",file:"文件",video:"视频",s
 
 export function MediaDraftChoice({choices=[],model,value="",busy=false,onChange}){
     if(!choices.length||!model?.ready||!model?.allow_private)return null;
-    return <label>拟稿时参考附件（可选）<select aria-label="选择本轮附件" value={value} disabled={busy} onChange={e=>onChange(e.target.value)}>
+    return <label>参考附件（可选）<select aria-label="选择本轮附件" value={value} disabled={busy} onChange={e=>onChange(e.target.value)}>
         <option value="">仅参考聊天文字</option>{choices.map(c=><option key={c.index} value={String(c.index)}>第 {c.index+1} 条 · {contentTypes[c.kind]}{c.filename?" · "+c.filename:c.duration_seconds?" · "+c.duration_seconds+" 秒":""}</option>)}
-    </select><small>每次只读取选定的一条。图片为可见预览，语音为微信原生转写，文件为原生只读预览；同名文件或无法区分的新语音需人工核对，不会自动发送。</small></label>;
+    </select><small>每次选一条；识别不清会提示你，不会自动发送。</small></label>;
 }
 
 export function ConversationMessages({context}){
@@ -34,9 +34,9 @@ export function WechatInbox({ devices, runOnPhone, started }) {
     const [alias, choose] = useState(()=>initialDevice(devices));
     useEffect(()=>{if(!alias){const next=initialDevice(devices);if(next)choose(next);}},[alias,devices]);
     const device = alias;
-    return <main className="home library">
-        <div className="section-head"><h1>微信客服</h1></div>
-        {devices.length > 1 && <label>使用手机 <select value={device} onChange={e => choose(e.target.value)}>
+    return <main className="home library simple-wechat">
+        <div className="section-head"><h1>微信消息</h1></div><p className="intro">先找到未读消息，再让 AI 帮你准备回复。不会自动发送。</p>
+        {devices.length > 1 && (!device||!online(devices.find(d=>d.alias===device))||devices.filter(online).length>1) && <label>使用手机 <select value={device} onChange={e => choose(e.target.value)}>
             <option value="">请选择手机</option>{devices.map(d => <option key={d.alias} value={d.alias}>{phoneName(d)}{online(d)?"":" · 未连接"}</option>)}
         </select></label>}
         {device && <Inbox key={device} {...{device,runOnPhone,started}} deviceLabel={phoneName(devices.find(d=>d.alias===device))||device}
@@ -114,17 +114,17 @@ function Inbox({ device, deviceLabel, runOnPhone, started, connected }) {
         } catch (e) { setError(e.message); }
         finally { setBusy(false); }
     }
-    return <section className="callout" aria-label="微信客服收件箱">
-        <p>手机 · {deviceLabel}{data?.account === "main" ? " · 主微信" : data?.account ? " · " + data.account : ""}</p>
-        <p className="hint">扫描可见的未读标记；部分手机会先用微信自带的未读跳转。不打开对话、不读取聊天正文、不发消息。</p>
+    return <section className="wechat-inbox" aria-label="微信客服收件箱">
+        <p className="wechat-device-line">手机 · {deviceLabel}{data?.account === "main" ? " · 主微信" : data?.account ? " · " + data.account : ""}</p>
+        <p className="hint">点击扫描未读，只找有新消息的会话，不打开聊天、不发送。</p>
         {data && (editing || !data.names.length) && <form onSubmit={e => {
             e.preventDefault();
             perform("wechat-scope", {device, names:form.split("\n").map(n => n.trim()).filter(Boolean)});
         }}>
-            <label className="wechat-scope-input">要处理的微信会话（每行填一个全名）
+            <label className="wechat-scope-input">填写要处理的联系人或群（每行一个全名）
                 <textarea value={form} onChange={e => setForm(e.target.value)} rows={3} maxLength={5050} />
             </label>
-            <div className="actions"><button className="primary" disabled={busy || active}>保存范围</button>
+            <div className="actions"><button className="primary" disabled={busy || active}>保存联系人</button>
                 {editing && <button type="button" className="quiet" onClick={() => {
                     setForm(data.names.join("\n")); setEditing(false);
                 }}>取消</button>}
@@ -136,7 +136,7 @@ function Inbox({ device, deviceLabel, runOnPhone, started, connected }) {
             </button>
             {active && kind==="wechat-send" ? <span>正在提交，请勿重复操作</span> : active ? <button className="quiet danger" disabled={busy || !status || status.status === "stop_requested"}
                 onClick={() => perform("stop", {device,run_id:rid})}>停止扫描</button> :
-                <button className="quiet" onClick={() => setEditing(true)}>管理扫描范围（{data.names.length}）</button>}
+                <button className="quiet" onClick={() => setEditing(true)}>管理联系人（{data.names.length}）</button>}
         </div>}
         {active && <p role="status">{kind==="wechat-send"?"正在提交微信消息…":"正在处理微信任务…"}</p>}
         {status && !active && <p role="status">{status.unsupported ? "这台手机的微信列表暂未识别，不能判断有没有未读。已保留原收件箱。" :
@@ -155,11 +155,15 @@ function Inbox({ device, deviceLabel, runOnPhone, started, connected }) {
             <button className="quiet" disabled={!manualName||active||busy}
                 onClick={()=>perform("wechat-manual",{device,name:manualName})}>加入待办（不打开微信）</button>
         </details>}
-        <h2>待回复</h2>
-        {data?.items.length ? <ul>{data.items.map(item => <li key={item.name}>
-            <strong>{item.name}</strong> · {item.state === "send_unknown" ? "提交结果不确定，请检查微信" : item.state === "handoff" ? "已转人工，AI 不再处理" : item.state === "reopened" ? "已恢复待办，待人工核对" : item.state === "manual" ? "手动加入待办" : item.state === "needs_review" ? "发现疑似未读，需核对会话" :
-                item.count === null ? "有未读，条数不明" : "发现时有 " + item.count + " 条未读"}
-            <button className="quiet" onClick={()=>setSelected(selected===item.name?"":item.name)}>{selected===item.name?"收起":"处理"}</button>
+        <h2 className="inbox-heading">待回复 {data?.items.length??""}</h2>
+        {data?.items.length ? <ul className="inbox-list">{data.items.map(item => <li key={item.name}>
+            <div className="conversation-row"><div><strong>{item.name}</strong><small>{item.state === "send_unknown" ? "提交结果不确定，请检查微信" : item.state === "handoff" ? "已转人工，AI 不再处理" : item.state === "reopened" ? "已恢复待办，待人工核对" : item.state === "manual" ? "手动加入待办" : item.state === "needs_review" ? "发现疑似未读，需核对会话" :
+                item.count === null ? "有未读，条数不明" : "发现时有 " + item.count + " 条未读"}</small></div>
+            <button className="quiet" disabled={busy||active} onClick={()=>{
+                if(selected===item.name){setSelected("");return;}
+                setSelected(item.name);
+                if(connected&&!item.context_available&&["pending","manual","unread","needs_review","reopened"].includes(item.state))perform("wechat-read",{device,name:item.name});
+            }}>{selected===item.name?"收起":!item.context_available&&connected&&["pending","manual","unread","needs_review","reopened"].includes(item.state)?"读取会话（标为已读）":"查看"}</button></div>
             {selected===item.name&&<ContextCard key={item.name} {...{device,item,active,perform}} busy={busy} refreshKey={data} connected={connected}/>}
         </li>)}</ul> : <p className="hint">{data ? "还没有记录到待回复会话。" : "正在读取本机收件箱…"}</p>}
         {data?.handled?.length>0 && <details><summary>已处理（{data.handled.length}）</summary>
@@ -217,24 +221,23 @@ function ContextCard({device,item,active,busy,perform,refreshKey,connected}) {
         </button>
         {!item.context_available&&["pending","unread","manual","needs_review","reopened","handoff"].includes(item.state)&&<p className="hint">{item.state==="handoff"?"已转人工，尚未读取正文。":"无法读取或暂不处理时，可以直接转人工。"} <button className="quiet" disabled={active||busy||drafting} onClick={()=>dispose(item.state==="handoff"?"reopen":"handoff")}>{item.state==="handoff"?"恢复待办":"转人工（不读取）"}</button></p>}
         {context && <>
-            <ConversationMessages context={context}/>
+            <div className="wechat-original"><h3>聊天原话</h3><ConversationMessages context={context}/></div>
             {context.review_reason&&<p className="warn">需要人工处理：{context.review_reason}</p>}
             {item.state==="handoff"&&<p className="hint">已转人工：保留原话和已保存草稿，不自动拟稿或发送。恢复待办后重新读取会话。</p>}
-            <label className="wechat-scope-input">回复草稿（仅本机）
+            <label className="wechat-scope-input reply-editor">回复草稿（尚未发送）
                 <textarea rows={3} value={draft} maxLength={4000} disabled={drafting||busy||blocked} onChange={e=>{setDraft(e.target.value);setSaved(false)}} />
             </label>
             {context.draft_stale&&<p className="warn">{context.knowledge_stale?"引用的业务资料已变更或过期，请重新核对后拟稿。":"会话内容已变化，请根据最新原话检查旧草稿。"}</p>}
             {!blocked&&<><p className="hint">{model?.ready&&model.allow_private?"用 "+model.model+" 拟稿，仅供核对；不会发送。"+(model.provider==="harness"?" 当前助手需在线。":""):"可在我的助手设置模型并允许选定微信文字；也可手写。"}</p>
-            {model?.ready&&model.allow_private&&<details><summary>使用业务资料（可选）</summary><label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useKnowledge} disabled={drafting} onChange={e=>setUseKnowledge(e.target.checked)}/>允许查阅选定的已确认业务资料</label>{useKnowledge&&<label>资料范围<input value={scope} maxLength={80} disabled={drafting} onChange={e=>setScope(e.target.value)}/><small>如有需要，最多增加一次模型请求；不使用其他范围。</small></label>}</details>}
-            <MediaDraftChoice choices={context.media_choices} model={model} value={mediaChoice} busy={!connected||active||busy||drafting} onChange={setMediaChoice}/>
-            <button className="quiet" disabled={active||busy||drafting||(!connected&&!!selectedMedia)||context.refresh_required||!!context.send_state||!model?.ready||!model?.allow_private||useKnowledge&&!scope.trim()} onClick={generate}>{drafting?(inspectImage?"正在读取图片并拟稿…":inspectFile?"正在读取文件并拟稿…":inspectVoice?"正在转写语音并拟稿…":"AI 正在拟稿…"):"AI 拟稿"}</button>
-            {note&&<p role="status">{note}</p>}
-            <button className="quiet" disabled={active||busy||drafting||context.refresh_required||!!context.send_state} onClick={save}>保存草稿</button>
+            {model?.ready&&model.allow_private&&<details className="simple-fold"><summary>使用业务资料（可选）</summary><label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useKnowledge} disabled={drafting} onChange={e=>setUseKnowledge(e.target.checked)}/>允许查阅选定的已确认业务资料</label>{useKnowledge&&<label>资料范围<input value={scope} maxLength={80} disabled={drafting} onChange={e=>setScope(e.target.value)}/><small>如有需要，最多增加一次模型请求；不使用其他范围。</small></label>}</details>}
+            {context.media_choices?.length>0&&model?.ready&&model.allow_private&&<details className="simple-fold" open={mediaChoice?true:undefined}><summary>参考聊天附件（可选）</summary><MediaDraftChoice choices={context.media_choices} model={model} value={mediaChoice} busy={!connected||active||busy||drafting} onChange={setMediaChoice}/></details>}
+            <div className="actions draft-controls"><button className="primary" disabled={active||busy||drafting||(!connected&&!!selectedMedia)||context.refresh_required||!!context.send_state||!model?.ready||!model?.allow_private||useKnowledge&&!scope.trim()} onClick={generate}>{drafting?(inspectImage?"正在读取图片并拟稿…":inspectFile?"正在读取文件并拟稿…":inspectVoice?"正在转写语音并拟稿…":"AI 正在拟稿…"):"AI 拟稿"}</button>
+            <button className="quiet" disabled={active||busy||drafting||context.refresh_required||!!context.send_state} onClick={save}>保存草稿</button></div>{note&&<p role="status">{note}</p>}
             {saved&&<p role="status">已保存，未发送。</p>}
             {context.send_state ? <p role="status">{context.send_state==="submitted"?"这份回复已提交":"这份回复结果不确定，请在微信核对"}</p> :
                 <button className="primary" disabled={!connected||active||busy||drafting||!draft.trim()||draft!==context.draft||context.draft_stale||context.refresh_required}
                     onClick={()=>perform("wechat-send",{device,name:item.name,revision:context.revision,text:draft,confirm:true})}>发送给 {item.name}</button>}</>}
-            <DispositionButtons state={item.state} disabled={active||busy||drafting||!!context.send_state} dirty={draft!==context.draft} refreshRequired={context.refresh_required} onChoose={dispose}/>
+            {["handoff","pending","unread","manual","needs_review","reopened"].includes(item.state)&&<details className="simple-fold"><summary>其他处理方式</summary><DispositionButtons state={item.state} disabled={active||busy||drafting||!!context.send_state} dirty={draft!==context.draft} refreshRequired={context.refresh_required} onChoose={dispose}/></details>}
             {item.state==="send_unknown"&&<p role="status">这份回复结果不确定，请在微信核对，不允许重复提交。</p>}
         </>}
         {mediaUnlock&&<Unlock request={mediaUnlock} ready={false} refresh={()=>{}} close={()=>{setMediaUnlock(null);setDrafting(false)}} onDone={d=>{setMediaUnlock(null);setDrafting(false);receiveDraft(d)}}/>}

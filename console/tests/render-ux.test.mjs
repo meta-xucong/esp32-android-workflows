@@ -95,8 +95,8 @@ test("中断可以接着完成，原手机不在时不提供错误的继续按�
     assert.doesNotMatch(render(Detail,{...props,data:{...props.data,mode:"adb",device:"A"}}),/接着完成/);
 });
 test("首页空状态和运行状态均有清楚的下一步",()=>{
-    assert.match(render(Home,{cfg,list:[]}),/第一次查看评论/);
-    assert.match(render(Home,{cfg,list:[{...data,status:"running",state:"running"}]}),/停止本次任务/);
+    assert.match(render(Home,{cfg,list:[]}),/完成第一个任务后/);
+    assert.match(render(Home,{cfg,list:[{...data,status:"running",state:"running"}]}),/看进度.*停止/s);
     assert.match(render(Templates,{cfg,view:"templates"}),/还没有常用任务/);
 });
 test("按键编辑的设备标识只在更多设置内",()=>{
@@ -109,9 +109,9 @@ test("按键编辑的设备标识只在更多设置内",()=>{
 
 test("首页分成三个独立应用，评论数注明合计",()=>{
     const html=render(Home,{cfg,list:[{...data,posts:5,comments:53}]});
-    assert.equal((html.match(/class="app-choice /g)||[]).length,3);
-    assert.match(html,/搜帖子和评论/);
-    assert.match(html,/搜视频和评论/);
+    assert.equal((html.match(/class="simple-app /g)||[]).length,3);
+    assert.match(html,/搜索帖子，自动收集评论/);
+    assert.match(html,/搜索视频，自动收集评论/);assert.match(html,/处理消息/);
     assert.match(html,/选中 5 篇 · 共采到 53 条评论/);
     assert.doesNotMatch(html,/→|->/);
 });
@@ -119,8 +119,8 @@ test("新入口独立，旧组合可以查看但不会占首页和新任务目�
     const legacy={id:"kept",title:"旧周报模板",preset:"weekly_feedback",pinned:true,params:{keyword:"旧检索"}};
     const named={...cfg,templates:[legacy],names:{...cfg.names,xhs_note_review:"笔记",douyin_review:"视频"}};
     const home=render(Home,{cfg:named,list:[{...data,title:"旧周报记录"}]});
-    assert.match(home,/看小红书记录/);
-    assert.match(home,/看抖音记录/);
+    assert.match(home,/最近结果/);
+    assert.doesNotMatch(home,/看小红书记录|看抖音记录/);
     assert.match(home,/旧周报记录/);
     assert.doesNotMatch(home,/小红书和抖音一起查|旧周报模板/);
     const catalog=render(Templates,{cfg:named,view:"catalog"});
@@ -158,7 +158,7 @@ test("简单搜索默认只填关键词，仍可展开数量和高级设置",()=
 });
 test("独立记录只保留一条新搜索入口，汇总让位给原文",()=>{
     const sidebar=render(Sidebar,{rows:[],cfg,scope:"douyin",view:"tasks",filters:{query:"",device:""}});
-    assert.match(sidebar,/抖音记录/);
+    assert.match(sidebar,/抖音结果/);
     assert.equal((sidebar.match(/搜抖音新内容/g)||[]).length,1);
     assert.doesNotMatch(sidebar,/全部任务|历史结果|所有应用记录/);
     const item={platform:"douyin",title:"一段视频",ref:"d",gaps:[],comments:[{text:"原话"}],eligible:true};
@@ -194,10 +194,10 @@ test("结果把帖子显示总数与实际采到的条数分开，演示合计�
     assert.match(html,/这篇采到 3 条/);
 });
 
-test("只有输入历史搜索词才提供新建入口，不会直接执行",()=>{
+test("历史搜索只筛选已有数据，不从搜索框触发手机任务",()=>{
     const history=query=>render(Sidebar,{rows:[],filters:{device:"",query},cfg,view:"tasks"});
     assert.doesNotMatch(history("  "), /搜小红书|搜抖音/);
-    assert.match(history("新话题"), /搜小红书.*搜抖音/s);
+    assert.doesNotMatch(history("新话题"), /搜小红书|搜抖音/);
     assert.doesNotMatch(history("新话题"), /开始任务|请选择设备/);
 });
 test("未知评论数、还没读取、确认零评论和只浏览分开",()=>{
@@ -289,7 +289,7 @@ test("微信附件明确选择、默认仅文字，独立请求时限",()=>{
  const model={ready:true,allow_private:true};
  const choices=[{index:1,kind:"image"},{index:3,kind:"image"},{index:4,kind:"file",filename:"a.docx"}];
  const off=render(MediaDraftChoice,{choices,model});
- assert.match(off,/拟稿时参考附件/);assert.match(off,/仅参考聊天文字/);
+ assert.match(off,/参考附件/);assert.match(off,/仅参考聊天文字/);
  assert.match(off,/第 2 条 · 图片/);assert.match(off,/第 4 条 · 图片/);assert.match(off,/a.docx/);
  assert.match(off,/不会自动发送/);assert.match(off,/value="" selected=""/);
  assert.match(render(MediaDraftChoice,{choices,model,value:"3"}),/value="3" selected=""/);
@@ -346,7 +346,7 @@ test("新任务实际入口只锁定用户填写项，单设备正确加载专�
  const saved=initialTaskForm({preset:"weekly_feedback",params:cfg.defaults.weekly_feedback},local);
  assert.ok(saved.explicitKeys.includes("posts"));
  const multi=render(WechatInbox,{devices:[profile,{alias:"B",label:"乙手机",status:"offline"}]});
- assert.match(multi,/value="A" selected=""/);assert.match(multi,/乙手机 · 未连接/);assert.match(multi,/微信客服收件箱/);
+ assert.doesNotMatch(multi,/请选择手机|乙手机 · 未连接/);assert.match(multi,/微信客服收件箱/);assert.match(multi,/甲手机/);
 });
 
 test("实体按键双模式与选定设备组清晰显示",()=>{
@@ -375,4 +375,19 @@ test("实体按键双模式与选定设备组清晰显示",()=>{
   assert.match(sidebar,/连接手机后可搜索新内容/);assert.doesNotMatch(sidebar,/搜小红书新内容/);
   const report=render(Detail,{data:{...data,form:initial},devices:[],readOnly:true,results:true});
   assert.doesNotMatch(report,/存为常用任务|再试一次|改数量再查一次/);
+ });
+
+ test("新手首页只有三个主要任务，不铺开设备配置与技术菜单",()=>{
+   const html=render(Home,{cfg,list:[]});assert.equal((html.match(/class="simple-app /g)||[]).length,3);
+   assert.doesNotMatch(html,/无线调试|按键设置|我的设备|独立 AI 计划|更多工具/);
+   assert.match(html,/今天想做什么/);assert.match(html,/最近结果/);
+   const gate=render(ConnectionGate,{connection:{phones:[{alias:"A",status:"offline"}]},active:[],close:()=>{}});assert.match(gate,/返回，稍后连接/);
+ });
+
+ test("首页收起微信内部扫描日志，正在运行的任务仍可停止",()=>{
+  const sample={...data,title:"真实作品结果",workflow:"xhs_feedback",status:"completed",state:"completed"};
+  const hidden={...data,title:"微信内部扫描",workflow:"wechat_inbox_scan",status:"completed",state:"completed"};
+  assert.doesNotMatch(render(Home,{cfg,list:[hidden,sample]}),/微信内部扫描/);
+  assert.match(render(Home,{cfg,list:[hidden,sample]}),/真实作品结果/);
+  assert.match(render(Home,{cfg,list:[{...hidden,status:"running",state:"running"}]}),/停止/);
  });

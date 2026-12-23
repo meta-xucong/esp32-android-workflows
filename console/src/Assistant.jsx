@@ -178,8 +178,8 @@ export function AllCaughtUp({ saved, open }) {
     </section>;
 }
 
-export function Assistant({requestedId="",readOnly=false}={}) {
-    const [tab, choose] = useState("all");
+export function Assistant({requestedId="",readOnly=false,startTab="attention"}={}) {
+    const [tab, choose] = useState(requestedId?"all":startTab);
     const [offset, setOffset] = useState(0);
     const [cursor, navigate] = useState(()=>({...start,id:requestedId}));
     const [tick, refresh] = useState(0);
@@ -263,7 +263,7 @@ export function Assistant({requestedId="",readOnly=false}={}) {
     }
     return <main className="helper">
         <div className="helper-shell">
-            <div className="helper-row"><h1>我的助手</h1>
+            <div className="helper-row"><h1>待处理</h1>
                 <button className="quiet" disabled={busy||!!editCount} onClick={()=>{report("");show(null);refresh(n=>n+1);}}><ArrowClockwise/>刷新</button>
             </div>
             <p className="helper-lead" role="status">
@@ -271,8 +271,8 @@ export function Assistant({requestedId="",readOnly=false}={}) {
                     "在 Codex 里说出要求，在这里看结果。草稿只保存在电脑上，不会自动发送。"}
             </p>
             <nav className="helper-tabs" aria-label="助手内容">
-                {[["all","最近任务"],["attention","待我处理"],["kept","已保留的草稿"],["profiles","人设与偏好"],["knowledge","业务资料"],["plans","独立 AI 计划"]].filter(([k])=>!readOnly||k==="all").map(([k,label])=>
-                    <button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}
+                {[["attention","待我处理"],["all","所有记录"],["kept","已保存草稿"]].filter(([k])=>!readOnly||k==="all").map(([k,label])=><button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}
+                {!readOnly&&<details className="helper-advanced" open={profiles||knowledge||plans?true:undefined}><summary>AI 设置</summary>{[["profiles","人设与偏好"],["knowledge","业务资料"],["plans","独立 AI 计划"]].map(([k,label])=><button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}</details>}
             </nav>
             {error && <p className="helper-question" role="alert">{error}</p>}
             {plans ? <Plans refreshKey={tick}/> : knowledge ? <Knowledge refreshKey={tick}/> : !data ? !error && <p role="status">正在查找电脑上的记录…</p> :

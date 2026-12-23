@@ -60,3 +60,9 @@ test("历史记录用新旧名称都能找到，不同手机分开",()=>{
   assert.deepEqual(readRoute("?view=assistant&task=invalid"),{view:"assistant",id:null});
   assert.equal(routeLink("?view=assistant&task="+id,"results","run"),"/?view=results&run=run");
  });
+
+ test("小白版设置和 AI 设置都有独立入口，精确历史链接保留",()=>{
+ assert.deepEqual(readRoute("?view=settings"),{view:"settings",id:null});
+ assert.deepEqual(readRoute("?view=ai"),{view:"ai",id:null});
+ assert.deepEqual(readRoute("?view=results&platform=xhs&run=known"),{view:"results",id:"known",scope:"xhs"});
+ });

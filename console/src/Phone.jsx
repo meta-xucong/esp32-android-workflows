@@ -67,9 +67,9 @@ export function PhoneStatus({ phones }) {
     </span>;
 }
 
-export function DeviceOverview({devices=[],issues=[],runs=[]}){
+export function DeviceOverview({devices=[],issues=[],runs=[],always=false}){
     const active=runs.filter(r=>["running","stop_requested"].includes(r.status));
-    if(devices.length<2&&!issues.length)return null;
+    if(!always&&devices.length<2&&!issues.length)return null;
     const routes={wireless:"无线调试",legacy_tcp:"无线连接",usb:"USB"};
     const apps={wechat:"微信",xhs:"小红书",douyin:"抖音"};
     return <section className="callout" aria-label="设备管理">
@@ -146,7 +146,7 @@ export function Keepalive({ phones, refresh, compact = false }) {
     </section>;
 }
 
-export function ConnectionGate({ connection, active, stop, pending, issues=[], browse }) {
+export function ConnectionGate({ connection, active, stop, pending, issues=[], browse, close }) {
     const { phones, failed, checking, refresh } = connection;
     const dialog = useRef(null);
     const [planCount,setPlanCount]=useState(0),[stoppingPlans,stopPlans]=useState(false),[planError,setPlanError]=useState("");
@@ -162,6 +162,7 @@ export function ConnectionGate({ connection, active, stop, pending, issues=[], b
     }
     useLayoutEffect(() => {
         const el = dialog.current;
+        if(close){el.showModal();return ()=>el.close();}
         // A browser may dispatch a non-cancelable close request on Escape.
         // Only an actual connection change releases the modal.
         const keepOpen = () => {
@@ -184,7 +185,7 @@ export function ConnectionGate({ connection, active, stop, pending, issues=[], b
     const title = failed ? "控制台连接中断" : phones.some(d=>d.status==="changed") ? "手机配置已变化，请重开控制台" : unknown ? "暂时读不到手机状态" :
         !phones.length ? "还没有添加手机" : "手机未连接";
     return <dialog className="connection-gate" ref={dialog} aria-labelledby="connection-title"
-        onCancel={e => e.preventDefault()}>
+        onCancel={e => {e.preventDefault();close?.();}}>
         <header>
             <span className="phone-icon"><WifiSlash weight="duotone" /></span>
             <div><h2 id="connection-title" role="alert">{title}</h2>
@@ -208,6 +209,7 @@ export function ConnectionGate({ connection, active, stop, pending, issues=[], b
         {planCount>0&&<p><button className="quiet danger" onClick={pausePlans} disabled={stoppingPlans}>暂停全部后台 AI 计划（{planCount}）</button></p>}
         {planError&&<p role="alert">{planError}</p>}
         {browse&&!failed&&<button className="quiet" onClick={browse}>只看已保存的结果</button>}
+        {close&&<button className="quiet" onClick={close}>返回，稍后连接</button>}
         <footer><span role="status"><i />{checking ? "正在检查连接" : "每 5 秒自动检查"}</span>
             <button type="button" disabled={checking} onClick={refresh} className="primary">
                 <ArrowClockwise className={checking ? "spin" : ""} />重新检测</button></footer>

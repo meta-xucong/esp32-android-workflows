@@ -8,7 +8,7 @@ import {
     FileCode,
     FileText,
     MagnifyingGlass,
-    Plus,
+    GearSix,
     X,
 } from "@phosphor-icons/react";
 import { api, base, Modal, Select, Status, Empty, ongoing, source, time } from "./common";
@@ -22,8 +22,8 @@ import { Home } from "./Home";
 import { WechatInbox,rememberWechatRun } from "./WechatInbox";
 import { formatFor, goals, suggestedTitle, historyCounts, taskParams } from "./intent";
 
-import { belongsToPlatform, firstRecord, matches, platformNames, platformOf, platformSearch, readRoute, routeLink, taskTitle } from "./navigation";
-const navItems = {home:"首页", tasks:"任务记录", assistant:"我的助手"};
+import { belongsToPlatform, matches, platformNames, platformOf, platformSearch, readRoute, routeLink, taskTitle, visibleRun } from "./navigation";
+const navItems = {home:"开始", tasks:"结果", assistant:"待处理"};
 const defaults = { query:"", device:"" };
 export function initialTaskForm(item,cfg,edit=false){
     const preset=item?.preset;
@@ -35,68 +35,25 @@ export function initialTaskForm(item,cfg,edit=false){
         id:edit?item?.id:undefined,origin:!edit?item?.id:undefined,edit};
 }
 export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view, changeView, loadMore, show, scope = "", readOnly=false }) {
-    const topic = filters.query.trim();
-    const aliases = [...new Set([...cfg.devices.map(d => d.alias), ...rows.map(r => r.device)])];
-    const shown = rows.filter(r => matches(r, {...filters, scope}));
-    return (
-        <aside className="sidebar">
-            <div className="task-tools">
-                {scope ? <>
-                    <h2>{platformNames[scope]}记录</h2>
-                    {readOnly?<p className="hint">连接手机后可搜索新内容。</p>:<button className="primary" onClick={() => show({preset:platformSearch[scope],topic})}>搜{platformNames[scope]}新内容</button>}
-                </> : <div className="scope-tabs">
-                    <button aria-pressed={view === "tasks"} onClick={() => changeView("tasks")}>全部任务</button>
-                    <button aria-pressed={view === "results"} onClick={() => changeView("results")}>查看历史结果</button>
-                </div>}
-                <label className="search"><MagnifyingGlass />
-                    <input type="search" aria-label="搜索任务" value={filters.query}
-                        placeholder={scope ? "在本平台记录里找" : "搜索做过的任务"} maxLength={256}
-                        onChange={e => setFilters({...filters,query:e.target.value})} />
-                </label>
-                {topic && !scope && !readOnly && <section className="new-topic" aria-label="用这个词新建任务">
-                    <p>想用这个词搜新内容？</p>
-                    <div>
-                        <button className="quiet" onClick={() => show({preset:"xhs_feedback", topic})}>搜小红书</button>
-                        <button className="quiet" onClick={() => show({preset:"douyin_feedback", topic})}>搜抖音</button>
-                    </div>
-                </section>}
-                {aliases.length > 1 && <Select aria-label="筛选设备" value={filters.device}
-                    onChange={e => setFilters({...filters,device:e.target.value})}>
-                    <option value="">全部设备</option>
-                    {aliases.map(a => <option key={a} value={a}>手机 · {phoneName(cfg.devices.find(d=>d.alias===a))||a}</option>)}
-                </Select>}
-            </div>
-            <nav className="task-list" aria-label="选择任务">
-                {shown.map((r) => (
-                    <button
-                        key={r.run_id}
-                        aria-pressed={selected === r.run_id}
-                        title={taskTitle(r) + " · " + source(r) + " · " + time(r.created_at,true)}
-                        onClick={() => setId(r.run_id)}
-                    >
-                        <span>
-                            <strong>{taskTitle(r)}</strong>
-                            <time>{time(r.created_at)}</time>
-                        </span>
-                        <span>
-                            <span>
-                                {[source(r), r.title !== r.label && (goals[r.workflow] || r.label)].filter(Boolean).join(" · ")}
-                            </span>
-                            <Status value={r.state} />
-                        </span>
-                        {historyCounts(r) && <small className="list-counts">{historyCounts(r)}</small>}
-                    </button>
-                ))}
-                {!shown.length && <p className="hint">{loadMore ? "已加载的记录里没找到，可以加载更早的任务。" :
-                    topic ? "还没有匹配的历史记录。" : rows.length ? "这台手机暂无匹配的任务。" : "这里还没有记录。"}</p>}
-                {loadMore && (
-                    <button className="more" onClick={loadMore}>
-                        加载较早任务
-                    </button>
-                )}
-            </nav>
-        </aside>
-    );
+    const aliases=[...new Set([...cfg.devices.map(d=>d.alias),...rows.map(r=>r.device)])];
+    const shown=rows.filter(r=>matches(r,{...filters,scope}));
+    return <main className="library simple-results">
+        <div className="section-head"><div><h1>{scope?platformNames[scope]+"结果":"全部结果"}</h1><p className="hint">点开一项，就能查看内容和进度。</p></div></div>
+        <label className="search results-search"><MagnifyingGlass/><input type="search" aria-label="搜索任务" value={filters.query} placeholder="搜索关键词或任务" maxLength={256} onChange={e=>setFilters({...filters,query:e.target.value})}/></label>
+        <details className="simple-fold results-filter"><summary>筛选结果</summary><div className="scope-tabs"><button aria-pressed={!scope} onClick={()=>changeView("tasks")}>全部</button><button aria-pressed={scope==="xhs"} onClick={()=>changeView("tasks","xhs")}>小红书</button><button aria-pressed={scope==="douyin"} onClick={()=>changeView("tasks","douyin")}>抖音</button></div>
+            {aliases.length>1&&<Select aria-label="筛选设备" value={filters.device} onChange={e=>setFilters({...filters,device:e.target.value})}><option value="">全部手机</option>{aliases.map(a=><option key={a} value={a}>{phoneName(cfg.devices.find(d=>d.alias===a))||a}</option>)}</Select>}
+            {scope&&(readOnly?<p className="hint">连接手机后可搜索新内容。</p>:<button className="quiet" onClick={()=>show({preset:platformSearch[scope],topic:filters.query.trim()})}>搜{platformNames[scope]}新内容</button>)}
+        </details>
+        <nav className="simple-result-list" aria-label="选择任务">{shown.map(r=><button key={r.run_id} aria-pressed={selected===r.run_id} onClick={()=>setId(r.run_id)}><span className="result-text"><strong>{taskTitle(r)}</strong><small>{r.title!==r.label?(goals[r.workflow]||r.label):r.label} · {source(r)}</small>{historyCounts(r)&&<small className="result-count">{historyCounts(r)}</small>}</span><span className="result-tail"><Status value={r.state}/><time>{time(r.created_at)}</time><span aria-hidden="true">›</span></span></button>)}</nav>
+        {!shown.length&&<Empty title={filters.query||filters.device?"没找到符合条件的结果":"还没有任务结果"}>{filters.query||filters.device?<button className="quiet" onClick={()=>setFilters(defaults)}>清除筛选</button>:<button className="primary" onClick={()=>changeView("home")}>开始第一项任务</button>}</Empty>}
+        {loadMore&&<button className="quiet load-more" onClick={loadMore}>查看更早的结果</button>}
+    </main>;
+}
+function SettingsPage({cfg,phones,refresh,changeView,list,connect,available}) {
+    return <main className="library simple-settings"><header className="section-head"><div><h1>设置</h1><p className="hint">只有需要更改配置时才来这里。</p></div></header>
+        <section className="setting-section"><h2>手机连接</h2><p>{phones.filter(online).length} 台已连接，共 {phones.length} 台已添加</p><button className="quiet" onClick={available?refresh:connect}>检查手机连接</button><details className="simple-fold"><summary>设备详情与保活</summary><DeviceOverview devices={cfg.devices} issues={cfg.device_errors||[]} runs={list} always/><Keepalive phones={phones} refresh={refresh}/></details></section>
+        <section className="setting-section"><h2>高级功能</h2>{[["boards","芯片按键","设置按键对应的任务和手机组"],["templates","常用任务","保存重复使用的设置"],["catalog","更多手机功能","按兴趣浏览、找博主等"],["ai","AI 设置","设置人设、业务资料、独立 AI 计划"]].map(([key,title,desc])=><button className="setting-link" key={key} onClick={()=>available?changeView(key):connect()}><span><strong>{title}</strong><small>{desc}</small></span><span>›</span></button>)}</section>
+    </main>;
 }
 function ExportDialog({ row, close, request }) {
     const [file, change] = useState(null);
@@ -186,6 +143,7 @@ export function App() {
     const { phones, refresh } = connection;
     const available = phones?.some(online);
     const [unlock, askUnlock] = useState(null);
+    const [connectRequest,requestConnection]=useState(null);
     const [wechatScan, setWechatScan] = useState(null);
     const [publicStarted,setPublicStarted]=useState(null);
     const cfg = config && {...config, devices: config.devices.map(d => ({
@@ -199,8 +157,8 @@ export function App() {
     const [assistantId,setAssistantId]=useState(()=>readRoute(location.search).assistantId||"");
     const [scope, setScope] = useState(() => readRoute(location.search).scope || "");
     const isTasks = view === "tasks" || view === "results";
-    const offlineResults = (view === "results" || view === "assistant"&&!!assistantId) && !available && !connection.failed;
-    const nav = isTasks ? "tasks" : ["boards","assistant"].includes(view) ? view : "home";
+    const offlineResults = (isTasks || view === "assistant"&&!!assistantId) && !available && !connection.failed;
+    const nav = isTasks ? "tasks" : view==="assistant" ? "assistant" : ["settings","boards","templates","catalog","ai"].includes(view)?"settings":"home";
     const [list, setList] = useState([]);
     const [next, setNext] = useState(null);
     const [id, select] = useState(() => readRoute(location.search).id);
@@ -214,7 +172,7 @@ export function App() {
     const [mobileDetail, focus] = useState(!!id);
     const [tick, update] = useState(0);
     useEffect(() => {
-        const title = {wechat:"微信客服", templates:"我的常用任务", catalog:"更多工具", boards:"按键设置", results:"历史结果"}[view] || navItems[view];
+        const title = {wechat:"微信消息", templates:"常用任务", catalog:"更多手机功能", boards:"按键设置", results:"结果",settings:"设置",ai:"AI 设置"}[view] || navItems[view];
         document.title = "PhoneFlow · " + (scope ? platformNames[scope] + " · " : "") + title;
     }, [view, scope]);
     const pages = useRef(1);
@@ -235,7 +193,7 @@ export function App() {
         setConfig((c) => ({ ...c, templates }));
     }
     function show(item, edit = false) {
-        if(!available){notify("请先连接手机，再创建或编辑任务。");return;}
+        if(!available){requestConnection({item,edit});return;}
         const initial=initialTaskForm(item,cfg,edit);
         if(initial)setForm(initial);
     }
@@ -256,6 +214,7 @@ export function App() {
         update(n => n+1);
     }
     function changeView(name, nextScope = "") {
+        if(!available&&["wechat","boards","templates","catalog","ai"].includes(name)){requestConnection({view:name,scope:nextScope});return;}
         setAssistantId("");
         select(null);
         setFilters(defaults);
@@ -265,6 +224,13 @@ export function App() {
         follow(name, null, nextScope);
         focus(false);
     }
+    useEffect(()=>{
+        if(!available||!connectRequest||!cfg)return;
+        const request=connectRequest;requestConnection(null);
+        // Reopen the requested task setup, never replay or submit an action.
+        if(request.item)show(request.item,request.edit);
+        else if(request.view)changeView(request.view,request.scope||"");
+    },[available,connectRequest,!!cfg]);
     useEffect(() => {
         function restore() {
             const route = readRoute(location.search);
@@ -282,14 +248,8 @@ export function App() {
         window.addEventListener("popstate", restore);
         return () => window.removeEventListener("popstate", restore);
     }, []);
-    const rows = list.filter(r => belongsToPlatform(r, scope) && (view !== "results" || scope || r.has_data));
-    function filterList(value) {
-        setFilters(value);
-        if (!rows.some((r) => r.run_id === id && matches(r, value))) {
-            select(rows.find(r => matches(r,value))?.run_id || null);
-            history.replaceState(null,"",routeLink(location.search, view, null, scope));
-        }
-    }
+    const rows = list.filter(r => visibleRun(r)&&belongsToPlatform(r, scope));
+    function filterList(value) {setFilters(value);}
 
     useEffect(() => {
         let timer,
@@ -323,8 +283,7 @@ export function App() {
                 setError(detail?.unavailable || (wrongScope ? "这条记录不属于当前平台。" : ""));
                 setList(rows);
                 setNext(cursor);
-                const first = firstRecord(rows, view, latestFilters.current, scope);
-                if (!id && first && isTasks) select(first.run_id);
+                // Show the result list first; opening a report is an explicit click.
                 if (detail && !detail.unavailable && !wrongScope) {
                     lastRow.current = detail;
                     setRow(detail);
@@ -393,7 +352,7 @@ export function App() {
     const current = row?.run_id === id && !row.waiting && belongsToPlatform(row, scope) ? row : null;
     return (
         <>
-        <div className="app" inert={!available&&!offlineResults}>
+        <div className="app simple-console">
             <header className="top">
                 <div className="brand">
                     <img src="/mark.png" alt="" />
@@ -410,13 +369,10 @@ export function App() {
                         </button>
                     ))}
                 </nav>
-                {available && <PhoneStatus phones={phones} />}
-                <button disabled={!cfg || !available} className="primary" onClick={() => changeView(view === "catalog" ? "home" : "catalog")}>
-                    {view === "catalog" ? "返回首页" : <><Plus />更多工具</>}
-                </button>
+                <button className="connection-chip" onClick={()=>available?changeView("settings"):requestConnection({})} aria-label={available?"管理已连接手机":"连接手机"}><span className={"connection-dot "+(available?"connected":"")}/>{available?(phones.filter(online).length===1?phoneName(phones.find(online))+" · 在线":phones.filter(online).length+" 台手机在线"):"连接手机"}</button>
+                <button className="settings-button" aria-current={nav==="settings"?"page":undefined} onClick={()=>changeView("settings")}><GearSix/>设置</button>
             </header>
-            {available && <Keepalive phones={phones} refresh={refresh} />}
-            {offlineResults&&<section className="callout offline-result-note" role="status"><div><strong>只看本机结果 · 手机未连接</strong><p>已保存的内容可以查看和导出。连接后才能新建任务或互动。</p></div><button className="quiet" onClick={()=>changeView("home")}>连接手机</button></section>}
+            {offlineResults&&<div className="simple-offline-note" role="status">手机未连接，仍可查看和导出已保存的结果。</div>}
             {error && (
                 <div role="alert" className="error-line">
                     {error}
@@ -436,19 +392,23 @@ export function App() {
             {!cfg ? (
                 <Empty title={error ? "暂时无法加载" : "正在读取本地任务"} />
             ) : view === "home" ? (
-                <><DeviceOverview devices={cfg.devices} issues={cfg.device_errors||[]} runs={list}/><Home {...{ list, show, go, changeView, cfg, pending }} stop={target => action("stop", {}, target)} /></>
+                <Home {...{ list, show, go, changeView, cfg, pending }} stop={target => action("stop", {}, target)} />
+            ) : view === "settings" ? (
+                <SettingsPage {...{cfg,phones,refresh,changeView,list,available}} connect={()=>requestConnection({})}/>
             ) : view === "templates" || view === "catalog" ? (
-                <Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }} />
+                available?<Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }}/>:<Empty title="连接手机后使用这项功能"><button className="primary" onClick={()=>requestConnection({view})}>连接手机</button></Empty>
             ) : view === "wechat" ? (
-                <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone} />
+                available ? <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone}/> : <Empty title="连接手机后处理微信消息"><button className="primary" onClick={()=>requestConnection({view:"wechat"})}>连接手机</button></Empty>
             ) : view === "assistant" ? (
                 !cfg.assistant ? <Empty title="更新控制台后可以查看助手任务" /> :
-                    available||offlineResults ? <Assistant key={assistantId} requestedId={assistantId} readOnly={offlineResults}/> : null
+                    available||offlineResults ? <Assistant key={assistantId} requestedId={assistantId} readOnly={offlineResults}/> : <Empty title="连接手机后查看待处理内容"><button className="primary" onClick={()=>requestConnection({view:"assistant"})}>连接手机</button></Empty>
+            ) : view === "ai" ? (
+                available?<Assistant key="ai-settings" startTab="profiles"/>:<Empty title="连接手机后管理 AI 设置"><button className="primary" onClick={()=>requestConnection({view:"ai"})}>连接手机</button></Empty>
             ) : view === "boards" ? (
-                <Boards {...{ cfg, go, notify }} />
+                available?<Boards {...{ cfg, go, notify }}/>:<Empty title="连接手机后设置按键"><button className="primary" onClick={()=>requestConnection({view:"boards"})}>连接手机</button></Empty>
             ) : (
-                <div className={"workspace " + (mobileDetail ? "focused" : "")}>
-                    <Sidebar
+                <div className={"simple-workspace "+(id?"show-detail":"")}>
+                    {!id&&<Sidebar
                         rows={rows}
                         selected={id}
                         setId={(rid) => {
@@ -466,22 +426,22 @@ export function App() {
                                   }
                                 : null
                         }
-                    />
-                    <main className="reader" ref={pane}>
+                    />}
+                    {id&&<main className="reader simple-reader" ref={pane}>
                         {current ? (
                             <Detail
                                 key={id + ":" + view}
                                 data={current}
                                 devices={cfg.devices.filter(online)}
                                 results={view === "results"} readOnly={offlineResults}
-                                compact={!!scope} interactionStarted={publicStarted} runOnPhone={runOnPhone}
+                                compact={!!platformOf(current.workflow)} simple interactionStarted={publicStarted} runOnPhone={runOnPhone}
                                 exportFile={(direct) => {
                                     // Triggered only by the click, never by a render or StrictMode effect.
                                     const request = direct ? api("export", { run_id: current.run_id, format: formatFor(current) }) : null;
                                     exportFile({ row: current, request });
                                 }}
                                 {...{ action, pending, go, notify, show }}
-                                back={() => { follow(view); focus(false); }}
+                                back={() => {select(null);follow(view);focus(false);}}
                             />
                         ) : (
                             <Empty
@@ -520,7 +480,7 @@ export function App() {
                                 )}
                             </Empty>
                         )}
-                    </main>
+                    </main>}
                 </div>
             )}
             {form && !offlineResults && (
@@ -550,8 +510,7 @@ export function App() {
                 </div>
             )}
         </div>
-        {!available && !offlineResults && <ConnectionGate connection={connection} issues={cfg?.device_errors||[]} active={list.filter(ongoing)}
-            pending={pending} stop={target => action("stop", {}, target)} browse={cfg?()=>changeView("results"):undefined} />}
+        {connectRequest&&!available&&<ConnectionGate connection={connection} issues={cfg?.device_errors||[]} active={list.filter(ongoing)} pending={pending} stop={target=>action("stop",{},target)} close={()=>requestConnection(null)} browse={cfg?()=>{requestConnection(null);changeView("results");}:undefined}/>}
         </>
     );
 }

@@ -85,14 +85,14 @@ function Field({ name: k, preset, params, cfg, update, quick }) {
     </label>;
 }
 
-function Destination({ cfg, device, setDevice, preset }) {
+function Destination({ cfg, device, setDevice, preset, simple=false }) {
     const profile = cfg.devices.find(d => d.alias === device);
     const accounts = Object.entries(profile?.profiles || {}).filter(([key]) =>
         preset.startsWith(key) || (key === "wechat" && preset === "open_primary_wechat") ||
         (["cross_platform_review", "cross_platform_feedback", "weekly_feedback", "bounded_review"].includes(preset) && key !== "wechat")
     ).map(([key,v]) => (platform[key] || key) + " " + v).join("、");
     return <>
-        {cfg.devices.length > 1 && <label>用哪台手机？
+        {cfg.devices.length > 1 && (!simple||!device||!online(profile)||cfg.devices.filter(online).length>1) && <label>{simple?"使用手机":"用哪台手机？"}
             <Select required value={device} onChange={e => setDevice(e.target.value)}>
                 <option disabled value="">选择已连接的手机</option>
                 {cfg.devices.map(d => <option key={d.alias} value={d.alias} disabled={!online(d)}>
@@ -102,7 +102,7 @@ function Destination({ cfg, device, setDevice, preset }) {
         {device && <div className={"mode-note destination " + (online(profile) ? "live" : "bad")} role="status">
             <DeviceMobile />
             <span>手机 · {phoneName(profile)} · {phoneLabel[profile?.status] || "未连接"}
-                {online(profile) && <small>{accounts ? accounts + " · " : ""}{Object.keys(profile.defaults?.[preset]||{}).length?"已应用本机默认参数 · ":""}{profile.status === "locked"
+                {online(profile) && <small>{accounts ? accounts + " · " : ""}{!simple&&Object.keys(profile.defaults?.[preset]||{}).length?"已应用本机默认参数 · ":""}{profile.status === "locked"
                     ? "开始时会先解锁，不会发布内容。" : "不会发布内容。"}</small>}</span>
         </div>}
     </>;
@@ -178,7 +178,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                         onChange={e => setForm({ ...form, title: e.target.value })} />
                 </label>}
                 {(saving || form.origin) && <p className="hint">{goals[preset]} · {saving ? "只保存做法，不会启动任务。" : "可以调整这一次的设置。"}</p>}
-                {!saving && <Destination {...{ cfg, device, setDevice, preset }} />}
+                {!saving && <Destination {...{ cfg, device, setDevice, preset }} simple={quick} />}
                 {fields(main)}
                 {!quick && primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
                 {!quick && sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
@@ -188,6 +188,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                         {quick && primary.length > 0 && <div className="params main-counts">{fields(primary)}</div>}
                         {quick && sampling && <CommentChoice key={preset} video={preset.startsWith("douyin_")} value={params.comment_limit} update={update} />}
                         {optional.length > 0 && <div className="params">{fields(optional)}</div>}
+                        {quick&&<p className="hint">{planText(preset,params)}</p>}
                         {quick && <button type="button" className="text-btn" onClick={savePreset}><BookmarkSimple />存为常用任务</button>}
                     </details>}
                 {saving && <label className="check">
@@ -195,7 +196,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
                         onChange={e => setForm({ ...form, pinned: e.target.checked })} />在首页优先显示
                 </label>}
             </div>
-            <p className="scope-summary" aria-live="polite">{planText(preset, params)}</p>
+            <p className="scope-summary" aria-live="polite">{quick?`预计搜索 ${params.posts} ${preset.startsWith("douyin_")?"个视频":"篇帖子"}，自动采集评论。`:planText(preset, params)}</p>
             {error && <p className="bad form-error" role="alert">{error}</p>}
             <footer className="modal-actions">
                 {saving ? <button type="button" className="quiet" onClick={() => initial.edit ? close() : setSaving(false)}>取消</button> :
