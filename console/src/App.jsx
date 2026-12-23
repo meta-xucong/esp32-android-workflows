@@ -17,7 +17,7 @@ import { Form, Templates } from "./Templates";
 import { Boards } from "./Boards";
 import { Assistant } from "./Assistant";
 
-import { ConnectionGate, Keepalive, PhoneStatus, Unlock, online, usePhones } from "./Phone";
+import { ConnectionGate, DeviceOverview, Keepalive, PhoneStatus, Unlock, online, phoneName, usePhones } from "./Phone";
 import { Home } from "./Home";
 import { WechatInbox } from "./WechatInbox";
 import { formatFor, goals, suggestedTitle, historyCounts, taskParams } from "./intent";
@@ -25,6 +25,15 @@ import { formatFor, goals, suggestedTitle, historyCounts, taskParams } from "./i
 import { belongsToPlatform, firstRecord, matches, platformNames, platformOf, platformSearch, readRoute, routeLink, taskTitle } from "./navigation";
 const navItems = {home:"首页", tasks:"任务记录", assistant:"我的助手"};
 const defaults = { query:"", device:"" };
+export function initialTaskForm(item,cfg,edit=false){
+    const preset=item?.preset;
+    if(!preset||!cfg?.defaults?.[preset])return null;
+    return {...item,pinned:edit?item?.pinned??true:true,preset,
+        params:taskParams(cfg.defaults[preset],item||{}),
+        explicitKeys:[...Object.keys(item.params||{}),...(item.topic?["keyword"]:[])],
+        title:item?.title||(edit?suggestedTitle(preset,item?.params):undefined),
+        id:edit?item?.id:undefined,origin:!edit?item?.id:undefined,edit};
+}
 export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view, changeView, loadMore, show, scope = "" }) {
     const topic = filters.query.trim();
     const aliases = [...new Set([...cfg.devices.map(d => d.alias), ...rows.map(r => r.device)])];
@@ -54,7 +63,7 @@ export function Sidebar({ rows, selected, setId, filters, setFilters, cfg, view,
                 {aliases.length > 1 && <Select aria-label="筛选设备" value={filters.device}
                     onChange={e => setFilters({...filters,device:e.target.value})}>
                     <option value="">全部设备</option>
-                    {aliases.map(a => <option key={a} value={a}>手机 · {a}</option>)}
+                    {aliases.map(a => <option key={a} value={a}>手机 · {phoneName(cfg.devices.find(d=>d.alias===a))||a}</option>)}
                 </Select>}
             </div>
             <nav className="task-list" aria-label="选择任务">
@@ -224,18 +233,8 @@ export function App() {
         setConfig((c) => ({ ...c, templates }));
     }
     function show(item, edit = false) {
-        const preset = item?.preset;
-        if (!preset || !cfg.defaults[preset]) return;
-        setForm({
-            ...item,
-            pinned: edit ? item?.pinned ?? true : true,
-            preset,
-            params: taskParams(cfg.defaults[preset], item || {}),
-            title: item?.title || (edit ? suggestedTitle(preset,item?.params) : undefined),
-            id: edit ? item?.id : undefined,
-            origin: !edit ? item?.id : undefined,
-            edit,
-        });
+        const initial=initialTaskForm(item,cfg,edit);
+        if(initial)setForm(initial);
     }
     function follow(page, rid = null, nextScope = scope) {
         const link = routeLink(location.search, page, rid, nextScope);
@@ -430,7 +429,7 @@ export function App() {
             {!cfg ? (
                 <Empty title={error ? "暂时无法加载" : "正在读取本地任务"} />
             ) : view === "home" ? (
-                <Home {...{ list, show, go, changeView, cfg, pending }} stop={target => action("stop", {}, target)} />
+                <><DeviceOverview devices={cfg.devices} issues={cfg.device_errors||[]} runs={list}/><Home {...{ list, show, go, changeView, cfg, pending }} stop={target => action("stop", {}, target)} /></>
             ) : view === "templates" || view === "catalog" ? (
                 <Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }} />
             ) : view === "wechat" ? (
@@ -544,7 +543,7 @@ export function App() {
                 </div>
             )}
         </div>
-        {!available && <ConnectionGate connection={connection} active={list.filter(ongoing)}
+        {!available && <ConnectionGate connection={connection} issues={cfg?.device_errors||[]} active={list.filter(ongoing)}
             pending={pending} stop={target => action("stop", {}, target)} />}
         </>
     );

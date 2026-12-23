@@ -28,11 +28,11 @@ export function DispositionButtons({state,disabled,dirty,refreshRequired,onChoos
 
 export function WechatInbox({ devices, runOnPhone, started }) {
     const [alias, choose] = useState("");
-    const device = alias || devices[0]?.alias || "";
+    const device = alias || (devices.length===1?devices[0]?.alias:"") || "";
     return <main className="home library">
         <div className="section-head"><h1>微信客服</h1></div>
         {devices.length > 1 && <label>使用手机 <select value={device} onChange={e => choose(e.target.value)}>
-            {devices.map(d => <option key={d.alias} value={d.alias}>{phoneName(d)}</option>)}
+            <option value="">请选择手机</option>{devices.map(d => <option key={d.alias} value={d.alias}>{phoneName(d)}{online(d)?"":" · 未连接"}</option>)}
         </select></label>}
         {device && <Inbox key={device} {...{device,runOnPhone,started}}
             connected={devices.some(d => d.alias === device && online(d))} />}

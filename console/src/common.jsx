@@ -14,7 +14,7 @@ import {
 export const base = "/api/";
 export const platform = { xhs: "小红书", douyin: "抖音", wechat: "微信" };
 export const ongoing = (row) => ["running", "stop_requested"].includes(row?.status);
-export const source = row => "手机 · " + row.device;
+export const source = row => "手机 · " + (row.device_label || row.device);
 
 export function requestTimeout(path,body) {
     if(path==="wechat-ai-draft"&&body?.inspect_file===true)return 125000;

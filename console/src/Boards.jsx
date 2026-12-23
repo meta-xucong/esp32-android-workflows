@@ -31,7 +31,7 @@ function BoardInfo({ row, choices, go, edit }) {
             <div className="board-title">
                 <div>
                     <h2>{profile.title}</h2>
-                    <p>实体按键 · 手机任务</p>
+                    <p>实体按键 · {row.phone||"尚未绑定手机"}</p>
                 </div>
                 <button className="quiet edit-board" onClick={() => edit(row)}><PencilSimple />{exists ? "改按键任务" : "选择任务"}</button>
             </div>
@@ -112,7 +112,7 @@ export function Boards({ go, notify }) {
         const saved = data.profiles.find(p => p.id === id);
         const profile = saved || { id, title: id === "default" ? "默认开发板" : "开发板 " + (i + 1),
             slots: state?.slots || [data.wires[id]], enabled: state?.enabled ?? false, double_ms: data.double_ms };
-        return { profile, state, exists: !!saved, wire: Object.hasOwn(data.wires, id) ? data.wires[id] : "douyin_feed" };
+        return { profile, state, exists: !!saved, phone:data.assignments?.[id], wire: Object.hasOwn(data.wires, id) ? data.wires[id] : "douyin_feed" };
     });
     const row = rows.find(r => r.profile.id === selected) || rows[0];
     function edit(target) {
@@ -134,7 +134,7 @@ export function Boards({ go, notify }) {
                     <button className="icon-btn" aria-label="刷新开发板" onClick={() => refresh(n => n + 1)}><ArrowClockwise /></button>
                 </div>
             </div>
-            <p className="board-help">选择已添加的开发板，设置实体按键对应的手机任务。</p>
+            <p className="board-help">选择已添加的开发板，设置实体按键对应的手机任务。</p>{data?.board_errors?.map((e,i)=><p key={i} className="warn">{e.board} · {e.phone}：{e.message}</p>)}
             {error && <p role="alert" className="bad">{error}</p>}
             {row ? (
                 <div className="board-layout">

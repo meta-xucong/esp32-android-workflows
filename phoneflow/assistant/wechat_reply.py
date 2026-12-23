@@ -3,6 +3,15 @@ from . import model,records,knowledge
 
 REPLY_KINDS={"general","clarification","grounded"}
 
+
+def select_profile(work,name=None):
+    """A configured phone persona must exist; never silently inherit another."""
+    profiles=records.preferences(work,"profiles",{})["profiles"]
+    selected=next((p for p in profiles if (p.get("name")==name if name is not None else p.get("default"))),None)
+    if name is not None and selected is None:raise LookupError("所选手机的人设已不存在，请重新配置。")
+    return {k:v for k,v in (selected or {}).items() if k not in {"memory","revision"}}
+
+
 def build_request(current,profile,approved_options=None,automatic_policy=None):
     lines=current.get("unclassified_lines",0)
     source=current.get("messages",[])

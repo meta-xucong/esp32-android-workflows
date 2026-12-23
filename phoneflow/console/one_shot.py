@@ -10,9 +10,14 @@ def model_view(work):
             "allow_private":status.get("allow_private",False)}
 
 
-def profile(work):
-    return {k:v for k,v in next((p for p in records.preferences(work,"profiles",{})["profiles"]
-                                if p.get("default")),{}).items() if k not in {"memory","revision"}}
+def profile(work,name=None):
+    try:return wechat_reply.select_profile(work,name)
+    except LookupError as exc:raise RequestError(str(exc)) from None
+
+
+def device_profile(app,body):
+    name=getattr(app,"device_metadata",{}).get(body.get("device"),{}).get("reply_profile")
+    return profile(app.work,name)
 
 
 def generate(app,body,*,private=False):
@@ -37,7 +42,7 @@ def generate(app,body,*,private=False):
         if (not before or store.manual_state(before.get("handling_state")) or before["refresh_required"] or before["revision"]!=body.get("revision")
             or before["draft"]!=body.get("expected_draft") or wx.submission(app,ident,account,name,before["revision"])):
             raise RequestError("请重新读取并核对当前会话。")
-        request,_=wechat_reply.build_request(before,profile(app.work))
+        request,_=wechat_reply.build_request(before,device_profile(app,body))
         if media_index is not None:
             from ..assistant.wechat_media import media_choices
             selected_kind="image" if inspect_image else "file" if inspect_file else "voice"
@@ -72,7 +77,7 @@ def generate(app,body,*,private=False):
             item["discussion"]=discussion.context(row,parents) if row else {"context_issue":"ambiguous"}
         request={"phase":"draft","private":False,"goal":"仅为指定公开作品拟一条简短单行评论" if kind=="comment" else
                  "仅回应指定原评论，作品标题是背景；没有依据不猜测前文或产品事实。拟一条简短单行回复。",
-                 "settings":{**profile(app.work),"shared_reply_style":records.SHARED_REPLY_STYLE},"items":[item]}
+                 "settings":{**device_profile(app,body),"shared_reply_style":records.SHARED_REPLY_STYLE},"items":[item]}
         def unchanged():
             try:
                 _,_,_,latest,_,_,_=pub.source(app,body)

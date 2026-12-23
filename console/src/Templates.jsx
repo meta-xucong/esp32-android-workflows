@@ -58,7 +58,7 @@ function Field({ name: k, preset, params, cfg, update, quick }) {
         k === "posts" ? (preset.startsWith("xhs_") ? "最多选几篇帖子？" : preset.startsWith("douyin_") ? "最多选几个视频？" : "每个平台选几篇？") :
         fields[k];
     if (k.endsWith("_ms")) return <label>{label}
-        <input aria-label={label} type="number" required step="0.001" defaultValue={value/1000}
+        <input aria-label={label} type="number" required step="0.001" value={value === "" ? "" : value/1000}
             min={range[0]/1000} max={range[1]/1000}
             onChange={e=>update(k, e.target.value === "" ? "" : Math.round(Number(e.target.value)*1000))} />
     </label>;
@@ -102,15 +102,28 @@ function Destination({ cfg, device, setDevice, preset }) {
         {device && <div className={"mode-note destination " + (online(profile) ? "live" : "bad")} role="status">
             <DeviceMobile />
             <span>手机 · {phoneName(profile)} · {phoneLabel[profile?.status] || "未连接"}
-                {online(profile) && <small>{accounts ? accounts + " · " : ""}{profile.status === "locked"
+                {online(profile) && <small>{accounts ? accounts + " · " : ""}{Object.keys(profile.defaults?.[preset]||{}).length?"已应用本机默认参数 · ":""}{profile.status === "locked"
                     ? "开始时会先解锁，不会发布内容。" : "不会发布内容。"}</small>}</span>
         </div>}
     </>;
 }
 
+export function deviceParams(base, current, explicit, target, preset){
+    const next={...base,...(target?.defaults?.[preset]||{})};
+    for(const key of explicit)if(Object.hasOwn(current,key))next[key]=current[key];
+    return next;
+}
+
 export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
-    const [form, setForm] = useState(initial);
-    const [device, setDevice] = useState(() => initial.device || (cfg.devices.length === 1 ? cfg.devices[0].alias : ""));
+    const startDevice=initial.device || (cfg.devices.length===1?cfg.devices[0].alias:"");
+    const explicitInitial=initial.explicitKeys||Object.keys(initial.params||{});
+    const [device, selectDevice] = useState(startDevice);
+    const [explicit,setExplicit]=useState(explicitInitial);
+    const [form, setForm] = useState(()=>({...initial,params:deviceParams(initial.params,initial.params,explicitInitial,cfg.devices.find(d=>d.alias===startDevice),initial.preset)}));
+    function setDevice(alias){
+        selectDevice(alias);
+        setForm(old=>({...old,params:deviceParams(initial.params,old.params,explicit,cfg.devices.find(d=>d.alias===alias),old.preset)}));
+    }
     const selected = cfg.devices.find(d => d.alias === device);
     const connected = online(selected);
     const [saving, setSaving] = useState(!!initial.edit);
@@ -126,6 +139,7 @@ export function Form({ initial, cfg, close, runOnPhone, setTemplates }) {
     const optional = [...range, ...extra].filter(k=>!primary.includes(k));
     const title = saving ? (form.id ? "编辑常用任务" : "存为常用任务") : form.origin ? form.title : goals[preset];
     function update(k, v) {
+        setExplicit(old=>old.includes(k)?old:[...old,k]);
         setForm({ ...form, params: { ...params, [k]: v } });
         setError("");
     }

@@ -18,7 +18,7 @@ class MultiDeviceTests(unittest.TestCase):
                                              ("local.huawei.toml", "huawei", "192.0.2.1:5555"),
                                              ("local.example.toml", "example", "unused")):
                 (root / filename).write_text(
-                    f'[device]\nalias="{alias}"\ndriver="adb"\nserial="{serial}"\n', encoding="utf8")
+                    f'[device]\nalias="{alias}"\ndriver="adb"\nserial="{serial}"\n'+('usb_serial="usb-huawei"\n' if alias=="huawei" else ""), encoding="utf8")
             profiles = devices(default_configs(root))
             self.assertEqual(set(profiles), {"lab", "huawei"})
             self.assertNotEqual(profiles["lab"][0], profiles["huawei"][0])

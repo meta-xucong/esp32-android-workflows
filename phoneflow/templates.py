@@ -43,14 +43,14 @@ def text(value, max_len, *, optional=False):
     return value.strip()
 
 
-def normalize(raw):
+def normalize(raw, overrides=None):
     key = raw.get("preset")
     if not isinstance(key, str) or key not in NAMES:
         raise RequestError("请重新选择一个只读模板。")
     params = raw.get("params", {})
     if not isinstance(params, dict) or set(params) - DEFAULTS[key].keys():
         raise RequestError("模板字段已变化，请重新选择。")
-    values = {**DEFAULTS[key], **params}
+    values = {**DEFAULTS[key], **(overrides or {}).get(key, {}), **params}
     for name, value in values.items():
         if name in RANGES:
             lo, hi = RANGES[name]
@@ -122,22 +122,87 @@ def copied(snapshot):
     return normalize({"preset": key, "params": values})
 
 
-def devices(configs):
-    found = {}
+def profile_overrides(obj):
+    """Validate only this profile's configured, supported preset fields."""
+    configured=obj.get("presets", {})
+    if not isinstance(configured,dict):raise ValueError("预设配置不是表")
+    result={}
+    for preset,values in configured.items():
+        if preset not in DEFAULTS:continue  # CLI-only workflows have their own schema.
+        if not isinstance(values,dict) or set(values)-DEFAULTS[preset].keys():
+            raise ValueError("任务默认参数不完整或存在未知字段")
+        normalized=normalize({"preset":preset,"params":values})["params"]
+        result[preset]={key:normalized[key] for key in values}
+    return result
+
+
+def device_catalog(configs):
+    """Reject duplicate aliases/physical routes together; keep unrelated phones available."""
+    from .ownership import route
+    from .device.android import bound_service
+    import re
+    candidates=[];errors=[]
+    def problem(path,message):
+        errors.append({"profile":path.name,"message":message})
     for path in configs:
         try:
-            obj = tomllib.loads(path.read_text(encoding="utf-8"))
-            dev = obj.get("device", {})
-            if dev.get("driver") != "adb" or not dev.get("serial") or not dev.get("alias"):
-                continue
-            name = dev["alias"]
-            if name in found:
-                raise RequestError("设备配置别名重复，请使用不同别名。")
-            found[name] = (path, {k: str(v["profile"]) for k, v in obj.get("apps", {}).items()
-                                 if isinstance(v, dict) and "profile" in v})
-        except (OSError, ValueError, AttributeError):
+            obj=tomllib.loads(path.read_text(encoding="utf-8"))
+            dev=obj.get("device",{})
+            if not isinstance(dev,dict) or dev.get("driver")!="adb":
+                raise ValueError("需要有效的 ADB 手机配置")
+            alias=dev.get("alias"); serial=dev.get("serial")
+            if not isinstance(alias,str) or not alias.strip() or len(alias)>80 or alias!=alias.strip():
+                raise ValueError("设备别名无效")
+            if not isinstance(serial,str) or not serial.strip():raise ValueError("缺少连接信息")
+            for key in ("usb_serial","wireless_service","device_id"):
+                if key in dev and (not isinstance(dev[key],str) or not dev[key].strip()):
+                    raise ValueError("设备绑定信息无效")
+            _,service,lock,identity=route(dev)
+            if not identity["stable"]:
+                raise ValueError("旧式无线连接必须绑定物理序列号；不能仅凭 IP 操作手机")
+            label=dev.get("label") or alias
+            if not isinstance(label,str) or not label.strip() or len(label)>80:raise ValueError("设备显示名称无效")
+            apps=obj.get("apps",{})
+            if not isinstance(apps,dict):raise ValueError("应用配置无效")
+            profiles={k:v["profile"] for k,v in apps.items() if k in {"wechat","xhs","douyin"} and isinstance(v,dict) and "profile" in v}
+            if any(not isinstance(v,str) or not v.strip() or len(v)>100 for v in profiles.values()):
+                raise ValueError("应用账号标识无效")
+            reply_profile=dev.get("reply_profile")
+            if reply_profile is not None and (not isinstance(reply_profile,str) or not reply_profile.strip() or len(reply_profile)>80):raise ValueError("人设名称无效")
+            overrides=profile_overrides(obj)
+            legacy=bool(re.search(r":\d+$",serial) and not service)
+            transport="wireless" if service else "legacy_tcp" if legacy else "usb"
+            claims={("alias",alias.casefold()),("identity",identity["device_id"]),("route",serial),("lock",lock)}
+            physical=dev.get("usb_serial") or (serial if not service and not legacy else None)
+            if physical:claims.add(("physical",physical))
+            if service:
+                claims.add(("service",service))
+                if match:=re.fullmatch(r"adb-([A-Za-z0-9]+)-[A-Za-z0-9]+",service):
+                    claims.add(("physical",match[1]))
+            candidates.append((path,alias,profiles,{"alias":alias,"label":label,"profiles":profiles,
+                    "transport":transport,"defaults":overrides,"reply_profile":reply_profile,"identity":identity},claims))
+        except FileNotFoundError:
+            problem(path,"配置文件不存在")
+        except (OSError,ValueError,TypeError,AttributeError,RequestError) as exc:
+            problem(path,str(exc) if isinstance(exc,(RequestError,ValueError)) and not isinstance(exc,tomllib.TOMLDecodeError) else "配置无法读取或格式无效")
+    counts={}
+    for _,_,_,_,claims in candidates:
+        for claim in claims:counts[claim]=counts.get(claim,0)+1
+    found={};meta={}
+    for path,alias,profiles,info,claims in candidates:
+        if any(counts[claim]>1 for claim in claims):
+            problem(path,"设备别名、连接或物理身份重复，请只保留一个独立配置")
             continue
-    return found
+        found[alias]=(path,profiles);meta[alias]=info
+    labels={}
+    for info in meta.values():labels[info["label"]]=labels.get(info["label"],0)+1
+    for alias,info in meta.items():
+        if labels[info["label"]]>1:info["label"]+=f"（{alias}）"
+    return found,meta,errors
+
+
+def devices(configs):
+    return device_catalog(configs)[0]
 
 
 class Templates:

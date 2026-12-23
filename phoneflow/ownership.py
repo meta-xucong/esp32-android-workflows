@@ -27,10 +27,14 @@ def route(device):
         raise ValueError("Inconsistent device mapping")
     # A legacy endpoint needs an explicit physical serial, verified by SerialBoundTcp.
     stable = bool(service or usb)
-    key = service or usb or serial
-    identity = device.get("device_id") or key
-    if device.get("device_id"):
-        key = "device/" + identity
+    previous_key=service or usb or serial
+    identity=device.get("device_id") or previous_key
+    # The lock belongs to the physical handset, not an editable user-facing
+    # identity. Keep binding digests unchanged for historical records.
+    inferred=re.fullmatch(r"adb-([A-Za-z0-9]+)-[A-Za-z0-9]+",service or "")
+    if inferred and usb and inferred[1]!=usb:
+        raise ValueError("Inconsistent physical serial and paired service")
+    key=usb or (inferred[1] if inferred else previous_key)
     binding = {"device_id": digest("device", identity)[:24],
                "revision": digest("binding", identity, usb, service, device.get("generation", 1)),
                "stable": stable}

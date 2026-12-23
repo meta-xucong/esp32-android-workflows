@@ -5,11 +5,13 @@ import sqlite3
 import time
 from pathlib import Path
 from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
 from .assistant.scheduler import Scheduler
 from .device.queue import Foreground
 from .resident_keepalive import background_python
 
 ROOT=Path(__file__).resolve().parents[1]
+MAX_PARALLEL_PLANS=4
 
 def ownership(work):
     return Foreground("assistant-plans/"+str(Path(work).resolve()))
@@ -53,12 +55,22 @@ def run(work,unlock_broker=None):
             from .assistant.harness import abandon_worker_requests
             abandon_worker_requests(work)
         idle=time.monotonic()
-        while True:
-            plans=sch.list()
-            if any(p["enabled"] for p in plans):
-                idle=time.monotonic();sch.tick()
-            elif time.monotonic()-idle>12:return
-            time.sleep(.75)
+        # Scheduler.claim atomically leases one occurrence per resource.
+        # One blocked phone must not monopolize the entire worker.
+        running=set()
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL_PLANS) as pool:
+            while True:
+                for future in [f for f in running if f.done()]:
+                    running.remove(future)
+                    try:future.result()
+                    except sqlite3.Error:pass
+                enabled=sum(bool(p["enabled"]) for p in sch.list())
+                if enabled or running:idle=time.monotonic()
+                elif time.monotonic()-idle>12:return
+                for _ in range(max(0,min(MAX_PARALLEL_PLANS,enabled)-len(running))):
+                    running.add(pool.submit(sch.tick))
+                time.sleep(.75)
+
     finally:
         lock.release()
 

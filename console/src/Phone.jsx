@@ -3,7 +3,7 @@ import { ArrowClockwise, Plug, CheckCircle, DeviceMobile, LockKey, WifiSlash, Wi
 import { api, Modal } from "./common";
 
 export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
-export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知"};
+export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知", changed:"配置已变化"};
 export const phoneName = device => device?.label || device?.alias || "";
 
 export function usePhones() {
@@ -58,6 +58,27 @@ export function PhoneStatus({ phones }) {
         <Icon weight="duotone" />
         {phones.length > 1 ? connected.length + " 台已连接" : "手机" + phoneLabel[phone?.status]}
     </span>;
+}
+
+export function DeviceOverview({devices=[],issues=[],runs=[]}){
+    const active=runs.filter(r=>["running","stop_requested"].includes(r.status));
+    if(devices.length<2&&!issues.length)return null;
+    const routes={wireless:"无线调试",legacy_tcp:"无线连接",usb:"USB"};
+    const apps={wechat:"微信",xhs:"小红书",douyin:"抖音"};
+    return <section className="callout" aria-label="设备管理">
+        <div className="section-head"><h2>我的设备</h2><small>{devices.filter(online).length} / {devices.length} 台已连接</small></div>
+        <div className="recents">{devices.map(d=><article className="template" key={d.alias}>
+            <div><strong>{phoneName(d)}</strong> <small>{routes[d.transport]||"手机"}</small>
+                <p>{phoneLabel[d.status]||"未连接"}{active.some(r=>r.device===d.alias)?" · 正在执行任务":""}</p>
+                <small>{Object.entries(d.profiles||{}).map(([app,profile])=>(apps[app]||app)+"："+profile).join(" · ")||"使用本机当前应用账号"}
+                    {Object.keys(d.defaults||{}).length?" · 已配置独立任务参数":""} · 人设：{d.reply_profile||"通用默认"}</small>
+            </div>
+        </article>)}</div>
+        <p className="hint">每台手机独立运行、独立保活；开始任务时明确选择设备，不会自动换到另一台。模型接口共用，人设和任务参数可按手机分别配置。</p>
+        {issues.length>0&&<details><summary>有 {issues.length} 份设备配置需要处理</summary>
+            {issues.map((issue,index)=><p className="warn" key={index}>{issue.profile}：{issue.message}</p>)}
+            <small>修正本机各自的配置文件后重新打开控制台。</small></details>}
+    </section>;
 }
 
 const keepaliveLabels = {off:"已关闭", starting:"正在启动", running:"后台运行中",
@@ -118,7 +139,7 @@ export function Keepalive({ phones, refresh, compact = false }) {
     </section>;
 }
 
-export function ConnectionGate({ connection, active, stop, pending }) {
+export function ConnectionGate({ connection, active, stop, pending, issues=[] }) {
     const { phones, failed, checking, refresh } = connection;
     const dialog = useRef(null);
     const [planCount,setPlanCount]=useState(0),[stoppingPlans,stopPlans]=useState(false),[planError,setPlanError]=useState("");
@@ -153,7 +174,7 @@ export function ConnectionGate({ connection, active, stop, pending }) {
         };
     }, []);
     const unknown = phones.some(d => d.status === "unknown");
-    const title = failed ? "控制台连接中断" : unknown ? "暂时读不到手机状态" :
+    const title = failed ? "控制台连接中断" : phones.some(d=>d.status==="changed") ? "手机配置已变化，请重开控制台" : unknown ? "暂时读不到手机状态" :
         !phones.length ? "还没有添加手机" : "手机未连接";
     return <dialog className="connection-gate" ref={dialog} aria-labelledby="connection-title"
         onCancel={e => e.preventDefault()}>
@@ -162,6 +183,7 @@ export function ConnectionGate({ connection, active, stop, pending }) {
             <div><h2 id="connection-title" role="alert">{title}</h2>
                 <p>连接恢复后，控制台会自动开放操作。</p></div>
         </header>
+        {issues.length>0&&<details><summary>查看无效设备配置（{issues.length}）</summary>{issues.map((d,i)=><p className="warn" key={i}>{d.profile}：{d.message}</p>)}</details>}
         {failed ? <p>请确认电脑上的 PhoneFlow 正在运行。</p> :
             unknown ? <p>请先在手机上解锁，再检查一次连接。</p> : <>
             <div className="connection-route"><WifiHigh />

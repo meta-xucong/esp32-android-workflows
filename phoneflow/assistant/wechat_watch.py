@@ -31,7 +31,7 @@ def make_spec(work,config,alias,scope,auto=None):
         scope=records.text(scope,80)
     spec={"kind":"wechat","task":None,"name":"微信客服值守（仅拟稿）","mode":"adb","device":alias,
           "identity":device,"account":account,"names":list(names),"config":str(Path(config).resolve()),
-          "knowledge_scope":scope}
+          "knowledge_scope":scope,"reply_profile":settings.get("device",{}).get("reply_profile")}
     if auto is not None:
         if not isinstance(auto,dict):raise ValueError("自动发送范围不完整")
         dynamic=auto.get("mode")=="dynamic"
@@ -60,7 +60,7 @@ def make_spec(work,config,alias,scope,auto=None):
 def unchanged(work,spec):
     settings,serial,service,device,account,names=binding(work,spec["config"],spec["device"])
     allowed=settings.get("apps",{}).get("wechat",{}).get("allowed_recipients",[])
-    if device!=spec["identity"] or account!=spec["account"] or list(names)!=spec["names"] or any(n not in allowed for n in spec.get("auto",{}).get("targets",[])):
+    if device!=spec["identity"] or account!=spec["account"] or list(names)!=spec["names"] or settings.get("device",{}).get("reply_profile")!=spec.get("reply_profile") or any(n not in allowed for n in spec.get("auto",{}).get("targets",[])):
         from .scheduler import ScopeChanged
         raise ScopeChanged("客服范围、账号或设备已变化，请暂停并重建计划")
     return settings,serial,service
@@ -313,9 +313,7 @@ def drive(sch,run,provider):
             if isinstance(scan_found,dict) and scan_found.get("partial"):
                 return "partial","已完成有限范围扫描，未发现指定会话的新未读；未扫区域不作判断。"
             return "partial","本轮扫描已完成，没有新增待处理会话。"
-    profiles=records.preferences(sch.work,"profiles",{})["profiles"]
-    profile=next((p for p in profiles if p.get("default")),{})
-    profile={k:v for k,v in profile.items() if k not in {"memory","revision"}}
+    profile=wechat_reply.select_profile(sch.work,spec.get("reply_profile"))
     used=0; drafted=0; review=0; commits={"submitted":0,"unknown":0,"not_submitted":0}
     for item in candidates[:spec["max_items"]]:
         if stop.is_set():raise Cancelled()

@@ -12,14 +12,14 @@ const server = await createServer({
 });
 globalThis.location = {search:"?demo=1"};
 after(async () => { delete globalThis.location; await server.close(); });
-const {ConnectionGate,Keepalive,Unlock} = await server.ssrLoadModule("/src/Phone.jsx");
-const {Form,Templates} = await server.ssrLoadModule("/src/Templates.jsx");
+const {ConnectionGate,DeviceOverview,Keepalive,Unlock} = await server.ssrLoadModule("/src/Phone.jsx");
+const {Form,Templates,deviceParams} = await server.ssrLoadModule("/src/Templates.jsx");
 const {Detail} = await server.ssrLoadModule("/src/Detail.jsx");
-const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
+const {Sidebar,initialTaskForm} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
-const {ConversationMessages,MediaDraftChoice,DispositionButtons} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const {ConversationMessages,MediaDraftChoice,DispositionButtons,WechatInbox} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
 const {PublicInteraction}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
@@ -316,4 +316,31 @@ test("仅小红书原生转发提供选填备注及适用范围",()=>{
     assert.match(render(PublicInteraction,props),/近期联系人/);
     const d={...props,selection:{...props.selection,row:{...props.selection.row,platform:"douyin"}}};
     assert.doesNotMatch(render(PublicInteraction,d),/分享备注（选填）/);
+});
+
+test("多手机状态、账号、人设与独立默认参数清晰展示",()=>{
+ const devices=[{alias:"a",label:"中兴",status:"ready",transport:"wireless",profiles:{wechat:"甲账号"},reply_profile:"甲客服",defaults:{xhs_note_review:{posts:2}}},
+   {alias:"b",label:"华为",status:"offline",transport:"legacy_tcp",profiles:{wechat:"乙账号"},reply_profile:"乙客服",defaults:{xhs_note_review:{posts:8}}}];
+ const html=render(DeviceOverview,{devices,issues:[{profile:"local.bad.toml",message:"重复设备配置"}],runs:[{device:"a",status:"running"}]});
+ assert.match(html,/中兴.*已连接.*正在执行任务/s);assert.match(html,/华为.*未连接.*乙账号.*乙客服/s);assert.match(html,/重复设备配置/);
+ assert.match(html,/模型接口共用/);
+ const initial={keyword:"测试",posts:4,comment_limit:10};
+ const first=deviceParams(initial,initial,["keyword"],devices[0],"xhs_note_review");
+ assert.equal(first.posts,2);
+ const second=deviceParams(initial,{...first,comment_limit:6},["keyword","comment_limit"],devices[1],"xhs_note_review");
+ assert.deepEqual(second,{keyword:"测试",posts:8,comment_limit:6});
+ const saved=deviceParams(initial,initial,Object.keys(initial),devices[1],"xhs_note_review");
+ assert.deepEqual(saved,initial);
+});
+
+test("新任务实际入口只锁定用户填写项，单设备正确加载专属默认值",()=>{
+ const profile={alias:"A",label:"甲手机",status:"ready",defaults:{weekly_feedback:{posts:7}}};
+ const local={...cfg,devices:[profile]};
+ const fresh=initialTaskForm({preset:"weekly_feedback",topic:"新主题"},local);
+ assert.deepEqual(fresh.explicitKeys,["keyword"]);
+ assert.match(render(Form,{initial:fresh,cfg:local}),/value="7"/);
+ const saved=initialTaskForm({preset:"weekly_feedback",params:cfg.defaults.weekly_feedback},local);
+ assert.ok(saved.explicitKeys.includes("posts"));
+ const multi=render(WechatInbox,{devices:[profile,{alias:"B",label:"乙手机",status:"offline"}]});
+ assert.match(multi,/请选择手机/);assert.match(multi,/乙手机 · 未连接/);assert.doesNotMatch(multi,/微信客服收件箱/);
 });

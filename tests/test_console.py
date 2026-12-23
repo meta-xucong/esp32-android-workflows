@@ -223,8 +223,7 @@ class ConsoleTests(unittest.TestCase):
         configs = []
         for alias in ("A","B"):
             path=self.work / (alias+".toml")
-            path.write_text('[device]\ndriver="adb"\nserial="fake-private"\nalias="'+alias+
-                            '"\n[apps.wechat]\nprofile="main"\nallowed_recipients=["private"]',encoding="utf8")
+            path.write_text(f'[device]\ndriver="adb"\nserial="fake-private-{alias}"\nalias="{alias}"\n[apps.wechat]\nprofile="main"\nallowed_recipients=["private"]',encoding="utf8")
             configs.append(path)
         with patch("phoneflow.live.execute") as live:
             opts=Console(self.work,configs).options()

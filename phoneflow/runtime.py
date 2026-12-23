@@ -18,7 +18,7 @@ class DeviceMismatch(Exception):
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None,
-            recover_device=None, binding=None, reserved_id=None, recover_screen=None):
+            recover_device=None, binding=None, reserved_id=None, recover_screen=None, profiles=None):
     control = control or Control()
     start, previous = time.monotonic(), control.metrics.copy()
     cpu_start = time.process_time()
@@ -44,7 +44,9 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             snapshot["requires"] = build_info.requirements(snapshot)
             if binding:
                 if source_id := snapshot.get("source_run_id"):
-                    check_binding(store.snapshot(source_id), binding)
+                    source=store.snapshot(source_id)
+                    check_binding(source,binding)
+                    check_profiles(source,profiles,used_apps(snapshot) or None)
                 if permit and permit.reply:
                     row = store.db.execute("SELECT run_id FROM reply_events WHERE request_id=?",
                                            (permit.request_id,)).fetchone()
@@ -64,6 +66,7 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
                 raise DeviceMismatch
             if mode == "adb":
                 check_binding(snapshot, binding)
+                check_profiles(snapshot,profiles)
             if permit and permit.fingerprint != snapshot.get("permit_digest"):
                 raise PermissionError
             if not permit and part is None and "batch" not in snapshot and "stress" not in snapshot:
@@ -127,4 +130,32 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
 
 def check_binding(snapshot, binding):
     if not binding["stable"] or snapshot.get("mode") != "adb" or snapshot.get("binding") != binding:
+        raise DeviceMismatch
+
+
+
+def used_apps(snapshot):
+    """Only compare accounts of platforms the frozen operation uses."""
+    platforms={"wechat","xhs","douyin"}
+    result=set()
+    def visit(value):
+        if isinstance(value,dict):
+            action=value.get("action")
+            if isinstance(action,str) and action.split(".",1)[0] in platforms:
+                result.add(action.split(".",1)[0])
+            for item in value.values():visit(item)
+        elif isinstance(value,list):
+            for item in value:visit(item)
+    visit(snapshot.get("flow",{}))
+    for part in snapshot.get("batch",{}).get("parts",[]):
+        if part.get("platform") in platforms:result.add(part["platform"])
+    return result
+
+
+def check_profiles(snapshot,profiles,apps=None):
+    if profiles is None:return
+    saved=snapshot.get("source_profiles",{})
+    if not isinstance(saved,dict):raise DeviceMismatch
+    selected=used_apps(snapshot) if apps is None else apps
+    if any(key in saved and saved[key]!=profiles.get(key) for key in selected):
         raise DeviceMismatch

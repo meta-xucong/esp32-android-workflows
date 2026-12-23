@@ -23,7 +23,7 @@ def default_configs(directory):
     """Load local phone profiles while keeping examples out of the console."""
     primary = directory / "local.toml"
     extras = sorted(p for p in directory.glob("local.*.toml") if not p.name.endswith(".example.toml"))
-    return [primary, *extras]
+    return ([primary] if primary.is_file() else []) + extras
 
 
 class LocalHandler(BaseHTTPRequestHandler):
@@ -113,7 +113,7 @@ class LocalHandler(BaseHTTPRequestHandler):
                                    else wechat_inbox.status(app, alias, qs.get("id")))
             if action == "phones":
                 states = app.keepalive_states()
-                return self.result({"phones": [{**phone, "label": app.device_labels[phone["alias"]], "keepalive": states[phone["alias"]]}
+                return self.result({"phones": [{**phone, **app.device_info(phone["alias"]), "keepalive": states[phone["alias"]]}
                                                for phone in app.access.phones()]})
             if action == "config":
                 return self.result(app.options())

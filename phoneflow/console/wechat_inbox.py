@@ -59,21 +59,24 @@ def send(app,body):
     return app._enqueue(rid,alias,callback)
 
 
-def target(app, alias):
-    opts = app.access.binding(alias)
+def target(app, alias, *, read_only=False):
+    from ..runtime import DeviceMismatch
     try:
+        opts = app.access.binding(alias,read_only=read_only)
         local, _, _ = live.binding(opts["config"], alias)
         binding = local["_binding"]
         settings = local.get("apps", {}).get("wechat", {})
         if not binding["stable"]:
             raise ValueError
         return opts, binding, wechat_inbox.identity(binding, settings), settings.get("profile", "main")
+    except DeviceMismatch:
+        raise RequestError("原手机或账号配置已变化，请重新打开控制台。") from None
     except (OSError, ValueError, live.DeviceNotConfigured):
         raise RequestError("请先绑定这台手机和微信，再扫描未读。") from None
 
 
 def inbox(app, alias):
-    _, _, device, account = target(app, alias)
+    _, _, device, account = target(app, alias,read_only=True)
     names = wechat_inbox.scope(app.work, device, account)
     items=wechat_inbox.pending(app.work,device,account,names)
     return {"account":account,"names":names,"items":[{**i,"context_available":bool(

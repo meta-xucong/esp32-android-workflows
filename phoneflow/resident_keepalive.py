@@ -1,5 +1,6 @@
 """Opt-in resident keepalive for the console's already paired wireless phones."""
 import argparse
+import re
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +18,15 @@ from .live import DeviceNotConfigured, binding
 PERIOD = {"running": 60, "waiting": 15, "busy": 10}
 CONFIG_ERRORS = (DeviceNotConfigured, OSError, ValueError, KeyError)
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def wireless_ready(settings,serial,service):
+    """A paired mDNS route or explicitly pinned legacy TCP; never a bare IP."""
+    return bool(service or settings["_binding"]["stable"] and re.search(r":\d+$",serial) and settings["device"].get("usb_serial"))
+
+
+def fleet_revision(settings,serial,service):
+    return "fleet2/"+settings["_binding"]["revision"] if wireless_ready(settings,serial,service) else None
 
 
 class Resident:
@@ -45,8 +55,8 @@ class Resident:
 
     @staticmethod
     def revision(config, alias):
-        settings, _, service = binding(config, alias)
-        return settings["_binding"]["revision"] if service else None
+        settings, serial, service = binding(config, alias)
+        return fleet_revision(settings,serial,service)
 
     def toggle(self, config, alias, enabled):
         revision = self.revision(config, alias) if enabled else ""
@@ -80,9 +90,16 @@ class Resident:
             row = db.execute("SELECT * FROM keepalive WHERE alias=?", (alias,)).fetchone()
             enabled = bool(row and row["token"])
             if enabled and row["revision"] != revision:
-                # A new binding is never inherited. Require a new explicit enable.
-                db.execute("UPDATE keepalive SET token=NULL,state='off',last_ok=NULL WHERE alias=?", (alias,))
-                enabled = False
+                if revision and revision=="fleet2/"+row["revision"]:
+                    # Same exact binding after upgrade: rotate the worker token.
+                    # The old worker exits; one alias worker lock serializes handoff.
+                    db.execute("UPDATE keepalive SET revision=?,token=?,state='pending',changed=? WHERE alias=?",
+                               (revision,uuid4().hex,time.time(),alias))
+                    row=db.execute("SELECT * FROM keepalive WHERE alias=?",(alias,)).fetchone()
+                else:
+                    # A physically different binding cannot inherit an opt-in.
+                    db.execute("UPDATE keepalive SET token=NULL,state='off',last_ok=NULL WHERE alias=?", (alias,))
+                    enabled=False
             if not enabled:
                 return {"supported": bool(revision), "enabled": False, "state": "off", "last_ok": None}
             state = row["state"]
@@ -122,11 +139,11 @@ def background_python():
 
 def tick(resident, config, alias, token):
     try:
-        settings, _, service = binding(config, alias)
+        settings, serial, service = binding(config, alias)
     except CONFIG_ERRORS:
         return None
     row = resident.row(alias)
-    if not row or row["token"] != token or not service or row["revision"] != settings["_binding"]["revision"]:
+    if not row or row["token"] != token or not wireless_ready(settings,serial,service) or row["revision"] != fleet_revision(settings,serial,service):
         return None
     key = settings["_lock_key"]
     manual = Foreground("keepalive/" + key)
@@ -137,7 +154,19 @@ def tick(resident, config, alias, token):
         if not foreground.try_acquire():
             return "busy"
         try:
-            phone = screen.connected_phone(settings, service + "._adb-tls-connect._tcp", service, timeout=4)
+            # Resolve only the selected profile. Legacy wireless can reconnect
+            # to its configured address, but the serial-pinned transport
+            # rejects any other physical phone before the first shell.
+            try:
+                phone = screen.connected_phone(settings, serial, service, timeout=4)
+            except CommandError:
+                if service or not resident.current(alias, token):raise
+                from .device.android import Android
+                from .device.commands import Control
+                candidate=Android.adb(settings["device"].get("adb_path","adb"),serial,
+                    Control(run_timeout=5,call_timeout=4),usb_serial=settings["device"]["usb_serial"])
+                candidate.reconnect_once(4)
+                phone=screen.connected_phone(settings,serial,None,timeout=4)
             if not resident.current(alias, token):
                 return None
             phone.shell("true")
