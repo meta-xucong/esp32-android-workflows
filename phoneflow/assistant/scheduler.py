@@ -9,7 +9,7 @@ import sqlite3
 import time
 
 from . import api,records,model
-from ..device.commands import PhoneCallActive,PhoneCallStateUnknown
+from ..device.commands import PhoneCallActive,PhoneCallStateUnknown,PhoneOwnerActive
 
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS plans(
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS occurrences(
  UNIQUE(plan,due),FOREIGN KEY(plan) REFERENCES plans(id));
 CREATE TABLE IF NOT EXISTS send_grants(
  id TEXT PRIMARY KEY,plan TEXT NOT NULL, occurrence TEXT NOT NULL, target TEXT NOT NULL,
- context_revision TEXT NOT NULL,status TEXT NOT NULL, UNIQUE(plan,target,context_revision));
+ context_revision TEXT NOT NULL,status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1, UNIQUE(plan,target,context_revision));
 CREATE INDEX IF NOT EXISTS plan_due ON plans(enabled,due);
 CREATE INDEX IF NOT EXISTS lease_active ON occurrences(status,resource,lease);
 """
@@ -76,6 +76,8 @@ def database(work,write=False):
         db.executescript(SCHEMA)
         with db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if "attempts" not in {r[1] for r in db.execute("PRAGMA table_info(send_grants)")}:
+                db.execute("ALTER TABLE send_grants ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1")
             yield db
 
 def task_spec(work,task_id):
@@ -311,7 +313,7 @@ class Scheduler:
         with database(self.work) as db:
             row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
                           (run["plan"],run["id"])).fetchone()
-            return bool(row and row["enabled"] and row["epoch"]==run["epoch"] and row["status"]=="running" and row["lease"]>self.clock() and run["spec"]["end"]>=self.clock())
+            return bool(row and row["enabled"] and row["epoch"]==run["epoch"] and row["status"]=="running" and row["lease"]>self.clock() and inside(run["spec"],self.clock()))
 
     def reserve_call(self,run,items):
         if not self.configuration_valid(run):raise ScopeChanged()
@@ -331,10 +333,22 @@ class Scheduler:
         # Hold only a short local transaction while committing, never during model work.
         with database(self.work,True) as db:
             row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",(run["plan"],run["id"])).fetchone()
-            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or self.clock()>run["spec"]["end"]:raise Cancelled()
+            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or not inside(run["spec"],self.clock()):raise Cancelled()
             return fn()
 
-    def reserve_send(self,run,target,revision,text,*,reply_kind=None,refs=None,auto_eligible=False):
+    def retry_state(self,run,target,revision):
+        """A draft waiting for a first attempt / bounded safe retry, not a new send."""
+        with database(self.work) as db:
+            row=db.execute("SELECT status,attempts FROM send_grants WHERE plan=? AND target=? AND context_revision=?",
+                           (run["plan"],target,revision)).fetchone()
+            if row is not None:
+                if row["status"]=="submitted":return "submitted"
+                if row["status"] in {"reserved","unknown"}:return "unknown"
+                return "ready" if row["status"]=="not_submitted" and row["attempts"]<2 else "exhausted"
+            count=db.execute("SELECT count(*) FROM send_grants WHERE plan=?",(run["plan"],)).fetchone()[0]
+            return "ready" if count<(run["spec"].get("auto") or {}).get("max_sends",0) else "exhausted"
+
+    def reserve_send(self,run,target,revision,text,*,reply_kind=None,refs=None,auto_eligible=False,retry=False):
         """Reserve an explicitly scoped reply; unknown/crash consumes the allowance."""
         if not self.configuration_valid(run):raise ScopeChanged()
         spec=run["spec"];auto=spec.get("auto")
@@ -354,14 +368,29 @@ class Scheduler:
                     or not wechat_reply.customer_text_ready(cur)):
                 return None
         elif text not in auto["texts"]:return None
+        if retry:
+            from ..adapters import wechat_inbox as wx
+            from ..console.wechat_inbox import request_id
+            from ..storage import open_store
+            intent=wx.automatic_intent(self.work,spec["identity"],spec["account"],target,revision,run["plan"],run["epoch"])
+            if not intent or intent.get("reply_kind")!=reply_kind:return None
+            with open_store(self.work) as st:
+                if st.dispatched("adb",request_id(spec["identity"],spec["account"],target,revision)):return None
         with database(self.work,True) as db:
             row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
                            (run["plan"],run["id"])).fetchone()
             if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or self.clock()>run["spec"]["end"]:raise Cancelled()
+            if not inside(spec,self.clock()):raise Cancelled()
+            if retry:
+                prior=db.execute("SELECT id,status,attempts FROM send_grants WHERE plan=? AND target=? AND context_revision=?",(run["plan"],target,revision)).fetchone()
+                if prior:
+                    if prior["status"]!="not_submitted" or prior["attempts"]>=2:return None
+                    changed=db.execute("UPDATE send_grants SET occurrence=?,status='reserved',attempts=attempts+1 WHERE id=? AND status='not_submitted'",(run["id"],prior["id"]))
+                    return prior["id"] if changed.rowcount else None
             count=db.execute("SELECT count(*) FROM send_grants WHERE plan=?",(run["plan"],)).fetchone()[0]
             if count>=auto["max_sends"]:return None
             ident=uuid4().hex
-            result=db.execute("INSERT OR IGNORE INTO send_grants VALUES(?,?,?,?,?,'reserved')",
+            result=db.execute("INSERT OR IGNORE INTO send_grants(id,plan,occurrence,target,context_revision,status) VALUES(?,?,?,?,?,'reserved')",
                               (ident,run["plan"],run["id"],target,revision))
             return ident if result.rowcount else None
 
@@ -379,7 +408,7 @@ class Scheduler:
             row=db.execute("SELECT * FROM plans WHERE id=?",(run["plan"],)).fetchone()
             if row["epoch"]!=run["epoch"] or not row["enabled"]:return
             count=db.execute("SELECT count(*) FROM occurrences WHERE plan=? AND status NOT IN ('missed','device_wait')",(run["plan"],)).fetchone()[0]
-            if outcome=="device_wait" and reason.startswith(("手机通话中","系统锁屏界面暂无法确认；未输入密码")):
+            if outcome=="device_wait" and reason.startswith(("手机通话中","系统锁屏界面暂无法确认；未输入密码","手机正在输入")):
                 # Call/pre-entry lock waits are bounded by the plan and do not spend a run.
                 sooner=int(self.clock())+15
                 if row["due"] is not None and sooner<row["due"] and inside(run["spec"],sooner):
@@ -401,6 +430,7 @@ class Scheduler:
                 from .wechat_watch import drive
                 outcome,reason=drive(self,run,provider)
             else:outcome,reason=drive_assistant(self,run,provider)
+        except PhoneOwnerActive:outcome,reason="device_wait","手机正在输入，等待人工操作结束；未触碰当前输入框。"
         except PhoneCallActive:outcome,reason="device_wait","手机通话中，等待电话结束；保留已完成内容。"
         except PhoneCallStateUnknown:outcome,reason="device_wait","暂无法确认通话状态，等待恢复。"
         except ScopeChanged:outcome,reason="scope_changed","模型配置或客服范围已改变，计划暂停，需重新确认"

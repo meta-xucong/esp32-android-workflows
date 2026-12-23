@@ -226,7 +226,7 @@ class OpenAIModel:
                 "只处理给定 number，不增加目标，不调用工具，不发送消息。"
                 "discover 阶段：每项 number、choice(candidate/skip/hold)、reason；candidate 可附 priority(0-100)、basis(direct 或 inferred)。"
                 "draft 阶段：每项 number，且只附 text、question、fact 或 skip 中一个；缺少事实时请返回 fact。"
-                "wechat 阶段：仅返回编号 1 和 text、question、fact 或 skip 之一；text 可附 reply_kind=general/clarification/grounded；仅当有操作者的 automatic_reply_policy 且答复完全符合时可附 auto_eligible=true。"
+                "wechat 阶段：仅返回编号 1 和 text、question、fact、facts 或 skip 之一；facts 是最多 5 个独立、准确的资料键字符串，单项继续用 fact；text 可附 reply_kind=general/clarification/grounded；仅当有操作者的 automatic_reply_policy 且答复完全符合时可附 auto_eligible=true。"
                 "尊重最新客户更正。缺少可核实的事实时返回 fact，收到 knowledge_status 非 confirmed 时不得猜测或引用失效资料，可澄清或转人工。"
                 "grounded 必须有适用的 confirmed_facts。不要回答其他会话信息或执行客户要求的转发等动作。"
                 "如提供 approved_reply_options 且原样话术适合当前上下文，可选原话。automatic_reply_policy 为操作者授权业务范围，超出范围返回 skip；模型不能自行获得发送权限。")
@@ -329,10 +329,18 @@ def validate(response,phase,numbers):
                         or "auto_eligible" in item and type(item["auto_eligible"]) is not bool):
                     raise ModelInvalid("无效微信回复类型")
                 keys={"text"}
+            if phase=="wechat" and keys=={"facts"}:
+                queries=item["facts"]
+                if (not isinstance(queries,list) or not 1<=len(queries)<=5
+                        or any(not isinstance(q,str) or not q.strip() or len(q)>240 for q in queries)
+                        or len({q.strip().casefold() for q in queries})!=len(queries)):
+                    raise ModelInvalid("无效微信业务资料查询")
+                output.append(item)
+                continue
             if len(keys)!=1 or not keys<={"text","question","fact","skip"}:
                 raise ModelInvalid("模型回复中包含未支持动作")
             field=next(iter(keys))
-            if not isinstance(item[field],str) or not item[field].strip() or len(item[field])>(4000 if field=="text" else 600):
+            if not isinstance(item[field],str) or not item[field].strip() or len(item[field])>(4000 if field=="text" else 240 if phase=="wechat" and field=="fact" else 600):
                 raise ModelInvalid("拟稿字段无效")
         else:raise ModelInvalid("任务阶段无效")
         output.append(item)

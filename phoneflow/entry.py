@@ -73,7 +73,7 @@ def parameters(fields, supplied):
 
 def launch(work_dir, *, preset=None, workflow=None, run_id=None, params=None, fixture=None, batch_plan=None, part=None,
            faults=None, config=Path("config/local.toml"), device=None, permit=None, stop=None,
-           mock_alias="mock", expected_binding=None, reserved_id=None, frozen=None):
+           mock_alias="mock", expected_binding=None, reserved_id=None, frozen=None,expected_profiles=None):
     if sum(v is not None for v in (preset, workflow, run_id, batch_plan, frozen)) != 1:
         raise ValueError("Choose one workflow, preset or saved run")
     if part is not None and not run_id:
@@ -116,6 +116,6 @@ def launch(work_dir, *, preset=None, workflow=None, run_id=None, params=None, fi
     if device:
         return live.execute(work_dir, snapshot=snapshot, run_id=run_id, alias=device,
                             config=config, permit=permit, stop=stop, part=part, expected_binding=expected_binding,
-                            reserved_id=reserved_id)
+                            reserved_id=reserved_id,**({"expected_profiles":expected_profiles} if expected_profiles is not None else {}))
     return offline.execute(work_dir, snapshot=snapshot, run_id=run_id, permit=permit,
                            control=Control(stop=stop), part=part, alias=mock_alias, reserved_id=reserved_id)

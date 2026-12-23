@@ -77,7 +77,8 @@ def run(config, alias, *, platform, kind, keyword=None, target_file=None, locate
     adapter, package = APPS[platform]
     control = Control(run_timeout=65, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
                       stop=stop)
-    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
+    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
     lock = Foreground(settings["_lock_key"])
     result = {"platform": platform, "kind": kind, "draft": "untouched"}
     if not lock.try_acquire():

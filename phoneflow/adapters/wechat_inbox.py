@@ -21,8 +21,12 @@ MAX_SCREENS = 3
 
 
 def identity(binding, settings):
-    return digest(binding, {k: settings[k] for k in ("component", "chooser", "chooser_tap", "profile")
-                            if k in settings})
+    parts={k:settings[k] for k in ("component","chooser","chooser_tap","profile") if k in settings}
+    # Preserve existing primary-user scope IDs; changing to another Android
+    # instance must force a new scope and cannot inherit its prior permit.
+    if settings.get("share_chooser_index",0)!=0:parts["share_chooser_index"]=settings["share_chooser_index"]
+    if settings.get("android_user_id",0)!=0:parts["android_user_id"]=settings["android_user_id"]
+    return digest(binding,parts)
 
 
 def rid(node):
@@ -140,6 +144,8 @@ def ledger(work):
                 db.execute("ALTER TABLE customer_context ADD COLUMN review_reason TEXT NOT NULL DEFAULT ''")
             if "knowledge_refs" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
                 db.execute("ALTER TABLE customer_context ADD COLUMN knowledge_refs TEXT NOT NULL DEFAULT '[]'")
+            if "auto_intent" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
+                db.execute("ALTER TABLE customer_context ADD COLUMN auto_intent TEXT NOT NULL DEFAULT 'null'")
             yield db
     finally:
         db.close()
@@ -272,18 +278,21 @@ def store_context(work,device,account,name,data):
         if not db.execute("SELECT 1 FROM scope WHERE device=? AND account=? AND name=?",
                           (device,account,name)).fetchone():
             raise ValueError("Customer scope changed")
-        old=db.execute("SELECT revision,data,refresh_required FROM customer_context WHERE device=? AND account=? AND name=?",
+        old=db.execute("SELECT revision,data,refresh_required,auto_intent FROM customer_context WHERE device=? AND account=? AND name=?",
                        (device,account,name)).fetchone()
         if old:
             prior=json.loads(old[1]);raw={k:v for k,v in prior.items() if k!="new_visible_start"}
             if raw==data and not old[2]:return old[0]
+            if not old[2] and old[3]!="null":
+                from ..assistant.wechat_reply import same_latest_turn
+                if same_latest_turn(prior,data):return old[0]
             if old[2]:
                 index=new_after_handled(prior,data)
                 if index is not None:data["new_visible_start"]=index
         payload=json.dumps(data,ensure_ascii=False,separators=(",",":"))
         revision=uuid4().hex
         db.execute("""INSERT INTO customer_context(device,account,name,revision,data) VALUES(?,?,?,?,?)
-            ON CONFLICT(device,account,name) DO UPDATE SET revision=excluded.revision,data=excluded.data,refresh_required=0,review_reason=''""",
+            ON CONFLICT(device,account,name) DO UPDATE SET revision=excluded.revision,data=excluded.data,refresh_required=0,review_reason='',auto_intent='null'""",
             (device,account,name,revision,payload))
         return revision
 
@@ -306,7 +315,7 @@ def get_context(work,device,account,name):
             "draft_stale": bool(draft and (revision!=draft_revision or refresh_required or knowledge_stale))}
 
 
-def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expected_draft=None):
+def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expected_draft=None,*,auto_intent=None):
     import json
     from ..assistant.knowledge import references_valid
     if knowledge_refs is not None and not references_valid(work,knowledge_refs):raise LookupError("知识资料已变化")
@@ -323,11 +332,25 @@ def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expect
             old=db.execute("SELECT draft_revision,knowledge_refs FROM customer_context WHERE device=? AND account=? AND name=?",
                            (device,account,name)).fetchone()
             knowledge_refs=json.loads(old[1]) if old and old[0]==revision else []
-        cur=db.execute("""UPDATE customer_context SET draft=?,draft_revision=?,knowledge_refs=?,review_reason=''
+        cur=db.execute("""UPDATE customer_context SET draft=?,draft_revision=?,knowledge_refs=?,review_reason='',auto_intent=?
             WHERE device=? AND account=? AND name=? AND revision=? AND refresh_required=0""",
-            (text,revision,json.dumps(knowledge_refs,ensure_ascii=False),device,account,name,revision))
+            (text,revision,json.dumps(knowledge_refs,ensure_ascii=False),json.dumps(auto_intent,ensure_ascii=False),device,account,name,revision))
         if cur.rowcount!=1:
             raise LookupError("Context changed")
+
+
+def automatic_intent(work,device,account,name,revision,plan,epoch):
+    """Only this active plan's own unmodified draft is eligible to resume."""
+    import json
+    with ledger(work) as db:
+        row=db.execute("""SELECT c.auto_intent FROM customer_context c JOIN unread u USING(device,account,name)
+            WHERE c.device=? AND c.account=? AND c.name=? AND c.revision=? AND c.draft_revision=c.revision
+            AND c.refresh_required=0 AND c.review_reason='' AND u.state IN ('pending','unread','needs_review')""",
+            (device,account,name,revision)).fetchone()
+    if not row:return None
+    intent=json.loads(row[0])
+    if not isinstance(intent,dict) or intent.get("plan")!=plan or intent.get("epoch")!=epoch:return None
+    return intent
 
 
 def review_reason(work,device,account,name,revision,reason):
@@ -339,6 +362,9 @@ def review_reason(work,device,account,name,revision,reason):
 
 def context_action(phone,launch,settings,device):
     def run(ctx,*,account,target):
+        if getattr(phone,"keyboard_visible",lambda:None)() is True:
+            from .wechat_context_visual import ime_preflight
+            ime_preflight(phone,settings,target)
         work=ctx.output_dir.parent.parent
         if target not in scope(work,device,account) or account!=settings.get("profile","main"):
             raise ValueError("Missing WeChat scope")
@@ -385,10 +411,12 @@ def send_action(phone,launch,settings,device,prepare):
         latest=read(phone,ctx,launch,account,target,settings,max_screens=1)
         start=current.get("current_view_start",0)
         if type(start) is not int or not 0<=start<len(current["messages"]):start=0
-        if latest["messages"]!=current["messages"][start:] or latest["unclassified_lines"]!=current["unclassified_lines"]:
+        from ..assistant.wechat_reply import same_latest_turn
+        if ((latest["messages"]!=current["messages"][start:] or latest["unclassified_lines"]!=current["unclassified_lines"])
+                and not same_latest_turn(current,latest)):
             store_context(work,device,account,target,latest)
             raise TargetUnavailable
-        dispatch=prepare(ctx,account=account,target=target,text=text)
+        dispatch=prepare(ctx,account=account,target=target,text=text,receipt_context=current)
         def submit():
             from ..assistant.knowledge import references_valid
             latest=get_context(work,device,account,target)
@@ -401,13 +429,122 @@ def send_action(phone,launch,settings,device,prepare):
     return Action(run,device=True,publish=True,retry_safe=False)
 
 
+def watch_observe(work,device,account,name,key,data):
+    """Only verified new visible text after a unique prior tail can reopen a watch.
+
+    Keep the observation separate from reply snapshots and persist the pending
+    transition atomically. An unrelated badge, repeated screen or old draft
+    cannot authorize a send. First observation is a baseline, not a new turn.
+    """
+    import json
+    from .wechat_context_visual import text_anchor,message_shape
+    badge=data.get("verified_unread_badge") is True
+    data={k:v for k,v in data.items() if k!="verified_unread_badge"}
+    rows=data.get("messages",[])
+    if not rows or not all(isinstance(r,dict) for r in rows):return "uncertain",0
+    if rows[-1].get("speaker") not in {"operator","customer"}:return "uncertain",0
+    now=datetime.now(UTC).isoformat(timespec="seconds")
+    with ledger(work) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS watch_observation (device TEXT,account TEXT,name TEXT,watch_key TEXT,data TEXT NOT NULL,PRIMARY KEY(device,account,name,watch_key))")
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM scope WHERE device=? AND account=? AND name=?",(device,account,name)).fetchone():raise ValueError("Customer scope changed")
+        sk=(device,account,name,key)
+        entry=db.execute("SELECT data FROM watch_observation WHERE device=? AND account=? AND name=? AND watch_key=?",sk).fetchone()
+        old=json.loads(entry[0]) if entry else None
+        def save():
+            db.execute("INSERT OR REPLACE INTO watch_observation VALUES(?,?,?,?,?)",(*sk,json.dumps(data,ensure_ascii=False)))
+        if old is None:
+            save();return "baseline",0
+        prior=old.get("messages",[])
+        if prior==rows:return "unchanged",0
+        # A verified latest outgoing text means the owner has already replied.
+        # It can establish a fresh baseline even if older viewport overlap moved.
+        if rows[-1].get("speaker")=="operator" and text_anchor(rows[-1]) is not None:
+            # Only close an existing pending item when a *new* outgoing
+            # bubble follows the exact prior customer turn. Never call it a
+            # submitted automatic reply and never clear unknown or handoff.
+            before_tail=[text_anchor(r) for r in prior]
+            after_tail=[text_anchor(r) for r in rows]
+            if before_tail and before_tail[-1] and before_tail[-1][0]=="customer":
+                anchor=before_tail[-min(4,len(before_tail)):]
+                if len(anchor)>=2 and None not in anchor and len(set(anchor))>=2:
+                    matches=[i+len(anchor) for i in range(len(after_tail)-len(anchor)+1) if after_tail[i:i+len(anchor)]==anchor]
+                    if len(matches)==1 and matches[0]<len(after_tail) and all(a and a[0]=="operator" for a in after_tail[matches[0]:]):
+                        changed=db.execute("UPDATE unread SET state='no_reply' WHERE device=? AND account=? AND name=? AND state IN ('pending','needs_review')",sk[:3])
+                        if changed.rowcount:
+                            db.execute("UPDATE customer_context SET refresh_required=1,auto_intent='null',review_reason='已观察到人工回复，无需重复发送' WHERE device=? AND account=? AND name=?",sk[:3])
+            save();return "operator_latest",0
+        # Readable overlapping tail only. Older media/noise is irrelevant to
+        # discovery, but original context validation still governs auto-send.
+        before=[text_anchor(r) for r in prior];after=[text_anchor(r) for r in rows]
+        boundary=None
+        for length in range(min(4,len(before),len(after)),1,-1):
+            anchor=before[-length:]
+            if None in anchor or len(set(anchor))<2:continue
+            matches=[i for i in range(len(after)-length+1) if after[i:i+length]==anchor]
+            if len(matches)>1:return "uncertain",0
+            if len(matches)==1:
+                boundary=matches[0]+length;break
+        if boundary is None:
+            # A previous automatic/confirmed send can itself supply the second
+            # independent anchor when another old bubble's OCR fluctuates.
+            # Require the exact prior customer message, the complete actual
+            # submitted reply (ignoring only visual line/space wrapping), and
+            # a durable submitted receipt for this same conversation revision.
+            from ..storage import open_store
+            from ..console.wechat_inbox import request_id
+            saved=db.execute("SELECT c.revision,c.draft,c.draft_revision,c.refresh_required,u.state FROM customer_context c JOIN unread u USING(device,account,name) WHERE c.device=? AND c.account=? AND c.name=?",sk[:3]).fetchone()
+            prior_anchor=before[-1] if before else None
+            if saved and saved[0]==saved[2] and saved[3]==0 and saved[4]=="handled" and prior_anchor and prior_anchor[0]=="customer" and saved[1]:
+                def norm(value):return "".join(value.split())
+                points=[i+2 for i in range(len(after)-1) if after[i]==prior_anchor and after[i+1] and after[i+1][0]=="operator" and norm(after[i+1][1])==norm(saved[1])]
+                if len(points)==1:
+                    with open_store(work) as st:
+                        receipt=st.db.execute("SELECT s.status FROM dispatches d JOIN steps s ON d.run_id=s.run_id AND s.action='wechat.inbox_send' WHERE d.mode='adb' AND d.request_id=?",(request_id(device,account,name,saved[0]),)).fetchone()
+                    if receipt and receipt[0]=="submitted":boundary=points[0]
+        if boundary is None:
+            if not badge:return "uncertain",0
+            # Exact red badge was verified before entering this exact chat.
+            # Do not infer which old messages are unread: use only the trailing
+            # customer turn, with a readable operator boundary, as a candidate.
+            turn=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get("speaker")=="operator" and text_anchor(rows[i]) is not None),None)
+            if turn is None or turn>=len(rows) or any(r.get("speaker")!="customer" for r in rows[turn:]):return "uncertain",0
+            boundary=turn
+        tail=rows[boundary:]
+        if not tail:return "unchanged",0
+        if rows[-1].get("speaker")=="operator":
+            save();return "operator_latest",0
+        if not any(r.get("speaker")=="customer" and message_shape(r) is not None for r in tail):return "uncertain",0
+        state=db.execute("SELECT state FROM unread WHERE device=? AND account=? AND name=?",sk[:3]).fetchone()
+        if state and state[0] in {"handoff","send_unknown"}:
+            save();return "manual",0
+        # Fresh unique evidence after the explicit watch baseline supersedes
+        # an old reopened/manual draft, but never an unknown or handed-off send.
+        db.execute("UPDATE customer_context SET refresh_required=1 WHERE device=? AND account=? AND name=?",sk[:3])
+        db.execute("INSERT INTO unread VALUES(?,?,?,?,?,?) ON CONFLICT(device,account,name) DO UPDATE SET count=NULL,state='needs_review',seen=excluded.seen",(*sk[:3],None,"needs_review",now))
+        save();return "new",1
+
+
 def action(phone, launch, settings, device):
-    def run(ctx, *, account):
+    def run(ctx, *, account, watch_target=None, watch_key=None):
+        if getattr(phone,"keyboard_visible",lambda:None)() is True:
+            from .wechat_context_visual import ime_preflight
+            ime_preflight(phone,settings,watch_target)
         work = ctx.output_dir.parent.parent
         names = scope(work, device, account)
         if not names or account != settings.get("profile", "main"):
             raise ValueError("Missing WeChat customer scope")
         visual = settings.get("search_mode") == "windows_ocr"
+        if watch_target is not None:
+            if not visual or tuple(names)!=(watch_target,) or not isinstance(watch_key,str) or not watch_key:
+                raise ValueError("Missing dedicated watch scope")
+            try:
+                from .wechat_context_visual import read
+                data=read(phone,ctx,launch,account,watch_target,settings,max_screens=1,prefer_search=True,stay=True,verify_unread=True)
+            except (LayoutUnavailable,ImportError):
+                return RecoverableLayout(count=0,screens=0,partial=1,unsupported=1)
+            state,count=watch_observe(work,device,account,watch_target,watch_key,data)
+            return {"count":count,"screens":1,"partial":int(state in {"uncertain","baseline"}),"watch_state":state,"native_jump":0}
         jumped = False
         try:
             if visual:

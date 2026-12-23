@@ -2,6 +2,9 @@
 [device]
 alias = "lab"
 driver = "mock"
+# Optional existing persona name for this phone; otherwise use the common default.
+# reply_profile = "客服 A"
+# label = "前台手机"
 adb_path = "adb"
 serial = ""
 # Optional exact instance name of this paired wireless debug service.

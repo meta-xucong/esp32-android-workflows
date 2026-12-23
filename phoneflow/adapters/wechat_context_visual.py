@@ -1,9 +1,13 @@
 """Read only the selected WeChat chat's currently visible text bubbles."""
 from collections import Counter
 from ..device.android import LayoutUnavailable
-from ..device.commands import CommandTimeout
+from ..device.commands import CommandTimeout,PhoneOwnerActive
 from .wechat_inbox_visual import PKG, button, REGIONS
 from . import wechat_message_meta as meta
+
+
+# Native WeChat uses multiple exact chat activity names across phone builds.
+CHAT_ACTIVITIES={b"com.tencent.mm.ui.chatting.ChattingUI",b"com.tencent.mm.ui.chatting.variants.ChattingMainUI"}
 
 
 def title_matches(lines,name):
@@ -293,7 +297,96 @@ def select_point(name, lines, refine, w,h):
     return groups[0][-1] if len(groups)==1 else None
 
 
-def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view=None):
+def embedded_composer(footer,w,h,buf):
+    """Prove this LauncherUI is a chat, rather than a list or search page."""
+    from .wechat_inbox_visual import TABS
+    if len({t for t,_ in footer if t in TABS})>=3:return False
+    if any("按住" in t.replace(" ","") and ("转文字" in t.replace(" ","") or "说话" in t.replace(" ","")) for t,_ in footer):return True
+    valid=0
+    for yy in (.956,.968,.98):
+        line=[rgb(buf,w,round(w*x),round(h*yy)) for x in (.19,.25,.32,.39,.46,.53,.60,.67,.74)]
+        edge=rgb(buf,w,round(w*.125),round(h*yy))
+        if max(max(c) for c in line)-min(min(c) for c in line)<=18 and max(abs(a-b) for a,b in zip(line[4],edge))>=7:valid+=1
+    return valid>=2
+
+
+def editor_empty_pixels(w,h,buf,ime_top):
+    """Conservative visual support for an empty WeChat composer above IME.
+    Text/green Send control or uncertain geometry must never authorize Back.
+    """
+    if not (.35*h<ime_top<.88*h):return False
+    from collections import Counter
+    def at(x,y):return rgb(buf,w,round(x),round(y))
+    # Exclude corners, emoji and cursor edge. Verify a uniform editor field.
+    ys=range(round(ime_top-.047*h),round(ime_top-.023*h),max(1,round(h/1200)))
+    xs=range(round(.15*w),round(.71*w),max(1,round(w/600)))
+    colors=Counter(at(x,y) for y in ys for x in xs)
+    if not colors:return False
+    base,_=colors.most_common(1)[0];total=sum(colors.values())
+    if max(base)-min(base)>18:return False
+    # Any contrasting neutral glyphs inside the edit field prevent dismissal;
+    # a thin green caret alone is allowed.
+    dark_or_light=sum(n for c,n in colors.items() if max(abs(v-b) for v,b in zip(c,base))>28
+                      and not (c[1]>c[0]+28 and c[1]>c[2]+28))
+    if dark_or_light>max(2,total*.001):return False
+    right=[at(x,y) for y in range(round(ime_top-.063*h),round(ime_top-.006*h),4)
+           for x in range(round(.81*w),round(.98*w),4)]
+    # Green filled Send button is a clear manual draft, even if OCR missed it.
+    if not right or sum(g>r+35 and g>b+35 and g>100 for r,g,b in right)>.01*len(right):return False
+    # The right slot needs a contrasting native add/control glyph rather
+    # than an arbitrary blank area above an unrelated keyboard.
+    contrast=sum(max(c)-min(c)<25 and abs(sum(c)/3-sum(base)/3)>60 for c in right)
+    return contrast>=max(6,len(right)*.004)
+
+
+def ime_preflight(phone,settings=None,target=None):
+    """Leave configured IME untouched. Dismiss only a verified empty editor."""
+    visible=getattr(phone,"keyboard_visible",lambda:None)
+    if visible() is not True:return
+    from .wechat import expected_android_user
+    expected=expected_android_user(settings or {})
+    try:instance=phone.focused_component(PKG)
+    except (LayoutUnavailable,AttributeError):raise PhoneOwnerActive
+    if expected is None or not isinstance(instance,tuple) or instance[0]!=expected:raise PhoneOwnerActive
+    if instance[1] not in CHAT_ACTIVITIES|{b"com.tencent.mm.ui.LauncherUI",b"com.tencent.mm.plugin.fts.ui.FTSMainUI"}:raise PhoneOwnerActive
+    def empty():
+        from .wechat_views import visible as app_nodes,editor
+        try:
+            tree=phone.layout(timeout=3)
+            focused=[n for n in app_nodes(tree) if editor(n) and n.get("focused")=="true"]
+            if len(focused)==1:
+                field=focused[0]
+                if field.get("password")=="true":return False
+                if field.get("text") is not None:
+                    return not field.get("text").strip()
+            if focused:return False
+        except (LayoutUnavailable,CommandTimeout,AttributeError,TypeError):pass
+        # OCR fallback is restricted to the actual editor strip; no chat
+        # message body, notifications, or keyboard suggestions are read.
+        try:
+            from ..device.windows_ocr import locations,pixels
+            top=phone.ime_top()
+            if top is None:return False
+            png=phone.capture(PKG);w,h,buf=pixels(png,4)
+            if not (.35*h<top<.88*h):return False
+            if instance[1] not in CHAT_ACTIVITIES:
+                if instance[1]!=b"com.tencent.mm.ui.LauncherUI" or not target:return False
+                if not (title_matches(locations(png,(.27,.039,.46,.052),4,"en-US"),target)
+                        or title_matches(locations(png,(.12,.02,.76,.105),4),target)):return False
+            region=(.12,max(0,(top-.063*h)/h),.86,.057)
+            labels=locations(png,region,4)
+            if any(t.strip() for t,_ in labels):return False
+            return editor_empty_pixels(w,h,buf,top)
+        except (LayoutUnavailable,CommandTimeout,AttributeError,ValueError,IndexError,ImportError):return False
+    if not empty():raise PhoneOwnerActive
+    phone.guard_call(force=True)
+    if phone.focused_component(PKG)!=instance or visible() is not True or not empty():raise PhoneOwnerActive
+    phone.key("BACK");phone.pause(.45)
+    if phone.focused_component(PKG)!=instance or visible() is not False:raise PhoneOwnerActive
+
+
+def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view=None,prefer_search=False,stay=False,verify_unread=False):
+    ime_preflight(phone,settings,name)
     from ..device.windows_ocr import locations,pixels
     def screenshot():
         png=phone.capture(PKG)
@@ -302,13 +395,75 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
     def ocr(png,region,language="zh-Hans-CN"):
         return locations(png,region,min(4,ctx.control.remaining()),language)
     def title(png):
+        # On some WeChat builds, ChattingUI is embedded inside LauncherUI.
+        # Distinguish that verified composer from the search query and list.
+        try:user,activity=phone.focused_component(PKG)
+        except LayoutUnavailable:return False
+        if expected is not None and user!=expected:return False
+        if activity not in CHAT_ACTIVITIES:
+            if activity!=b"com.tencent.mm.ui.LauncherUI":return False
+            try:phone.require_focus(PKG,activity="LauncherUI")
+            except LayoutUnavailable:return False
+            footer=ocr(png,(0,.89,1,.11))
+            try:
+                ww,hh,buf=pixels(png,min(4,ctx.control.remaining()))
+                if not embedded_composer(footer,ww,hh,buf):return False
+            except (LayoutUnavailable,ValueError,IndexError):return False
         return title_matches(ocr(png,(.27,.039,.46,.052),"en-US"),name) or title_matches(
             ocr(png,(.12,.02,.76,.105),"zh-Hans-CN"),name)
-    launch(ctx,account=account)
-    phone.pause(.7)
     searched=False
-    png,w,h,data=screenshot()
-    if not title(png):
+    native_unread=False
+    current=None
+    # Main Android user and the exact chat title must both match. Relaunching
+    # an already verified chat can disturb the launcher/clone chooser and
+    # consume the watch's latest viewport. A clone cannot take this shortcut.
+    from .wechat import expected_android_user
+    expected=expected_android_user(settings or {})
+    if expected is not None:
+        try:
+            focused=phone.focused_component(PKG)
+            if focused==(expected,b"com.tencent.mm.ui.transmit.SendAppMessageWrapperUI"):
+                from .wechat import restore_sent_dialog
+                restore_sent_dialog(phone,name,go_home=False,expected_user=expected)
+                focused=phone.focused_component(PKG)
+            if focused[0]==expected:
+                # Reuse the actual correct instance on any page. The verified
+                # list recovery below decides what is safe to do next.
+                current=screenshot()
+        except LayoutUnavailable:
+            pass
+    if current is None:
+        launch(ctx,account=account)
+        phone.pause(.7)
+        current=screenshot()
+    png,w,h,data=current
+    if expected is not None and phone.focused_component(PKG)[0]!=expected:raise LayoutUnavailable
+    verified_chat=title(png)
+    # A nonempty manual editor also blocks automation when the IME is hidden.
+    # Only the chat's bottom-right Send control, never a list message, counts.
+    instance=phone.focused_component(PKG);activity=instance[1]
+    embedded=False
+    if activity==b"com.tencent.mm.ui.LauncherUI" and not verified_chat:
+        footer=ocr(png,(0,.89,1,.11))
+        try:embedded=embedded_composer(footer,w,h,data)
+        except (ValueError,IndexError):embedded=False
+    if activity in CHAT_ACTIVITIES or verified_chat or embedded:
+        footer=ocr(png,(.72,.89,.28,.11))
+        if any(t=="发送" and x>w*.73 and y>h*.9 for t,(x,y) in footer):raise PhoneOwnerActive
+    if not verified_chat:
+        if activity in CHAT_ACTIVITIES or embedded:
+            if phone.keyboard_visible() is not False:raise PhoneOwnerActive
+            phone.guard_call(force=True)
+            if phone.focused_component(PKG)!=instance:raise LayoutUnavailable
+            if embedded:
+                # The host activity can also display the list, so re-verify
+                # a fresh composer geometry before the one safe Back.
+                p2,w2,h2,d2=screenshot()
+                footer2=ocr(p2,(0,.89,1,.11))
+                if not embedded_composer(footer2,w2,h2,d2):raise LayoutUnavailable
+                if any(t=="发送" and x>w2*.73 for t,(x,y) in footer2):raise PhoneOwnerActive
+            phone.key("BACK");phone.pause(.5)
+            png,w,h,data=screenshot()
         from .wechat_inbox_visual import recover_list
         def confirmed_list(png,w,h,data):
             return recover_list(phone,ctx,png,w,h,data)
@@ -334,7 +489,7 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
                 if pt is not None:return pt
             return None
         pt=find_on_view()
-        if pt is None:
+        if pt is None and not prefer_search:
             # A returning conversation can lose its unread badge and be off-screen.
             # Search known list viewports before using an IME-dependent search field.
             for direction in (1,1,1,-1,-1,-1,-1):
@@ -356,6 +511,14 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
             searched=True
         else:
             phone.require_focus(PKG,activity="LauncherUI")
+            if phone.keyboard_visible() is True:raise PhoneOwnerActive
+            if verify_unread:
+                # A unique exact title and badge on the same verified list row
+                # gives independent new-message evidence even after OCR drift.
+                from .wechat_inbox_visual import red_boxes,page_matches
+                marks=red_boxes(w,h,data,(.073,.08,.178,.88))
+                hits=page_matches([name],[(name,pt)],marks,w,h).get(name,[])
+                native_unread=len(hits)==1 and hits[0][0] is True
             phone.tap(*pt)
         phone.pause(.7)
         png,w,h,data=screenshot()
@@ -391,6 +554,7 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
         try:return extract(ow,oh,ocr(older_png,(.10,.12,.80,.825)),older_data)
         except TimeoutError:return None
     result=collect_history(messages,missed,fetch_older,max_screens=max_screens)
+    if verify_unread:result["verified_unread_badge"]=native_unread
     if not restorable:return result
     # Return to the latest area after our own bounded older-page gestures;
     # don't issue extra verification captures or press into another app.
@@ -403,6 +567,8 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
             # Optional viewport restoration cannot discard already read text
             # or authorize guessed recovery gestures.
             return result
+    if stay:
+        return result
     phone.key("BACK")
     phone.pause(.4)
     if searched:

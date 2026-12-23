@@ -61,9 +61,12 @@ def convert(phone,w,h,data,top,bottom,name):
     raise LayoutUnavailable
 
 
-def capture(phone,ctx,launch,account,name,settings,current):
-    idx=attachment_index(current,"voice")
+def capture(phone,ctx,launch,account,name,settings,current,*,selected=None):
+    idx=attachment_index(current,"voice",selected)
     if idx is None:raise LayoutUnavailable
+    if selected is not None:
+        from .wechat_media import media_choices
+        if not any(c["index"]==idx and c["kind"]=="voice" for c in media_choices(current)):raise LayoutUnavailable
     start=current.get("current_view_start",0);answers=[]
     def latest(w,h,data,messages,missed,regions):
         if messages!=current["messages"][start:] or missed!=current.get("unclassified_lines",0):raise LayoutUnavailable

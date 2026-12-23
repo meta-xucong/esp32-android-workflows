@@ -120,6 +120,13 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(events,["release","model","acquire"])
         self.assertFalse(p.taps)
 
+    def test_wechat_customer_recovery_never_dismisses_existing_owner_keyboard(self):
+        from phoneflow.device.commands import PhoneOwnerActive
+        p=Mock();p.control=Control(run_timeout=90);p.keyboard_visible.return_value=True
+        provider=Mock();cap=Mock()
+        with self.assertRaises(PhoneOwnerActive):r.ScreenRecovery(p,Path("."),provider=provider,capture=cap)("wechat.inbox_scan",LayoutUnavailable())
+        p.key.assert_not_called();p.tap.assert_not_called();cap.assert_not_called();provider.complete.assert_not_called()
+
     def test_keyboard_dismiss_only_when_visible_and_same_activity(self):
         p=Phone(page(["editor"],editor=True))
         p.keyboard_visible=Mock(side_effect=[True,True,False])

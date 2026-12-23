@@ -35,9 +35,11 @@ def run(config, alias, *, seconds, interval, stop=None):
         raise ValueError("Positive duration and interval required")
     settings, serial, service = binding(config, alias)
     limit = settings.get("execution", {}).get("call_timeout_s", 10)
-    wait = recovery_seconds(settings, default=0) if service else 0
+    from .resident_keepalive import wireless_ready
+    wait = recovery_seconds(settings, default=0) if wireless_ready(settings,serial,service) else 0
     control = Control(run_timeout=seconds, call_timeout=min(limit, 4), stop=stop)
-    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
+    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
     key = settings["_lock_key"]
     owner, foreground = Foreground("keepalive/" + key), Foreground(key)
     if not owner.try_acquire():

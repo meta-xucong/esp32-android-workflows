@@ -31,7 +31,8 @@ def make_spec(work,config,alias,scope,auto=None):
         scope=records.text(scope,80)
     spec={"kind":"wechat","task":None,"name":"微信客服值守（仅拟稿）","mode":"adb","device":alias,
           "identity":device,"account":account,"names":list(names),"config":str(Path(config).resolve()),
-          "knowledge_scope":scope}
+          "knowledge_scope":scope,"reply_profile":settings.get("device",{}).get("reply_profile")}
+    spec["resolved_reply_profile"]=wechat_reply.select_profile(work,spec["reply_profile"]).get("name")
     if auto is not None:
         if not isinstance(auto,dict):raise ValueError("自动发送范围不完整")
         dynamic=auto.get("mode")=="dynamic"
@@ -60,9 +61,17 @@ def make_spec(work,config,alias,scope,auto=None):
 def unchanged(work,spec):
     settings,serial,service,device,account,names=binding(work,spec["config"],spec["device"])
     allowed=settings.get("apps",{}).get("wechat",{}).get("allowed_recipients",[])
-    if device!=spec["identity"] or account!=spec["account"] or list(names)!=spec["names"] or any(n not in allowed for n in spec.get("auto",{}).get("targets",[])):
+    if device!=spec["identity"] or account!=spec["account"] or list(names)!=spec["names"] or settings.get("device",{}).get("reply_profile")!=spec.get("reply_profile") or any(n not in allowed for n in spec.get("auto",{}).get("targets",[])):
         from .scheduler import ScopeChanged
         raise ScopeChanged("客服范围、账号或设备已变化，请暂停并重建计划")
+    if "resolved_reply_profile" in spec:
+        try:resolved=wechat_reply.select_profile(work,spec.get("reply_profile")).get("name")
+        except LookupError:
+            from .scheduler import ScopeChanged
+            raise ScopeChanged("客服人设已变化，请重新选择")
+        if resolved!=spec["resolved_reply_profile"]:
+            from .scheduler import ScopeChanged
+            raise ScopeChanged("客服人设已变化，请重新选择")
     return settings,serial,service
 
 def make_resume_spec(sch,previous_id,target):
@@ -189,6 +198,8 @@ def do_phone(work,spec,stop,seconds,*,target=None):
     settings,_,_=unchanged(work,spec)
     args={"account":spec["account"]}
     if target is not None:args["target"]=target
+    elif (len(spec["names"])==1 and spec.get("auto") and settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"):
+        args.update(watch_target=spec["names"][0],watch_key=str(spec.get("activated_at") or spec["start"]))
     step={"id":"read","action":"wechat.inbox_context" if target is not None else "wechat.inbox_scan","args":args}
     snap={"wechat_inbox_identity":spec["identity"],"flow":{"version":1,
           "name":"wechat_inbox_context" if target is not None else "wechat_inbox_scan",
@@ -198,6 +209,9 @@ def do_phone(work,spec,stop,seconds,*,target=None):
     if result.get("reason")=="PhoneCallActive":
         from ..device.commands import PhoneCallActive
         raise PhoneCallActive
+    if result.get("reason")=="PhoneOwnerActive":
+        from ..device.commands import PhoneOwnerActive
+        raise PhoneOwnerActive
     rid=result.get("run_id")
     with open_store(work) as db:
         row=db.db.execute("SELECT status,output FROM steps WHERE run_id=? AND step_id='read'",(rid,)).fetchone()
@@ -299,7 +313,15 @@ def drive(sch,run,provider):
             if item["state"] in {"send_unknown","handoff","reopened"} or item["seen"]<activated:continue
             if item["seen"]<seen_since:
                 prior=wx.get_context(sch.work,spec["identity"],spec["account"],item["name"])
-                if prior and prior.get("draft") and not prior.get("draft_stale") and not prior.get("refresh_required"):continue
+                if prior and prior.get("draft") and not prior.get("draft_stale") and not prior.get("refresh_required"):
+                    if not wx.automatic_intent(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],run["plan"],run["epoch"]):continue
+                    retry_state=sch.retry_state(run,item["name"],prior["revision"])
+                    if retry_state in {"submitted","unknown"}:
+                        wx.finish(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],retry_state)
+                        continue
+                    if retry_state=="exhausted":
+                        wx.review_reason(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],"自动补发次数或本次发送总量已达上限，请核对后处理")
+                        continue
                 if prior and prior.get("review_reason"):
                     reason=prior["review_reason"];prefix="待核实事实："
                     if not (reason.startswith(prefix) and spec.get("knowledge_scope") and knowledge.operation(
@@ -310,16 +332,29 @@ def drive(sch,run,provider):
         candidates.sort(key=lambda item:(item["seen"],item["name"]))
         if not candidates:
             if not scan_found:return "partial","本轮扫描未完成或界面无法读取，保留原待办。"
+            if isinstance(scan_found,dict) and scan_found.get("watch_state"):
+                reason={"baseline":"已建立指定联系人最新消息基线，不回复历史消息。","uncertain":"指定联系人已定位，但新旧消息无法可靠比对，保留待办。","manual":"指定联系人出现新消息，当前人工/未知提交状态阻止自动回复。"}.get(scan_found["watch_state"],"已核对指定联系人最新会话，没有新增待回复消息。")
+                return "partial",reason
             if isinstance(scan_found,dict) and scan_found.get("partial"):
                 return "partial","已完成有限范围扫描，未发现指定会话的新未读；未扫区域不作判断。"
             return "partial","本轮扫描已完成，没有新增待处理会话。"
-    profiles=records.preferences(sch.work,"profiles",{})["profiles"]
-    profile=next((p for p in profiles if p.get("default")),{})
-    profile={k:v for k,v in profile.items() if k not in {"memory","revision"}}
-    used=0; drafted=0; review=0; commits={"submitted":0,"unknown":0,"not_submitted":0}
+    profile=wechat_reply.select_profile(sch.work,spec.get("reply_profile"))
+    used=0; drafted=0; resumed=0; review=0; commits={"submitted":0,"unknown":0,"not_submitted":0}
+    def submit_candidate(name,current,answer,refs,*,retry=False):
+        if stop.is_set():return False
+        if spec.get("wake_on_due") and not action_ready_for_plan(sch,run,stop):return False
+        grant=sch.reserve_send(run,name,current["revision"],answer["text"],reply_kind=answer.get("reply_kind"),refs=refs,
+                               auto_eligible=answer.get("auto_eligible") is True,**({"retry":True} if retry else {}))
+        if not grant:return False
+        state="unknown"
+        try:state=send_approved(sch,run,name,current["revision"],answer["text"],stop,deadline-time.monotonic())
+        finally:
+            sch.record_send(grant,state)
+            if state=="unknown":wx.finish(sch.work,spec["identity"],spec["account"],name,current["revision"],state)
+            commits[state]+=1
+        return True
     for item in candidates[:spec["max_items"]]:
         if stop.is_set():raise Cancelled()
-        if used>=spec["max_calls"]:break
         if item["state"] in {"send_unknown","handoff","reopened"}:continue
         # Visual unread candidates are always provisional. The context reader
         # independently opens only the exact name and verifies the chat title.
@@ -331,8 +366,17 @@ def drive(sch,run,provider):
         if resume and (not current or current["revision"]!=resume["revision"] or current["draft"]!=resume["draft"]
                        or current["draft_stale"] or current["refresh_required"]):
             return "partial","复核后原上下文已变化，不能自动提交旧稿。"
-        if (not current or current.get("handling_state") in {"send_unknown","handoff","no_reply","handled","reopened"} or current.get("refresh_required")
-                or not resume and current.get("draft") and not current.get("draft_stale")):continue
+        if not current or current.get("handling_state") in {"send_unknown","handoff","no_reply","handled","reopened"} or current.get("refresh_required"):continue
+        if current.get("messages") and current["messages"][-1].get("speaker")=="operator":
+            wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],"末条是己方发言，未发现新的客户发言")
+            continue
+        if not resume and current.get("draft") and not current.get("draft_stale"):
+            intent=wx.automatic_intent(sch.work,spec["identity"],spec["account"],name,current["revision"],run["plan"],run["epoch"])
+            if intent and wechat_reply.customer_text_ready(current):
+                answer={"text":current["draft"],"reply_kind":intent.get("reply_kind"),"auto_eligible":True}
+                if submit_candidate(name,current,answer,current["knowledge_refs"],retry=True):resumed+=1
+            continue
+        if used>=spec["max_calls"]:continue
         reason=current.get("review_reason","")
         if reason:
             prefix="待核实事实："
@@ -355,38 +399,34 @@ def drive(sch,run,provider):
             sch.commit(run,lambda:wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],why))
             review+=1
             continue
+        fresh=bool(resume) or not before or before["revision"]!=current["revision"]
+        if not fresh and not resume and (since is not None or (before and not before.get("draft") and activated<=item["seen"]<scan_started)) and sch.unclaimed_context(run,name,current["revision"]):
+            from ..storage import open_store
+            from ..console.wechat_inbox import request_id
+            with open_store(sch.work) as db:
+                fresh=not db.dispatched("adb",request_id(spec["identity"],spec["account"],name,current["revision"]))
+        eligible=bool(auto and fresh and wechat_reply.customer_text_ready(current) and not answer.get("unconfirmed_facts")
+                      and ((auto.get("mode")=="dynamic" and answer.get("auto_eligible") is True and answer.get("reply_kind") in wechat_reply.REPLY_KINDS)
+                           or (auto.get("mode")!="dynamic" and answer["text"] in auto.get("texts",[]))))
+        # Persist authorization intent *with* the original AI draft. A temporary
+        # lock, device disconnect or pre-dispatch failure must not turn it into
+        # an ordinary forever-pending draft. Manual edits clear this intent.
+        intent={"plan":run["plan"],"epoch":run["epoch"],"reply_kind":answer.get("reply_kind")} if eligible else None
         def save():
             unchanged(sch.work,spec)
             latest=wx.get_context(sch.work,spec["identity"],spec["account"],name)
             if not latest or latest["revision"]!=current["revision"] or latest.get("draft")!=current.get("draft"):
                 raise records.StaleRevision
-            wx.save_draft(sch.work,spec["identity"],spec["account"],name,current["revision"],answer["text"],refs,expected_draft=current["draft"])
+            wx.save_draft(sch.work,spec["identity"],spec["account"],name,current["revision"],answer["text"],refs,expected_draft=current["draft"],auto_intent=intent)
+            if answer.get("unconfirmed_facts"):
+                keys=answer["unconfirmed_facts"]
+                wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],"待核实事实："+ "、".join(keys))
         sch.commit(run,save)
         drafted+=1
-        fresh=bool(resume) or not before or before["revision"]!=current["revision"]
-        if not fresh and not resume and (since is not None or (before and not before.get("draft") and activated<=item["seen"]<scan_started)) and sch.unclaimed_context(run,name,current["revision"]):
-            # An interrupted read may consume the phone's unread badge before
-            # a draft exists. The original pending record plus an unclaimed
-            # revision is eligible; actual send still rechecks global dispatch.
-            from ..storage import open_store
-            from ..console.wechat_inbox import request_id
-            with open_store(sch.work) as db:
-                fresh=not db.dispatched("adb",request_id(spec["identity"],spec["account"],name,current["revision"]))
-        last_customer=wechat_reply.customer_text_ready(current)
-        if not stop.is_set() and spec.get("auto") and fresh and last_customer:
-            # A model may finish after the screen locks. Avoid consuming a send grant
-            # merely because the authorized wake/unlock is not currently available.
-            if spec.get("wake_on_due") and not action_ready_for_plan(sch,run,stop):
-                continue
-            grant=sch.reserve_send(run,name,current["revision"],answer["text"],reply_kind=answer.get("reply_kind"),refs=refs,auto_eligible=answer.get("auto_eligible") is True)
-            if grant:
-                state="unknown"
-                try:state=send_approved(sch,run,name,current["revision"],answer["text"],stop,deadline-time.monotonic())
-                finally:
-                    sch.record_send(grant,state)
-                    commits[state]+=1
-    remaining=drafted-sum(commits.values())
+        if eligible:submit_candidate(name,current,answer,refs)
+    remaining=max(0,drafted+resumed-sum(commits.values()))
     reason=f"本轮拟稿 {drafted} 条，需补充或核对 {review} 条"
+    if resumed:reason+=f"，接续未提交草稿 {resumed} 条"
     if spec.get("auto"):
         reason+=f"；已提交 {commits['submitted']} 条，结果未知 {commits['unknown']} 条，未提交 {commits['not_submitted']} 条，未自动提交的草稿 {remaining} 条。"
     else:reason+="；草稿留待人工查看，不自动发送。"

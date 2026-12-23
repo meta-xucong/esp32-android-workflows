@@ -47,7 +47,7 @@ def launch_settings(work, key):
 
 
 def normalize(raw, *, allowed=None):
-    if (not isinstance(raw, dict) or set(raw) - {"id", "title", "enabled", "double_ms", "slots"}
+    if (not isinstance(raw, dict) or set(raw) - {"id", "title", "enabled", "double_ms", "slots","routing"}
             or type(raw.get("enabled")) is not bool):
         raise RequestError("请使用开发板配置表单。")
     uid = board_id(raw.get("id"))
@@ -61,8 +61,11 @@ def normalize(raw, *, allowed=None):
         raise RequestError("请选择 1 至 12 个可用的只读预设或模板。")
     if len(set(slots)) != len(slots):
         raise RequestError("同一任务只需添加一次。")
-    return dict(id=uid, title=text(raw.get("title", uid), 40), enabled=raw["enabled"],
-                double_ms=delay, slots=list(slots))
+    result=dict(id=uid,title=text(raw.get("title",uid),40),enabled=raw["enabled"],double_ms=delay,slots=list(slots))
+    if "routing" in raw:
+        from .board_routing import stored
+        result["routing"]=stored(raw["routing"])
+    return result
 
 
 class Profiles:
@@ -90,7 +93,9 @@ class Profiles:
             if remove:
                 rows.pop(uid, None)
             else:
-                rows[uid] = normalize(raw, allowed=choices(self.work))
+                updated=dict(raw)
+                if "routing" not in updated and "routing" in rows.get(uid,{}):updated["routing"]=rows[uid]["routing"]
+                rows[uid] = normalize(updated, allowed=choices(self.work))
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.path.with_suffix(".tmp-" + uuid4().hex)
             try:

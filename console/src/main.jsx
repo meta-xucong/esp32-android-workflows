@@ -6,6 +6,7 @@ import "./boards.css";
 import "./easy.css";
 import "./phone.css";
 import "./assistant.css";
+import "./light-tech.css";
 
 createRoot(document.getElementById("root")).render(
     <React.StrictMode>

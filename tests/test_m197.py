@@ -148,6 +148,9 @@ class Panel(TestCase):
         self.assertNotIn("项目讨论组", str(result))
         self.server.local.access.require_connection.side_effect = AccessError("offline", "未连接")
         self.assertEqual(self.req()[0], 409)
+        code, saved=self.req("?id="+job["id"]+"&offline=1")
+        self.assertEqual(code,200);self.assertFalse(saved["items"]);self.assertNotIn("项目讨论组",str(saved))
+        self.assertEqual(self.req("?offline=1")[0],409)
         self.assertEqual(self.req(body={"operation": "pause"})[0], 409)
 
     def test_same_alias_reconfigured_cannot_access_old_tasks(self):

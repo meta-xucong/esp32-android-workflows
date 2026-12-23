@@ -7,7 +7,7 @@ from . import local, ownership, runtime
 from .adapters import wechat
 from .adapters.douyin_live import Douyin
 from .adapters.xhs_live import Xiaohongshu
-from .device.android import Android
+from .device.android import Android, SerialBoundTcp
 from .device.commands import Control
 from .device.queue import Foreground
 from .runner import Action
@@ -96,20 +96,24 @@ def recovery_seconds(settings, *, default=15):
 
 
 def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None,
-            expected_binding=None, reserved_id=None, reference_check=None):
+            expected_binding=None, reserved_id=None, reference_check=None,expected_profiles=None):
     settings, serial, service = binding(config, alias)
     if expected_binding is not None and expected_binding != settings["_binding"]:
         raise runtime.DeviceMismatch
+    # Freeze logical account identities, not account contents, credentials or
+    # device-specific UI parameters. New runs can never inherit another
+    # device or a subsequently changed app account for a resume/repair.
+    profiles={key:settings.get("apps",{}).get(key,{}).get("profile",default)
+              for key,default in (("wechat","main"),("xhs","current"),("douyin","current"))}
+    if expected_profiles is not None and expected_profiles!=profiles:raise runtime.DeviceMismatch
     if snapshot is not None and run_id is None and permit is None:
-        # Keep only configured account aliases. Never copy app settings or allowed recipients.
-        profiles = {key: value["profile"] for key, value in settings.get("apps", {}).items()
-                    if isinstance(value, dict) and isinstance(value.get("profile"), str)}
-        snapshot = {**snapshot, "source_profiles": profiles}
+        snapshot={**snapshot,"source_profiles":profiles}
     limits = settings.get("execution", {})
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
     wait = recovery_seconds(settings)
-    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
+    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
     from .adapters.wechat_inbox import identity
     device = identity(settings["_binding"], settings.get("apps", {}).get("wechat", {}))
     if service and snapshot is not None and (snapshot.get("wechat_inbox_identity") == device or
@@ -145,6 +149,6 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
         recover_screen=ScreenRecovery(phone,work_dir,foreground=foreground),
         build_actions=actions,
         control=control, foreground=foreground, permit=permit, part=part,
-        binding=settings["_binding"],
-        recover_device=(lambda: phone.reconnect_once(wait)) if wait and service and not permit else None,
+        binding=settings["_binding"], profiles=profiles,
+        recover_device=(lambda: phone.reconnect_once(wait)) if wait and not permit and (service or isinstance(getattr(phone,"transport",None),SerialBoundTcp)) else None,
     )

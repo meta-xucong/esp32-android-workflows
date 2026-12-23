@@ -19,6 +19,46 @@ def bound_service(serial):
     return match[1] if match else None
 
 
+class SerialBoundTcp:
+    """Pin a legacy TCP connection to the configured physical phone."""
+    supports_android_call_query = True
+
+    def __init__(self, path, endpoint, usb_serial):
+        self.path, self.endpoint, self.usb_serial = path, endpoint, usb_serial
+        self.transport = None
+
+    def run(self, args, control, *, stdin=None):
+        if self.transport is None:
+            rows = Process(self.path).run(("devices", "-l"), control).output
+            matches = []
+            for line in rows.decode("utf-8", "replace").splitlines():
+                fields = line.split()
+                if len(fields) >= 3 and fields[:2] == [self.endpoint, "device"]:
+                    matches.extend(f.split(":", 1)[1] for f in fields[2:]
+                                   if re.fullmatch(r"transport_id:[0-9]+", f))
+            if len(matches) != 1:
+                raise DeviceOffline
+            transport = Process(self.path, "-t", matches[0])
+            actual = transport.run(("shell", "getprop", "ro.serialno"), control).output
+            if actual.decode("utf-8", "replace").strip() != self.usb_serial:
+                raise DeviceOffline
+            self.transport = transport
+        try:
+            return self.transport.run(args, control, stdin=stdin)
+        except DeviceOffline:
+            self.transport = None
+            raise
+
+    def reset(self):
+        self.transport = None
+
+
+def configured_transport(path, serial, *, wireless_service=None, usb_serial=None):
+    if usb_serial and not wireless_service and re.search(r":\d+$", serial):
+        return SerialBoundTcp(path, serial, usb_serial)
+    return Process(path, "-s", serial)
+
+
 def authorized_endpoint(service, services, devices):
     """Use one exact configured wireless instance already online in the local ADB server."""
     endpoints = set()
@@ -73,7 +113,7 @@ class Android:
         self._call_state=None
 
     @classmethod
-    def adb(cls, path, serial, control, *, wireless_service=None):
+    def adb(cls, path, serial, control, *, wireless_service=None, usb_serial=None):
         def host(*args, until=None):
             budget = control
             if until is not None:
@@ -108,12 +148,29 @@ class Android:
                     control.metrics["wireless_rebindings"] += 1
                     return
             elif re.fullmatch(r"[\d.]+:\d+", serial):
-                host("connect", serial)
+                until = time.monotonic() + seconds if seconds else None
+                delay = .35
+                while True:
+                    try:
+                        host("connect", serial, until=until)
+                        if isinstance(phone.transport, SerialBoundTcp):
+                            phone.transport.reset()
+                            if until is not None:
+                                budget = copy(control)
+                                budget.call_timeout = min(control.call_timeout, max(.01, until - time.monotonic()))
+                                phone.transport.run(("get-state",), budget)
+                        return
+                    except CommandError:
+                        if until is None or time.monotonic() >= until:
+                            raise DeviceOffline from None
+                        control.pause(min(delay, max(0, until - time.monotonic())))
+                        delay = min(2, delay * 2)
             else:
                 control.metrics["host_calls"] += 1
                 Process(path, "-s", serial).run(("reconnect",), control)
 
-        phone = cls(Process(path, "-s", serial), control, reconnect)
+        phone = cls(configured_transport(path, serial, wireless_service=wireless_service,
+                                         usb_serial=usb_serial), control, reconnect)
         return phone
 
     def reconnect_once(self, seconds=0):
@@ -257,6 +314,13 @@ class Android:
         data=self.shell("dumpsys","input_method")
         states=re.findall(rb"\bmInputShown=(true|false)\b",data)
         return states[0]==b"true" if states and len(set(states))==1 else None
+
+    def ime_top(self):
+        """Native window inset, not a guessed keyboard height."""
+        data=self.shell("dumpsys","window")
+        matches=re.findall(rb"type=ime frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\][^\r\n]*?visible=true",data)
+        tops={int(t) for l,t,r,b in matches if int(r)>int(l) and int(b)>int(t)>0}
+        return next(iter(tops)) if len(tops)==1 else None
 
     def capture(self, package, *, activity=None):
         """Capture only the requested foreground UI, without writing any file."""

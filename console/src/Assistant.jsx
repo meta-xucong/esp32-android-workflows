@@ -1,6 +1,6 @@
 import {Plans} from "./Plans";
 import {Knowledge} from "./Knowledge";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowClockwise, CheckCircle, ChatText, Pause, Play, Sparkle } from "@phosphor-icons/react";
 import { api, platform, time } from "./common";
 
@@ -23,7 +23,7 @@ export function Introduction() {
         <h2>先告诉 Codex 你想做什么</h2>
         <p>比如，想从上次搜到的评论里挑几条回复，就这样说</p>
         <blockquote>用上次搜的“AI 培训”，挑 3 条值得回的评论，帮我写好回复，先别发。</blockquote>
-        <p>把“AI 培训”换成你搜过的词。写好后，回这里点“刷新”就能看草稿。</p>
+        <p>把“AI 培训”换成你搜过的词。Codex 写好后，这里会自动更新草稿。</p>
     </section>;
 }
 
@@ -39,8 +39,11 @@ export function Profiles({ profiles }) {
     </section>;
 }
 
-export function ReviewItem({ item, editable, busy, change }) {
+export function ReviewItem({ item, editable, busy, change, onEditing=()=>{} }) {
     const [editing, edit] = useState(false);
+    const onEditingRef=useRef(onEditing);onEditingRef.current=onEditing;
+    useEffect(()=>()=>onEditingRef.current(item.number,false),[item.number]);
+    function setEditing(value){onEditing(item.number,value);edit(value);}
     const [text, set] = useState(item.state==="hold"?"":item.draft || "");
     const [copied, showCopy] = useState("");
     async function copy() {
@@ -95,10 +98,10 @@ export function ReviewItem({ item, editable, busy, change }) {
                     {editing ? <>
                         <button className="primary" disabled={!text.trim() || busy}
                             onClick={()=>decide(held?"clarify":"keep",{text})}>{held?"保存补充":"保存草稿"}</button>
-                        <button className="quiet" disabled={busy} onClick={()=>{edit(false);set(held?"":item.draft || "");}}>取消</button>
+                        <button className="quiet" disabled={busy} onClick={()=>{setEditing(false);set(held?"":item.draft || "");}}>取消</button>
                     </> : <>
                         {!held && <button className="primary" disabled={busy} onClick={()=>decide("keep")}><CheckCircle />保留草稿</button>}
-                        <button className={held?"primary":"quiet"} disabled={busy} onClick={()=>edit(true)}>{held?"补充信息":"修改草稿"}</button>
+                        <button className={held?"primary":"quiet"} disabled={busy} onClick={()=>setEditing(true)}>{held?"补充信息":"修改草稿"}</button>
                         <button className="helper-skip" disabled={busy} onClick={()=>decide("dismiss")}>忽略这条</button>
                     </>}
                 </div>
@@ -108,7 +111,7 @@ export function ReviewItem({ item, editable, busy, change }) {
     </article>;
 }
 
-export function TaskSummary({ task, change, busy, focus=false }) {
+export function TaskSummary({ task, change, busy, focus=false, readOnly=false }) {
     const {counts, total, kind, paused, policy} = task;
     const active = ["discover","draft"].includes(task.phase);
     const measure = kind==="post" ? "篇" : "条";
@@ -135,7 +138,7 @@ export function TaskSummary({ task, change, busy, focus=false }) {
         {task.phase==="empty" && <p>上次没保存可用的{kind==="comment"?"评论":kind==="post"?"作品":"文字消息"}。可以到“我的任务”看看上次的结果。</p>}
         {task.phase==="done" && counts.skip===total && <p>没有符合这次条件的内容。</p>}
         {task.phase==="cancelled" && <p>已经停止，之前整理的结果还在。</p>}
-        {active && <>
+        {active && !readOnly && <>
             <p>{paused ? "之前的结果都在。想继续时，点“恢复任务”，再回 Codex 说“接着做”。" :
                 "想接着做，回到原来的 Codex 对话说“继续这个任务”。"}</p>
             <div className="helper-buttons">
@@ -175,27 +178,46 @@ export function AllCaughtUp({ saved, open }) {
     </section>;
 }
 
-export function Assistant() {
-    const [tab, choose] = useState("all");
+export function Assistant({requestedId="",readOnly=false,startTab="attention"}={}) {
+    const [tab, choose] = useState(requestedId?"all":startTab);
     const [offset, setOffset] = useState(0);
-    const [cursor, navigate] = useState(start);
+    const [cursor, navigate] = useState(()=>({...start,id:requestedId}));
     const [tick, refresh] = useState(0);
     const [data, show] = useState(null);
     const [error, fail] = useState("");
     const [receipt, report] = useState("");
     const [busy, wait] = useState(false);
+    const busyRef=useRef(busy);busyRef.current=busy;
+    const editingRef=useRef(new Set());
+    const [editCount,setEditCount]=useState(0);
+    const onEditing=useCallback((number,value)=>{if(value)editingRef.current.add(number);else editingRef.current.delete(number);setEditCount(editingRef.current.size);},[]);
     const profiles = tab==="profiles";
-    const knowledge = tab==="knowledge";
-    const plans = tab==="plans";
+    const knowledge = tab==="knowledge"&&!readOnly;
+    const plans = tab==="plans"&&!readOnly;
+    useEffect(()=>{if(readOnly&&["knowledge","plans"].includes(tab)){choose("all");setOffset(0);navigate({...start,id:requestedId});}},[readOnly,tab,requestedId]);
     useEffect(()=>{
-        let disposed = false;
+        let disposed = false, timer, reading=false;
         if(knowledge||plans)return;
         async function load() {
-            fail("");
+            if(readOnly){
+                const id=requestedId;
+                const first=await api("assistant?"+new URLSearchParams({id,offline:"1"}));
+                const states=Object.keys(itemLabels).filter(s=>first.counts[s]);
+                const state=states.includes(cursor.state)?cursor.state:states[0];
+                const after=state===cursor.state?cursor.after:0;
+                const task=state?await api("assistant?"+new URLSearchParams({id,offline:"1",state,after})):first;
+                return {list:[first],task,state,after,more:false};
+            }
             if (profiles) return await api("assistant?view=profiles");
             const index = await api("assistant?view="+tab+"&offset="+offset);
-            const list = index.jobs;
-            const match = list.find(t=>t.id===cursor.id);
+            let list = index.jobs;
+            let match = list.find(t=>t.id===cursor.id);
+            // A Codex deep link must resolve even if the task is older than the
+            // first history page. Never substitute a different task silently.
+            if (tab==="all"&&cursor.id&&!match) {
+                match=await api("assistant?"+new URLSearchParams({id:cursor.id}));
+                list=[match,...list];
+            }
             if (cursor.reopen && !match) throw Error("暂时找不到刚保留的草稿。请回到“最近任务”查看。");
             const selected = match || list[0];
             if (!selected) return {...index,list};
@@ -207,15 +229,25 @@ export function Assistant() {
             const task = await api("assistant?"+params);
             return {...index,list,task,state,after};
         }
-        load().then(result=>{if(!disposed)show(result);},e=>{if(!disposed)fail(e.message);})
-            .finally(()=>{if(!disposed)wait(false);});
-        return ()=>{disposed=true;};
-    },[tab,cursor,tick,offset]);
+        const idle=()=>!document.hidden&&!busyRef.current&&!editingRef.current.size;
+        async function refreshNow(force=false){
+            if(disposed||reading||!force&&!idle())return;
+            reading=true;
+            try{const result=await load();if(!disposed&&(force||idle())){show(result);fail("");}}
+            catch(e){if(!disposed&&(force||idle()))fail(e.message);}
+            finally{reading=false;if(!disposed&&force)wait(false);}
+        }
+        function next(){clearTimeout(timer);if(!disposed)timer=setTimeout(async()=>{await refreshNow();next();},5000);}
+        function visible(){if(!document.hidden)refreshNow();}
+        document.addEventListener("visibilitychange",visible);window.addEventListener("focus",visible);
+        refreshNow(true).finally(next);
+        return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener("visibilitychange",visible);window.removeEventListener("focus",visible);};
+    },[tab,cursor,tick,offset,readOnly,requestedId]);
     const task = data?.task;
     function move(next, message="") {report(message);show(null);navigate(next);}
     function switchTab(nextTab, next=start) {choose(nextTab);setOffset(0);move({...next});}
     async function change(operation, info={}) {
-        if (!task || busy) return;
+        if (!task || busy || readOnly) return;
         wait(true);
         try {
             await api("assistant",{operation,id:task.id,revision:task.revision,...info});
@@ -231,16 +263,16 @@ export function Assistant() {
     }
     return <main className="helper">
         <div className="helper-shell">
-            <div className="helper-row"><h1>我的助手</h1>
-                <button className="quiet" disabled={busy} onClick={()=>{report("");show(null);refresh(n=>n+1);}}><ArrowClockwise/>刷新</button>
+            <div className="helper-row"><h1>待处理</h1>
+                <button className="quiet" disabled={busy||!!editCount} onClick={()=>{report("");show(null);refresh(n=>n+1);}}><ArrowClockwise/>刷新</button>
             </div>
             <p className="helper-lead" role="status">
                 {receipt && !(cursor.saved && data?.list?.length===0) ? receipt :
                     "在 Codex 里说出要求，在这里看结果。草稿只保存在电脑上，不会自动发送。"}
             </p>
             <nav className="helper-tabs" aria-label="助手内容">
-                {[["all","最近任务"],["attention","待我处理"],["kept","已保留的草稿"],["profiles","人设与偏好"],["knowledge","业务资料"],["plans","独立 AI 计划"]].map(([k,label])=>
-                    <button key={k} disabled={busy} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}
+                {[["attention","待我处理"],["all","所有记录"],["kept","已保存草稿"]].filter(([k])=>!readOnly||k==="all").map(([k,label])=><button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}
+                {!readOnly&&<details className="helper-advanced" open={profiles||knowledge||plans?true:undefined}><summary>AI 设置</summary>{[["profiles","人设与偏好"],["knowledge","业务资料"],["plans","独立 AI 计划"]].map(([k,label])=><button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}</details>}
             </nav>
             {error && <p className="helper-question" role="alert">{error}</p>}
             {plans ? <Plans refreshKey={tick}/> : knowledge ? <Knowledge refreshKey={tick}/> : !data ? !error && <p role="status">正在查找电脑上的记录…</p> :
@@ -256,7 +288,7 @@ export function Assistant() {
                     <Introduction/> :
                 <div className="helper-grid">
                     <nav className="helper-list" aria-label="助手任务列表">
-                        {data.list.map(t=><button key={t.id} disabled={busy} aria-pressed={t.id===task.id}
+                        {data.list.map(t=><button key={t.id} disabled={busy||!!editCount} aria-pressed={t.id===task.id}
                             onClick={()=>move({...start,id:t.id})}>
                             <span><ChatText weight="duotone"/>{t.goal}</span>
                             <small>{t.kind!=="message" && t.keyword && <>「{t.keyword}」 · </>}{time(t.updated)} · {tab==="kept"?t.counts.kept+" 份已保留":taskHint(t)}</small>
@@ -270,11 +302,11 @@ export function Assistant() {
                                 <span className="helper-status">仅保存在电脑上</span></div>
                             <h2>{task.goal}</h2>
                             <p>这次保留了 {task.counts.kept} 份草稿。复制只会把文字放到剪贴板，不会发送。</p>
-                        </section> : <TaskSummary {...{task,busy,change}} focus={tab==="attention"}/>}
-                        <ResultFilters task={task} state={data.state} busy={busy} tab={tab}
+                        </section> : <TaskSummary {...{task,busy,change,readOnly}} focus={tab==="attention"}/>}
+                        <ResultFilters task={task} state={data.state} busy={busy||!!editCount} tab={tab}
                             select={state=>move({id:task.id,state,after:0})}/>
                         {task.items.map(item=><ReviewItem key={task.id+"-"+item.number+"-"+task.revision}
-                            {...{item,busy,change}} editable={!task.paused && task.phase!=="cancelled"}/>)}
+                            {...{item,busy,change,onEditing}} editable={!readOnly&&!task.paused && task.phase!=="cancelled"}/>)}
                         {task.more && <button className="quiet" disabled={busy}
                             onClick={()=>move({id:task.id,state:data.state,after:task.items.at(-1).number})}>下一页</button>}
                         {data.after>0 && <button className="quiet" disabled={busy}

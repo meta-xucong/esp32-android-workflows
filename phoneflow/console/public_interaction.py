@@ -144,6 +144,8 @@ def save(app,body):
         raise RequestError("草稿已有改动，请先刷新。")
     if old["state"]=="unknown":
         raise RequestError("前一次提交结果不确定，请先到平台核对，不自动换草稿重发。")
+    if old["state"]=="submitted":
+        raise RequestError("这次互动已经提交，原记录保留，不能换草稿重复提交。")
     refs=body.get("knowledge_refs",old["knowledge_refs"])
     from ..assistant.knowledge import references_valid
     if not references_valid(app.work,refs):raise RequestError("引用的业务资料已变化，请重新查询并拟稿。")

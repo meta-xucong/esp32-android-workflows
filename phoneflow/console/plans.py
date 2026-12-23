@@ -24,13 +24,14 @@ def view(app):
     for alias,(config,_) in app.devices.items():
         try:
             spec,_=wechat_watch.make_spec(app.work,config,alias,None)
-            wechat.append({"alias":alias,"count":len(spec["names"])})
+            wechat.append({"alias":alias,"label":getattr(app,"device_labels",{}).get(alias,alias),"count":len(spec["names"])})
         except (OSError,ValueError,KeyError,RuntimeError,live.DeviceNotConfigured):continue
     sch=Scheduler(app.work)
     grants=getattr(app,"session_unlocks",None)
     if grants is not None:grants.prune(sch)
     items=sch.list()
     for p in items:
+        p["device_label"]=getattr(app,"device_labels",{}).get(p.get("device"),p.get("device"))
         p["session_unlock_ready"]=bool(grants is not None and p["enabled"] and grants.authorized(p["id"],p["epoch"]))
     return {"plans":items,"model":model.status(app.work),"tasks":eligible(app),"wechat":wechat}
 

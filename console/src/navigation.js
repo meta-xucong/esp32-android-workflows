@@ -2,6 +2,8 @@ import { goals } from "./intent.js";
 
 export const platformNames = { xhs: "小红书", douyin: "抖音" };
 export const platformSearch = { xhs: "xhs_note_review", douyin: "douyin_review" };
+const internalRuns=new Set(["wechat_inbox_scan","wechat_inbox_context","wechat_inbox_send","public_interaction"]);
+export function visibleRun(row){return ["running","stop_requested"].includes(row.status)||!internalRuns.has(row.workflow);}
 export const legacyPresets = new Set(["weekly_feedback", "cross_platform_feedback", "cross_platform_review", "bounded_review"]);
 const validPlatform = key => Object.hasOwn(platformNames, key);
 const keepsScope = view => view === "tasks" || view === "results";
@@ -15,19 +17,22 @@ export function belongsToPlatform(row, scope) {
         (!row?.items || row.items.every(item => item.platform === scope)));
 }
 
-export const routes = ["home","tasks","results","templates","boards","catalog","assistant","wechat"];
+export const routes = ["home","tasks","results","templates","boards","catalog","assistant","wechat","settings","ai"];
 export function readRoute(query) {
     const params = new URLSearchParams(query);
     const run = params.get("run") || null;
+    const assistant = params.get("task");
     const name = params.get("view");
     const view = routes.includes(name) ? name : run ? "tasks" : "home";
     const scope = params.get("platform");
     return {view, id:keepsScope(view) ? run : null,
-        ...(keepsScope(view) && validPlatform(scope) ? {scope} : {})};
+        ...(keepsScope(view) && validPlatform(scope) ? {scope} : {}),
+        ...(view==="assistant"&&/^[a-f0-9]{32}$/.test(assistant||"")?{assistantId:assistant}:{})};
 }
 export function routeLink(search, view, run, scope = "") {
     const params = new URLSearchParams(search);
     params.delete("demo");
+    params.delete("task");
     if (view !== "home") params.set("view",view);
     else params.delete("view");
     if (keepsScope(view) && validPlatform(scope)) params.set("platform", scope);

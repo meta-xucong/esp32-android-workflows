@@ -299,7 +299,7 @@ class InboxTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock,patch
         from phoneflow.adapters import wechat_context_visual as visual
-        phone=Mock();phone.capture.side_effect=[b"initial",b"other"]
+        phone=Mock();phone.focused_component.return_value=(b"0",b"com.tencent.mm.ui.chatting.ChattingUI");phone.capture.side_effect=[b"initial",b"other"]
         ctx=SimpleNamespace(control=SimpleNamespace(remaining=lambda:30))
         latest=[{"speaker":"customer","text":"本轮问题"}]
         with patch("phoneflow.device.windows_ocr.pixels",return_value=(800,1600,b"fake")),patch("phoneflow.device.windows_ocr.locations",return_value=[]),patch.object(visual,"title_matches",side_effect=[True,False,False]),patch.object(visual,"extract",return_value=(latest,0)):
@@ -313,7 +313,7 @@ class InboxTests(unittest.TestCase):
         from unittest.mock import Mock,patch
         from phoneflow.device.commands import CommandTimeout
         from phoneflow.adapters import wechat_context_visual as visual
-        phone=Mock();phone.capture.side_effect=[b"initial",b"older"];phone.swipe.side_effect=[None,CommandTimeout()]
+        phone=Mock();phone.focused_component.return_value=(b"0",b"com.tencent.mm.ui.chatting.ChattingUI");phone.capture.side_effect=[b"initial",b"older"];phone.swipe.side_effect=[None,CommandTimeout()]
         ctx=SimpleNamespace(control=SimpleNamespace(remaining=lambda:30))
         c=lambda text:{"speaker":"customer","text":text}
         recent=[c("甲"),c("乙"),c("丙")];older=[{"speaker":"operator","text":"答复"},c("甲"),c("乙")]
