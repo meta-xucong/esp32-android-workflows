@@ -17,8 +17,10 @@ export const ongoing = (row) => ["running", "stop_requested"].includes(row?.stat
 export const source = row => "手机 · " + (row.device_label || row.device);
 
 export function requestTimeout(path,body) {
-    if(path==="wechat-ai-draft"&&body?.inspect_file===true)return 125000;
-    if(path==="wechat-ai-draft"&&(body?.inspect_image===true||body?.inspect_voice===true))return 90000;
+    // Local-harness handoffs can take up to 90 seconds after the phone preview.
+    if(path==="wechat-ai-draft"&&body?.inspect_file===true)return 220000;
+    if(path==="wechat-ai-draft"&&(body?.inspect_image===true||body?.inspect_voice===true))return 180000;
+    if(path==="wechat-ai-draft"||path==="public-ai-draft")return 110000;
     return 30000;
 }
 

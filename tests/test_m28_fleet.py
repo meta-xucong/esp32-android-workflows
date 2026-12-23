@@ -61,6 +61,20 @@ class FleetAcceptance(unittest.TestCase):
             self.assertEqual(app.access.status("a"),"changed")
             connected.assert_not_called()
             self.assertEqual(app.access.binding("b")["device"],"b")
+    def test_changed_first_phone_does_not_break_other_phone_global_access(self):
+        from phoneflow.console.access import AccessError
+        a=self.cfg("a","private-a",profile="main")
+        b=self.cfg("b","private-b",profile="business")
+        app=Console(self.work,[a,b])
+        a.write_text(a.read_text(encoding="utf8").replace('profile="main"','profile="new"'),encoding="utf8")
+        with patch("phoneflow.console.access.screen.connected_phone",return_value=Mock()) as connected:
+            app.access.require_connection()
+            connected.assert_called_once()
+            self.assertEqual(connected.call_args.args[1],"private-b")
+        with patch("phoneflow.console.access.screen.connected_phone",side_effect=DeviceOffline):
+            with self.assertRaises(AccessError) as exc:app.access.require_connection()
+            self.assertEqual(exc.exception.status,"offline")
+
     def test_status_reads_concurrently_and_preserves_alias_order(self):
         access=Access({"a":None,"b":None,"c":None})
         gate=Barrier(3,timeout=2)

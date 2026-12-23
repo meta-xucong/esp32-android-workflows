@@ -101,7 +101,8 @@ class Access:
             try:
                 with self.target(alias):
                     return
-            except AccessError:
+            except (AccessError, runtime.DeviceMismatch):
+                # A changed/disconnected profile must not block another phone.
                 continue
         raise AccessError("offline", OFFLINE)
 
