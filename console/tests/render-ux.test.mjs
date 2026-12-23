@@ -380,7 +380,7 @@ test("实体按键双模式与选定设备组清晰显示",()=>{
  test("新手首页只有三个主要任务，不铺开设备配置与技术菜单",()=>{
    const html=render(Home,{cfg,list:[]});assert.equal((html.match(/class="simple-app /g)||[]).length,3);
    assert.doesNotMatch(html,/无线调试|按键设置|我的设备|独立 AI 计划|更多工具/);
-   assert.match(html,/今天想做什么/);assert.match(html,/最近结果/);
+   assert.match(html,/AI 手机遥控器/);assert.match(html,/最近结果/);
    const gate=render(ConnectionGate,{connection:{phones:[{alias:"A",status:"offline"}]},active:[],close:()=>{}});assert.match(gate,/返回，稍后连接/);
  });
 
@@ -409,7 +409,7 @@ test("三平台使用官方 Beam 装饰，但仍保留三个原生按钮与独�
     const html=render(Home,{cfg,list:[]});
     assert.equal((html.match(/class="beam-surface beam-tile"/g)||[]).length,3);
     assert.equal((html.match(/class="simple-app (?:xhs|douyin|wechat)"/g)||[]).length,3);
-    assert.match(html,/class="simple-app xhs"[^>]*>.*开始搜索/s);
+    assert.match(html,/class="simple-app xhs"[^>]*>.*打开小红书/s);
     assert.match(html,/class="simple-app wechat"[^>]*>.*处理消息/s);
     assert.doesNotMatch(html,/tabindex="0"[^>]*data-beam/);
 });
@@ -422,4 +422,44 @@ test("科技首屏为纯装饰，默认静态服务端渲染，不改变三个�
     assert.equal((html.match(/class="hero-signal"/g)||[]).length,3);
     assert.equal((html.match(/class="simple-app (?:xhs|douyin|wechat)"/g)||[]).length,3);
     assert.doesNotMatch(html,/<canvas|<iframe|<video/);
+});
+
+test("抖音工作页只展示已保存的抖音结果；不宣称未读或自动发送",async()=>{
+    const {DouyinInbox,CommentRows,selectableReports}=await server.ssrLoadModule("/src/DouyinInbox.jsx");
+    const own={run_id:"dy",workflow:"douyin_review",mode:"adb",status:"completed",has_data:true,comments:2,title:"骑行",device:"A"};
+    assert.deepEqual(selectableReports([own,{...own,workflow:"xhs_feedback"},{...own,mode:"mock"},{...own,status:"interrupted"}]),[own]);
+    const html=render(DouyinInbox,{cfg,list:[own]});
+    assert.match(html,/抖音遥控器/);assert.match(html,/待处理评论/);assert.match(html,/不代表抖音实时未读/);assert.match(html,/骑行/);
+    const rows=[{key:"a",title:"原作品",text:"原评论",status:"draft"},{key:"b",title:"原作品",text:"已送出",status:"submitted"},{key:"c",title:"原作品",text:"未知",status:"unknown"}];
+    const visible=render(CommentRows,{entries:rows,filter:"pending",connected:true});
+    assert.match(visible,/查看并回复/);assert.match(visible,/不要重发/);assert.doesNotMatch(visible,/已送出/);
+    const offline=render(CommentRows,{entries:rows,filter:"all",connected:false});
+    assert.match(offline,/原评论/);assert.match(offline,/已送出/);assert.doesNotMatch(offline,/查看并回复|交人工|无需回复/);
+});
+
+test("断连公开评论编辑器保留原目标并禁止提交",()=>{
+    const html=render(PublicInteraction,{data:{device:"A",run_id:"r"},selection:{kind:"reply",row:{platform:"douyin",ref:"post",id:"comment",text:"原话",title:"原作品"}},readOnly:true});
+    assert.match(html,/草稿保留/);assert.match(html,/原话/);assert.match(html,/disabled=""[^>]*>公开回复这条评论/);
+});
+
+
+test("遥控器首页与抖音默认折叠历史和人工明细",async()=>{
+  const {DouyinInbox}=await server.ssrLoadModule("/src/DouyinInbox.jsx");
+  const home=render(Home,{cfg,list:[]});assert.match(home,/AI 手机遥控器/);assert.match(home,/空闲 · 等待任务/);assert.match(home,/<details class="simple-fold recent-block"><summary>历史记录与导出/);
+  const dy=render(DouyinInbox,{cfg,list:[]});assert.match(dy,/<details class="simple-fold"><summary>历史记录与导出/);assert.match(dy,/<details class="simple-fold"><summary>手动核对评论/);assert.match(dy,/开始搜索/);
+});
+
+test("遥控器状态源断开保留上次任务而非显示空闲，停止等待确认",()=>{
+ const task={run_id:"now",workflow:"douyin_review",device:"A",title:"当前任务",state:"stop_requested",status:"stop_requested",steps_done:2,can_stop:true,detail_available:true};
+ const html=render(Home,{cfg,list:[],active:[task],statusUnknown:true,lastUpdate:"2026-12-23T10:12:00Z"});
+ assert.match(html,/当前任务/);assert.match(html,/状态暂不可确认 · 上次更新/);assert.match(html,/正在停止/);assert.doesNotMatch(html,/空闲 · 等待任务/);
+});
+
+test("小红书和抖音遥控器入口及记录独立，默认折叠",async()=>{
+    const {XhsInbox,selectableReports,CommentRows}=await server.ssrLoadModule("/src/DouyinInbox.jsx");
+    const dy={run_id:"dy",workflow:"douyin_review",mode:"adb",status:"completed",has_data:true,comments:2,title:"抖音记录",device:"A"};
+    const xhs={...dy,run_id:"xhs",workflow:"xhs_feedback",title:"小红书记录"};
+    assert.deepEqual(selectableReports([dy,xhs],"xhs"),[xhs]);
+    const html=render(XhsInbox,{cfg,list:[dy,xhs]});assert.match(html,/小红书遥控器/);assert.match(html,/小红书记录/);assert.doesNotMatch(html,/抖音记录|抖音遥控器/);assert.match(html,/<details class="simple-fold"><summary>手动核对评论/);
+    assert.match(render(CommentRows,{platform:"xhs",entries:[{key:"k",title:"原文",text:"原话",status:"unknown"}],filter:"all",connected:true}),/请在小红书核对/);
 });

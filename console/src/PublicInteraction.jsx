@@ -3,7 +3,7 @@ import {api,Modal} from "./common";
 
 const names={xhs:"小红书",douyin:"抖音"};
 export const interactionLocked=(entry,outcome="")=>entry?.state==="submitted"||entry?.state==="unknown"||outcome.startsWith("暂时不能确认");
-export function PublicInteraction({data,selection,started,runOnPhone,close}){
+export function PublicInteraction({data,selection,started,runOnPhone,close,readOnly=false}){
     const {row,kind}=selection;
     const forward=kind==="forward";
     const draft=kind==="comment"||kind==="reply";
@@ -51,7 +51,7 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
         return()=>{live=false;clearTimeout(timer)};
     },[started?.id,entry?.key,query]);
     async function save(){
-        if(!entry)return;
+        if(!entry||readOnly)return;
         setPending(true);setError("");
         try{
             const r=await api("public-draft",{...request,revision:entry.revision,text,...(generated?{knowledge_refs:[]}:{})});
@@ -59,7 +59,7 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
         }catch(e){setError(e.message);}finally{setPending(false);}
     }
     async function generate(){
-        if(!entry)return;
+        if(!entry||readOnly)return;
         setPending(true);setError("");
         try{
             const result=await api("public-ai-draft",{...request,revision:entry.revision,confirmed:true});
@@ -68,18 +68,19 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
         }catch(e){setError(e.message);}finally{setPending(false);}
     }
     async function submit(){
-        if(!entry)return;
+        if(!entry||readOnly)return;
         setPending(true);setError("");
         try{
             await runOnPhone("public-send",{...request,revision:entry.revision,text:entry.text,confirm:true});
         }catch(e){setError(e.message);}finally{setPending(false);}
     }
     const draftLocked=interactionLocked(entry,outcome);
-    const blocked=entry?.knowledge_stale||draftLocked||
+    const blocked=readOnly||entry?.knowledge_stale||entry?.context_stale||draftLocked||
         (forward&&(entry?.target.recipient!==recipient.trim()|| (row.platform==="xhs"&&(entry?.target.note||"")!==note.trim())));
     return <Modal title={names[row.platform]+" · "+label} close={()=>!running&&close()}>
         <section className="form-scroll public-interaction">
             <p>手机 · {data.device}　使用这台手机当前登录的账号</p>
+            {readOnly&&<p role="status">原手机已断开，草稿保留，连接后核对再处理。</p>}
             <h3>{entry?.target.title||row.title}</h3>
             <p>{entry?.target.author||row.author_name}</p>
             {kind==="reply"&&<blockquote><strong>回复 {entry?.target.commenter||row.commenter_name||"原评论（昵称未采到）"} 的评论：</strong><br/>{entry?.target.comment||row.text}</blockquote>}
@@ -89,18 +90,19 @@ export function PublicInteraction({data,selection,started,runOnPhone,close}){
             </label>}
             {forward&&row.platform==="xhs"&&<label>分享备注（选填）<input type="text" value={note} maxLength={500} disabled={running||pending||entry?.state==="unknown"} onChange={e=>setNote(e.target.value)}/><small>带备注的分享适用于原生面板中已有的近期联系人。</small></label>}
             {draft&&entry&&<label>本地草稿（可让当前 Codex 按已设人设拟写）
-                <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={running||pending||draftLocked} />
+                <textarea rows={4} maxLength={1000} value={text} onChange={e=>setText(e.target.value)} disabled={readOnly||running||pending||draftLocked} />
             </label>}
             {draft&&entry&&<p className="hint">{entry.draft_model?.ready?"用 "+entry.draft_model.model+" 拟稿，不会发送。"+(entry.draft_model.provider==="harness"?" 当前助手需在线。":""):"先在我的助手设置模型，或直接手写。"}</p>}
             <div className="actions">
-                {draft&&<button className="quiet" disabled={!entry?.draft_model?.ready||pending||running||entry.state==="submitted"||entry.state==="unknown"||outcome.startsWith("暂时不能确认")} onClick={generate}>{pending?"请稍候…":"AI 拟稿"}</button>}
-                {draft&&<button className="quiet" disabled={!entry||pending||running||draftLocked||!text.trim()||text===entry.text}
+                {draft&&<button className="quiet" disabled={readOnly||!entry?.draft_model?.ready||pending||running||entry.state==="submitted"||entry.state==="unknown"||outcome.startsWith("暂时不能确认")} onClick={generate}>{pending?"请稍候…":"AI 拟稿"}</button>}
+                {draft&&<button className="quiet" disabled={readOnly||!entry||pending||running||draftLocked||!text.trim()||text===entry.text&&!entry.context_stale}
                     onClick={save}>保存草稿</button>}
                 <button className="primary" disabled={!entry||pending||running||blocked||
                     (draft&&(!text.trim()||text!==entry.text))}
                     onClick={submit}>{kind==="like"?"给这个作品点赞":kind==="reply"?"公开回复这条评论":forward?"转发给 "+recipient.trim():"公开发表评论"}</button>
             </div>
             {running&&<p role="status">正在处理指定作品，请勿重复操作。</p>}
+            {entry?.context_stale&&<p role="alert">原评论或讨论关系已变化，请核对后重新保存草稿。</p>}
             {entry?.knowledge_stale&&<p role="alert">引用的业务资料已变化，请重新查询并拟稿。</p>}
             {entry?.state==="submitted"&&<p role="status">此操作已提交。</p>}
             {entry?.state==="unknown"&&<p role="alert">上次提交结果不确定，不允许自动重发。</p>}

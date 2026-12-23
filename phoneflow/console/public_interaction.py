@@ -28,16 +28,20 @@ def drafts(work):
                 key TEXT PRIMARY KEY, revision TEXT NOT NULL, text TEXT NOT NULL)""")
             if "knowledge_refs" not in {r[1] for r in db.execute("PRAGMA table_info(drafts)")}:
                 db.execute("ALTER TABLE drafts ADD COLUMN knowledge_refs TEXT NOT NULL DEFAULT '[]'")
+            if "source_context" not in {r[1] for r in db.execute("PRAGMA table_info(drafts)")}:
+                # One-time schema change, serialised independently of ordinary draft reads.
+                db.execute("BEGIN IMMEDIATE")
+                if "source_context" not in {r[1] for r in db.execute("PRAGMA table_info(drafts)")}:
+                    db.execute("ALTER TABLE drafts ADD COLUMN source_context TEXT")
+                db.commit()
             yield db
     finally:
         db.close()
 
 
-def source(app,body):
-    alias,run,platform,ref,kind=(body.get(n) for n in ("device","source_run","platform","ref","kind"))
-    if platform not in {"xhs","douyin"} or kind not in KINDS or not all(
-            isinstance(v,str) and v.strip() for v in (run,ref)):
-        raise RequestError("请选择一个原作品或原评论。")
+def source_report(app,alias,run,platform):
+    if platform not in {"xhs","douyin"} or not isinstance(run,str) or not run.strip():
+        raise RequestError("请选择一个原作品记录。")
     opts=app.access.binding(alias)
     with open_store(app.work) as store:
         snapshot=store.snapshot(run)
@@ -53,6 +57,15 @@ def source(app,body):
     if previous is not None and previous!=profile:
         raise RequestError("当前平台账号设置变了，请重新采集。")
     data=archive.snapshot(app.work,run)["data"]
+    return opts,snapshot,binding,profile,data
+
+
+def source(app,body,*,report=None):
+    alias,run,platform,ref,kind=(body.get(n) for n in ("device","source_run","platform","ref","kind"))
+    if platform not in {"xhs","douyin"} or kind not in KINDS or not all(
+            isinstance(v,str) and v.strip() for v in (run,ref)):
+        raise RequestError("请选择一个原作品或原评论。")
+    opts,snapshot,binding,profile,data=report or source_report(app,alias,run,platform)
     choices=[p for p in data["items"] if p.get("platform")==platform and p.get("ref")==ref]
     if len(choices)!=1:
         raise RequestError("原作品找不到或不唯一。")
@@ -68,11 +81,11 @@ def source(app,body):
             raise RequestError("请选择原评论。")
         rows=[r for r in data["rows"] if r.get("platform")==platform and r.get("post_ref")==ref and r.get("id")==comment_id]
         # Exact repeated observations are okay; different contents with same ID are not.
-        identities={json.dumps({k:r.get(k) for k in ("id","text","commenter_name","post_ref")},sort_keys=True) for r in rows}
+        identities={json.dumps({k:r.get(k) for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to")},sort_keys=True) for r in rows}
         if len(identities)!=1 or not rows[0].get("text"):
             raise RequestError("找不到能明确识别的原评论，不能改成普通评论。")
         row=rows[0]
-        args["comment_ref"]={k:row[k] for k in ("id","text","commenter_name","post_ref","thread_ref","depth","screen") if k in row}
+        args["comment_ref"]={k:row[k] for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to","screen") if k in row}
     elif comment_id:
         raise RequestError("当前动作不接受评论对象。")
     recipient=body.get("recipient")
@@ -105,15 +118,24 @@ def state(app,key,revision):
     return (found[0] if found and found[0] in {"submitted","unknown"} else "unknown") if found else None
 
 
-def current(app,key,kind):
+def source_context(args):
+    """Exact relevant original text and identity, not scroll count or screen position."""
+    target=args["target"]
+    comment=args.get("comment_ref")
+    return json.dumps({"target":{k:target.get(k) for k in ("platform","ref","title","detail_title","author_name","author_ref")},
+        "comment":{k:comment.get(k) for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to")} if comment else None},ensure_ascii=False,sort_keys=True)
+
+
+def current(app,key,kind,args=None):
     if kind in PASSIVE:
         return {"revision":kind,"text":"","state":state(app,key,kind),"knowledge_refs":[],"knowledge_stale":False}
     with drafts(app.work) as db:
-        row=db.execute("SELECT revision,text,knowledge_refs FROM drafts WHERE key=?",(key,)).fetchone()
-    rev,text,raw=row if row else (None,"","[]")
+        row=db.execute("SELECT revision,text,knowledge_refs,source_context FROM drafts WHERE key=?",(key,)).fetchone()
+    rev,text,raw,context=row if row else (None,"","[]",None)
     refs=json.loads(raw)
     from ..assistant.knowledge import references_valid
-    return {"revision":rev,"text":text,"state":state(app,key,rev),"knowledge_refs":refs,"knowledge_stale":bool(refs and not references_valid(app.work,refs))}
+    return {"revision":rev,"text":text,"state":state(app,key,rev),"knowledge_refs":refs,"knowledge_stale":bool(refs and not references_valid(app.work,refs)),
+            "context_stale":bool(rev and args is not None and context!=source_context(args))}
 
 
 def get(app,body):
@@ -126,11 +148,11 @@ def get(app,body):
             "target":{"title":post["title"],"author":post["author_name"],
                       **({"comment":comment["text"],"commenter":comment.get("commenter_name") or ""} if comment else {}),
                       **({"recipient":args["recipient"],"note":args.get("note","")} if kind=="forward" else {})},
-            **current(app,key,kind),"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
+            **current(app,key,kind,args),"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
 
 def save(app,body):
-    _,_,_,key,_,kind,_=source(app,body)
+    _,_,_,key,_,kind,args=source(app,body)
     if kind in PASSIVE:
         raise RequestError("本次动作不需要草稿。")
     text=body.get("text")
@@ -139,7 +161,7 @@ def save(app,body):
     with app.lock:
         if body.get("device") in app.busy:
             raise RequestError("手机正执行任务，请完成后再修改这条草稿。")
-    old=current(app,key,kind)
+    old=current(app,key,kind,args)
     if body.get("revision")!=old["revision"]:
         raise RequestError("草稿已有改动，请先刷新。")
     if old["state"]=="unknown":
@@ -149,25 +171,30 @@ def save(app,body):
     refs=body.get("knowledge_refs",old["knowledge_refs"])
     from ..assistant.knowledge import references_valid
     if not references_valid(app.work,refs):raise RequestError("引用的业务资料已变化，请重新查询并拟稿。")
-    if old["text"]!=text or refs!=old["knowledge_refs"]:
+    if old["text"]!=text or refs!=old["knowledge_refs"] or old["context_stale"]:
         revision=uuid4().hex
         with drafts(app.work) as db:
             # CAS check protects two concurrently editing browser tabs.
             prev=db.execute("SELECT revision FROM drafts WHERE key=?",(key,)).fetchone()
             if (prev[0] if prev else None)!=old["revision"]:
                 raise RequestError("草稿已有改动，请先刷新。")
-            db.execute("""INSERT INTO drafts(key,revision,text,knowledge_refs) VALUES (?,?,?,?) ON CONFLICT(key)
-                DO UPDATE SET revision=excluded.revision,text=excluded.text,knowledge_refs=excluded.knowledge_refs""",
-                (key,revision,text,json.dumps(refs,ensure_ascii=False)))
+            db.execute("""INSERT INTO drafts(key,revision,text,knowledge_refs,source_context) VALUES (?,?,?,?,?) ON CONFLICT(key)
+                DO UPDATE SET revision=excluded.revision,text=excluded.text,knowledge_refs=excluded.knowledge_refs,source_context=excluded.source_context""",
+                (key,revision,text,json.dumps(refs,ensure_ascii=False),source_context(args)))
     return get(app,body)
 
 
 def start(app,body):
     opts,original,binding,key,platform,kind,args=source(app,body)
-    saved=current(app,key,kind)
+    saved=current(app,key,kind,args)
+    if kind=="reply":
+        from .social_comments import manual_hold
+        if manual_hold(app,key,args,platform):raise RequestError("原评论已转人工或标记无需回复，请先恢复待处理。")
     if (body.get("confirm") is not True or body.get("revision")!=saved["revision"]
             or not saved["revision"] or saved["state"]):
         raise RequestError("请核对本次动作；已提交或结果不确定的内容不能重复提交。")
+    if saved.get("context_stale"):
+        raise RequestError("原内容或讨论关系已变化，请核对并重新保存草稿。")
     if saved["knowledge_stale"]:
         raise RequestError("引用的业务资料已变化，请重新查询并拟稿。")
     if kind not in PASSIVE:
@@ -184,11 +211,13 @@ def start(app,body):
         if identity!=binding:
             raise RequestError("原手机绑定有变更。")
         _,_,_,latest_key,_,_,latest_args=source(app,body)
-        latest=current(app,key,kind)
-        if latest_key!=key or (kind in PASSIVE and latest_args!=args) or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest["text"]!=saved["text"]:
+        latest=current(app,key,kind,latest_args)
+        if kind=="reply" and manual_hold(app,key,latest_args,platform):
+            raise RequestError("这条评论已转人工或标记无需回复，不再提交。")
+        if latest_key!=key or (latest_args!={k:v for k,v in args.items() if k!="text"}) or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest.get("context_stale") or latest["text"]!=saved["text"]:
             raise RequestError("来源、账号或草稿已变化，请重新确认。")
         def reference_check():
-            entry=current(app,key,kind)
+            entry=current(app,key,kind,args)
             return entry["revision"]==saved["revision"] and not entry["knowledge_stale"]
         return live.execute(app.work,alias=body["device"],config=opts["config"],snapshot=snap,
                             expected_binding=identity,permit=grant,reserved_id=rid,

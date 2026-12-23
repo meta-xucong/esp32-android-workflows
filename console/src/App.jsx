@@ -19,11 +19,12 @@ import { Assistant } from "./Assistant";
 
 import { ConnectionGate, DeviceOverview, Keepalive, PhoneStatus, Unlock, online, phoneName, usePhones } from "./Phone";
 import { Home } from "./Home";
+import { DouyinInbox, XhsInbox } from "./DouyinInbox";
 import { WechatInbox,rememberWechatRun } from "./WechatInbox";
 import { formatFor, goals, suggestedTitle, historyCounts, taskParams } from "./intent";
 
 import { belongsToPlatform, matches, platformNames, platformOf, platformSearch, readRoute, routeLink, taskTitle, visibleRun } from "./navigation";
-const navItems = {home:"开始", tasks:"结果", assistant:"待处理"};
+const navItems = {home:"遥控器", tasks:"历史结果", assistant:"AI 待处理"};
 const defaults = { query:"", device:"" };
 export function initialTaskForm(item,cfg,edit=false){
     const preset=item?.preset;
@@ -146,6 +147,9 @@ export function App() {
     const [connectRequest,requestConnection]=useState(null);
     const [wechatScan, setWechatScan] = useState(null);
     const [publicStarted,setPublicStarted]=useState(null);
+    const [remoteActive,setRemoteActive]=useState(null);
+    const [remoteUnknown,setRemoteUnknown]=useState(true);
+    const [remoteLast,setRemoteLast]=useState(null);
     const cfg = config && {...config, devices: config.devices.map(d => ({
         ...d, status:phones?.find(p => p.alias === d.alias)?.status || "offline",
     }))};
@@ -160,6 +164,19 @@ export function App() {
     const offlineResults = (isTasks || view === "assistant"&&!!assistantId) && !available && !connection.failed;
     const nav = isTasks ? "tasks" : view==="assistant" ? "assistant" : ["settings","boards","templates","catalog","ai"].includes(view)?"settings":"home";
     const [list, setList] = useState([]);
+    const [historyOpen,setHistoryOpen]=useState(false);
+    useEffect(()=>setHistoryOpen(false),[view]);
+    useEffect(()=>{
+        if(!["home","douyin","xhs","wechat"].includes(view))return;
+        let live=true,timer;
+        async function poll(){
+            if(!live)return;
+            try{if(!document.hidden){const r=await api("remote-status");if(live){setRemoteActive(r.active);setRemoteUnknown(false);setRemoteLast(new Date().toISOString())}}}
+            catch{if(live)setRemoteUnknown(true)}finally{if(live)timer=setTimeout(poll,1500)}
+        }
+        poll();return ()=>{live=false;clearTimeout(timer)};
+    },[view]);
+    const active=remoteActive===null?list.filter(ongoing):remoteActive.map(r=>({...list.find(v=>v.run_id===r.run_id),...r}));
     const [next, setNext] = useState(null);
     const [id, select] = useState(() => readRoute(location.search).id);
     const [row, setRow] = useState(null);
@@ -172,7 +189,7 @@ export function App() {
     const [mobileDetail, focus] = useState(!!id);
     const [tick, update] = useState(0);
     useEffect(() => {
-        const title = {wechat:"微信消息", templates:"常用任务", catalog:"更多手机功能", boards:"按键设置", results:"结果",settings:"设置",ai:"AI 设置"}[view] || navItems[view];
+        const title = {douyin:"抖音运营",xhs:"小红书运营",wechat:"微信消息", templates:"常用任务", catalog:"更多手机功能", boards:"按键设置", results:"结果",settings:"设置",ai:"AI 设置"}[view] || navItems[view];
         document.title = "PhoneFlow · " + (scope ? platformNames[scope] + " · " : "") + title;
     }, [view, scope]);
     const pages = useRef(1);
@@ -250,11 +267,20 @@ export function App() {
     }, []);
     const rows = list.filter(r => visibleRun(r)&&belongsToPlatform(r, scope));
     function filterList(value) {setFilters(value);}
+    async function stopRemote(row){
+        try{const r=await api("remote-stop",{run_id:row.run_id,device:row.device});if(r.status==="stop_requested"){setRemoteActive(old=>old?.map(item=>item.run_id===row.run_id?{...item,status:"stop_requested",state:"stop_requested"}:item));notify("已收到停止请求");}else notify("任务已结束，请查看状态");}
+        catch(e){notify(e.message)}
+    }
 
+    useEffect(()=>{
+        if(config)return;
+        let live=true;api("config").then(c=>{if(live)setConfig(c)}).catch(e=>{if(live)setError(e.message)});
+        return ()=>{live=false};
+    },[!!config,tick]);
     useEffect(() => {
         let timer,
             reading = false;
-        if (!isTasks && view !== "home" && cfg) return;
+        if (!isTasks && !historyOpen) return;
         const sequence = ++pid.current;
         async function refresh() {
             if (reading) return;
@@ -264,8 +290,7 @@ export function App() {
                 const cached = lastRow.current;
                 const reuse =
                     cached?.run_id === id && ["completed", "partial", "failed"].includes(cached?.status);
-                const [configuration, result, detail] = await Promise.all([
-                    cfg ? null : api("config"),
+                const [result, detail] = await Promise.all([
                     api("history"),
                     id && isTasks ? (reuse ? cached : api("detail?id=" + encodeURIComponent(id))
                         .catch(error => ({unavailable:error.message}))) : null,
@@ -278,7 +303,6 @@ export function App() {
                     cursor = more.next;
                 }
                 if (sequence !== pid.current) return;
-                if (configuration) setConfig(configuration);
                 const wrongScope = detail && !detail.waiting && !detail.unavailable && !belongsToPlatform(detail, scope);
                 setError(detail?.unavailable || (wrongScope ? "这条记录不属于当前平台。" : ""));
                 setList(rows);
@@ -289,11 +313,11 @@ export function App() {
                     setRow(detail);
                 }
                 const quick = detail?.waiting || ongoing(detail) || rows.some(ongoing);
-                if (!document.hidden) timer = setTimeout(refresh, quick ? 1100 : 10000);
+                if (!document.hidden && isTasks) timer = setTimeout(refresh, quick ? 1100 : 10000);
             } catch (e) {
                 if (sequence !== pid.current) return;
                 setError(e.message);
-                if (!document.hidden) timer = setTimeout(refresh, 12000);
+                if (!document.hidden && isTasks) timer = setTimeout(refresh, 12000);
             } finally {
                 reading = false;
             }
@@ -309,7 +333,7 @@ export function App() {
             pid.current++;
             document.removeEventListener("visibilitychange", visible);
         };
-    }, [id, view, scope, tick, !!cfg]);
+    }, [id, view, scope, tick, historyOpen]);
     useEffect(() => {
         if (pane.current) pane.current.scrollTop = 0;
     }, [id, view]);
@@ -359,7 +383,7 @@ export function App() {
                     PhoneFlow
                 </div>
                 <nav aria-label="主导航">
-                    {Object.entries(navItems).filter(([key]) => key !== "assistant" || cfg?.assistant).map(([i,label]) => (
+                    {Object.entries(navItems).filter(([key]) => key === "home").map(([i,label]) => (
                         <button
                             key={i}
                             aria-current={nav === i ? "page" : undefined}
@@ -392,13 +416,22 @@ export function App() {
             {!cfg ? (
                 <Empty title={error ? "暂时无法加载" : "正在读取本地任务"} />
             ) : view === "home" ? (
-                <Home {...{ list, show, go, changeView, cfg, pending }} stop={target => action("stop", {}, target)} />
+                <Home {...{ list, active, show, go, changeView, cfg, pending }} statusUnknown={remoteUnknown} lastUpdate={remoteLast} onHistoryToggle={setHistoryOpen} stop={stopRemote} />
             ) : view === "settings" ? (
                 <SettingsPage {...{cfg,phones,refresh,changeView,list,available}} connect={()=>requestConnection({})}/>
             ) : view === "templates" || view === "catalog" ? (
                 available?<Templates key={view} {...{ cfg, setTemplates, show, notify, view, changeView }}/>:<Empty title="连接手机后使用这项功能"><button className="primary" onClick={()=>requestConnection({view})}>连接手机</button></Empty>
+            ) : view === "douyin" ? (
+                <DouyinInbox {...{list,active,cfg,show,changeView,runOnPhone,go,pending}} statusUnknown={remoteUnknown} lastUpdate={remoteLast} onHistoryToggle={setHistoryOpen} stop={stopRemote} started={publicStarted}/>
+            ) : view === "xhs" ? (
+                <XhsInbox {...{list,active,cfg,show,changeView,runOnPhone,go,pending}} statusUnknown={remoteUnknown} lastUpdate={remoteLast} onHistoryToggle={setHistoryOpen} stop={stopRemote} started={publicStarted}/>
             ) : view === "wechat" ? (
-                <WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone} onConnect={()=>requestConnection({view:"wechat"})}/>
+                <main className="library simple-settings"><button className="simple-back" onClick={()=>changeView("home")}>返回遥控器</button><h1>微信</h1>
+                    <p className="hint">在 Codex 交代客服任务。通过遥控器查看当前进度或停止。</p>{remoteUnknown&&remoteLast&&<p role="status">状态暂不可确认 · 上次更新 {time(remoteLast,true)}</p>}
+                    {!active.some(r=>r.platform==="wechat"||r.workflow?.startsWith("wechat_"))&&<section className="simple-running" role="status"><div><small>当前状态</small><h3>{remoteUnknown?(remoteLast?"状态暂不可确认":"正在确认任务状态"):"空闲 · 等待任务"}</h3></div></section>}
+                    {active.filter(r=>r.platform==="wechat"||r.workflow?.startsWith("wechat_")).map(r=><section className="simple-running" key={r.run_id}><div><h3>{taskTitle(r)}</h3><Status value={r.state}/><p>{source(r)}</p></div><div className="actions">{r.detail_available!==false&&<button className="quiet" onClick={()=>go(r.run_id)}>看进度</button>}<button className="danger quiet" disabled={pending||r.status==="stop_requested"||r.can_stop===false} onClick={()=>stopRemote(r)}>{r.status==="stop_requested"?"正在停止":"停止"}</button></div></section>)}
+                    <details className="simple-fold" open={wechatScan?true:undefined}><summary>手动处理消息与设置</summary><WechatInbox devices={cfg.devices} started={wechatScan} runOnPhone={runOnPhone} onConnect={()=>requestConnection({view:"wechat"})}/></details>
+                </main>
             ) : view === "assistant" ? (
                 !cfg.assistant ? <Empty title="更新控制台后可以查看助手任务" /> :
                     available||offlineResults ? <Assistant key={assistantId} requestedId={assistantId} readOnly={offlineResults}/> : <Empty title="连接手机后查看待处理内容"><button className="primary" onClick={()=>requestConnection({view:"assistant"})}>连接手机</button></Empty>

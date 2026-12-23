@@ -17,7 +17,7 @@ export function belongsToPlatform(row, scope) {
         (!row?.items || row.items.every(item => item.platform === scope)));
 }
 
-export const routes = ["home","tasks","results","templates","boards","catalog","assistant","wechat","settings","ai"];
+export const routes = ["home","tasks","results","templates","boards","catalog","assistant","wechat","settings","ai","douyin","xhs"];
 export function readRoute(query) {
     const params = new URLSearchParams(query);
     const run = params.get("run") || null;

@@ -94,12 +94,18 @@ class LocalHandler(BaseHTTPRequestHandler):
         if self.headers.get("X-PhoneFlow") != "console":
             return self.reject("请通过本机控制台操作。",403)
         if get:
+            if action=="remote-status":
+                from .remote_status import view
+                return self.result(view(app))
             if action=="plans-status":
                 from ..assistant.scheduler import Scheduler
                 return self.result({"enabled":sum(p["enabled"] for p in Scheduler(app.work).list())})
             if action=="plans":
                 from .plans import view
                 return self.result(view(app))
+            if action in {"douyin-comment-inbox","xhs-comment-inbox"}:
+                from .social_comments import listing
+                return self.result(listing(app,qs,action.split("-")[0]))
             if action in {"public-interaction","public-interaction-status"}:
                 from . import public_interaction as interaction
                 return self.result(interaction.get(app,qs) if action=="public-interaction" else interaction.status(app,qs))
@@ -142,6 +148,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise RequestError("请填写任务表单。")
+            if action=="remote-stop":
+                from .remote_status import stop
+                return self.result(stop(app,body))
             if action=="plans-stop":
                 from ..assistant.scheduler import Scheduler
                 paused=Scheduler(app.work).pause_all()
@@ -166,6 +175,10 @@ class LocalHandler(BaseHTTPRequestHandler):
                 from ..assistant import knowledge
                 if body.get("op") not in {"stage","confirm","withdraw"}:raise RequestError("未识别的资料操作。")
                 return self.result(knowledge.operation(app.work,body["op"],body))
+            if action in {"douyin-comment-disposition","xhs-comment-disposition"}:
+                from .social_comments import disposition
+                with app.access.target(body.get("device")):
+                    return self.result(disposition(app,body,action.split("-")[0]))
             if action in {"public-draft","public-send"}:
                 from . import public_interaction as interaction
                 return self.result(interaction.save(app,body) if action=="public-draft" else interaction.start(app,body))

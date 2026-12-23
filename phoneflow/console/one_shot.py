@@ -66,7 +66,7 @@ def generate(app,body,*,private=False):
         from . import public_interaction as pub
         _,_,_,key,_,kind,args=pub.source(app,body)
         if kind not in {"comment","reply"}:raise RequestError("此操作不需要文字草稿。")
-        before=pub.current(app,key,kind)
+        before=pub.current(app,key,kind,args)
         if before["state"] in {"unknown","submitted"} or before["revision"]!=body.get("revision"):
             raise RequestError("原草稿已变化或已经提交，请重新查看。")
         item={"number":1,"work":{"title":args["target"]["title"],"author":args["target"]["author_name"]}}
@@ -86,9 +86,9 @@ def generate(app,body,*,private=False):
                  "settings":{**device_profile(app,body),"shared_reply_style":records.SHARED_REPLY_STYLE},"items":[item]}
         def unchanged():
             try:
-                _,_,_,latest,_,_,_=pub.source(app,body)
-                now=pub.current(app,key,kind)
-                return latest==key and now["revision"]==before["revision"] and now["state"]==before["state"]
+                _,_,_,latest,_,_,latest_args=pub.source(app,body)
+                now=pub.current(app,key,kind,latest_args)
+                return latest==key and pub.source_context(latest_args)==pub.source_context(args) and now["revision"]==before["revision"] and now["state"]==before["state"]
             except (ValueError,LookupError,RequestError):return False
         phase="draft"
     try:
