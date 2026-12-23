@@ -83,6 +83,11 @@ def source(app,body):
         args["recipient"]=recipient
     elif recipient:
         raise RequestError("本次动作不接受转发收件人。")
+    note=body.get("note")
+    if note is not None and note!="":
+        if platform!="xhs" or kind!="forward" or not isinstance(note,str) or not note.strip() or len(note)>500 or not note.isprintable():
+            raise RequestError("只有小红书原生分享可附单行备注（最多500字）。")
+        args["note"]=note
     key=ownership.digest(binding,platform,profile,ref,kind,comment_id or recipient or "")
     return opts,snapshot,binding,key,platform,kind,args
 
@@ -120,7 +125,7 @@ def get(app,body):
     return {"key":key,"platform":platform,"kind":kind,
             "target":{"title":post["title"],"author":post["author_name"],
                       **({"comment":comment["text"],"commenter":comment.get("commenter_name") or ""} if comment else {}),
-                      **({"recipient":args["recipient"]} if kind=="forward" else {})},
+                      **({"recipient":args["recipient"],"note":args.get("note","")} if kind=="forward" else {})},
             **current(app,key,kind),"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
 
 
@@ -176,9 +181,9 @@ def start(app,body):
     def callback(identity):
         if identity!=binding:
             raise RequestError("原手机绑定有变更。")
-        _,_,_,latest_key,_,_,_=source(app,body)
+        _,_,_,latest_key,_,_,latest_args=source(app,body)
         latest=current(app,key,kind)
-        if latest_key!=key or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest["text"]!=saved["text"]:
+        if latest_key!=key or (kind in PASSIVE and latest_args!=args) or latest["revision"]!=saved["revision"] or latest["state"] or latest["knowledge_stale"] or latest["text"]!=saved["text"]:
             raise RequestError("来源、账号或草稿已变化，请重新确认。")
         def reference_check():
             entry=current(app,key,kind)

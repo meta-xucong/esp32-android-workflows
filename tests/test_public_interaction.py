@@ -120,6 +120,21 @@ class PublicInteractionTests(unittest.TestCase):
         self.assertEqual([(c["target"]["ref"],c["recipient"]) for c in calls],[(post["ref"],"测试联系人")])
 
 
+    def test_xhs_forward_note_bound_to_one_work_and_recipient(self):
+        body,post=self.sample("xhs")
+        body.update(kind="forward",recipient="测试联系人",note="ESP32芯片测试")
+        entry=interaction.get(self.app,body)
+        self.assertEqual(entry["target"]["note"],body["note"])
+        self.assertEqual(entry["key"],interaction.get(self.app,{**body,"note":"另一个备注"})["key"])
+        calls=[]
+        self.registry.return_value={"xhs.forward":Action(lambda ctx,**kw:lambda:calls.append(kw),device=True,publish=True)}
+        with patch("phoneflow.ownership.enroll",return_value="scope"),patch("phoneflow.ownership.Fence.available",return_value=True):
+            rid=interaction.start(self.app,{**body,"revision":"forward","confirm":True})["run_id"]
+            self.wait()
+            self.assertEqual(interaction.status(self.app,{"device":"test","id":rid})["send_state"],"submitted")
+            with self.assertRaises(RequestError):interaction.start(self.app,{**body,"note":"另一个备注","revision":"forward","confirm":True})
+        self.assertEqual([c["note"] for c in calls],[body["note"]])
+
     def test_single_ai_draft_on_each_platform_without_phone_or_submission(self):
         from phoneflow.console import one_shot
         from phoneflow.assistant import model

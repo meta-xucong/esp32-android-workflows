@@ -33,7 +33,7 @@
     "xhs.comments":    {"kind": "read",       "args": ["target","screens"],          "outputs": ["rows"]},
     "xhs.author":      {"kind": "read",       "args": ["target"],                    "outputs": ["author","authors"]},
     "xhs.review":      {"kind": "read",       "args": ["target","screens"], "optional": ["threads","comment_limit"], "outputs": ["notes"]},
-    "xhs.forward":     {"kind":"publish","args":["target","recipient"],"outputs":["status"]},
+    "xhs.forward":     {"kind":"publish","args":["target","recipient"],"optional":["note"],"outputs":["status"]},
     "xhs.like":        {"kind":"publish","args":["target"],"outputs":["status"]},
     "xhs.comment":     {"kind": "publish",    "args": ["target","text"],             "outputs": ["status"]},
     "xhs.reply":       {"kind": "publish",    "args": ["target","comment_ref","text"], "outputs": ["status"]},

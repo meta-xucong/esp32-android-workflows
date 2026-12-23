@@ -21,6 +21,7 @@ const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
 const {ConversationMessages,ImageDraftOption,DispositionButtons} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
+const {PublicInteraction}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
     names:{weekly_feedback:"反馈周报"},defaults:{weekly_feedback:{keyword:"城市骑行",posts:2,threads:2,seconds:180,screens:2,comment_screens:1,extra_screens:3,repair_limit:1,reserve_s:15,draft:0}}};
@@ -305,3 +306,12 @@ test("微信图片拟稿明确选择且默认关闭，不自动发送，独立�
  const transferred=render(DispositionButtons,{state:"handoff",refreshRequired:true});assert.match(transferred,/恢复待办.*无需回复/s);
  assert.equal(render(DispositionButtons,{state:"send_unknown"}),"");
  });
+
+
+test("仅小红书原生转发提供选填备注及适用范围",()=>{
+    const props={data:{device:"A",run_id:"r"},selection:{row:{platform:"xhs",ref:"p",title:"笔记"},kind:"forward"},close:()=>{}};
+    assert.match(render(PublicInteraction,props),/分享备注（选填）/);
+    assert.match(render(PublicInteraction,props),/近期联系人/);
+    const d={...props,selection:{...props.selection,row:{...props.selection.row,platform:"douyin"}}};
+    assert.doesNotMatch(render(PublicInteraction,d),/分享备注（选填）/);
+});

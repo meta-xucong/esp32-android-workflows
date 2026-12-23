@@ -116,12 +116,12 @@ def final_point(row,package):
     return centre(node)
 
 
-def xhs_inline_confirm(tree,package,name):
+def xhs_inline_fields(tree,package,name,note=None):
     w,h=size(tree)
     nodes=[n for n in tree.iter("node") if n.get("package")==package and len(bounds(n))==4]
     heading=unique(n for n in nodes if label(n)=="\u5206\u4eab\u81f3" and centre(n)[1]>h*.45)
     field=unique(n for n in nodes if n.get("class","").endswith("EditText") and centre(n)[1]>h*.55
-                 and label(n)=="\u8ddf\u670b\u53cb\u8bf4\u70b9\u4ec0\u4e48\u5427\u2026")
+                 and (label(n)=="\u8ddf\u670b\u53cb\u8bf4\u70b9\u4ec0\u4e48\u5427\u2026" if note is None else n.get("text")==note))
     button=unique(n for n in nodes if label(n)=="\u53d1\u9001" and clickable(n,package)
                   and centre(n)[1]>h*.85 and bounds(n)[2]-bounds(n)[0]>w*.7)
     chips=[n for n in nodes if n.get("class","").endswith("Button")
@@ -130,7 +130,11 @@ def xhs_inline_confirm(tree,package,name):
     # Only the recipient and Invite Friend may be present. This state arises
     # after one exact recent chip was tapped; more chips require verification.
     if sorted(label(n) for n in chips)!=sorted([name,"\u9080\u8bf7\u597d\u53cb"]):raise TargetUnavailable
-    return centre(button)
+    return centre(field),centre(button)
+
+
+def xhs_inline_confirm(tree,package,name):
+    return xhs_inline_fields(tree,package,name)[1]
 
 
 def xhs_confirm(tree,package,name):
@@ -169,16 +173,20 @@ class Forward:
     def registry(self):
         return {self.platform+".forward":Action(self.prepare,device=True,publish=True)}
 
-    def prepare(self,ctx,*,target,recipient):
+    def prepare(self,ctx,*,target,recipient,note=None):
         from ..share_probe import open_panel
         if not valid_recipient(recipient) or not isinstance(target,dict) or target.get("platform")!=self.platform:
             raise TargetUnavailable
+        if note is not None and (self.platform!="xhs" or not isinstance(note,str) or not note.strip() or len(note)>500 or not note.isprintable()):
+            raise TargetUnavailable
+        write=prepare_text(self.phone,self.package,note,focused=True) if note is not None else None
         tree=open_panel(self.app,self.platform,target)
         if self.platform=="xhs":
             recent=xhs_recent(tree,self.package,recipient)
             if recent is not None:
                 # Selecting may send immediately; reserve before touching.
-                return self.xhs_dispatch(recent,recipient)
+                return self.xhs_dispatch(recent,recipient,note,write)
+            if note is not None:raise TargetUnavailable
         self.phone.tap(*option(tree,self.package,"私信" if self.platform=="douyin" else "私信好友"))
         self.phone.pause(.7)
         tree=self.phone.layout()
@@ -206,9 +214,23 @@ class Forward:
         # not a reason to retry or try a second contact.
         return self.xhs_dispatch(centre(row),recipient)
 
-    def xhs_dispatch(self,pt,recipient):
+    def xhs_dispatch(self,pt,recipient,note=None,write=None):
         def dispatch():
             self.phone.tap(*pt)
             self.phone.pause(.65)
-            self.phone.tap(*xhs_confirm(self.phone.layout(),self.package,recipient))
+            tree=self.phone.layout()
+            if note is None:
+                self.phone.tap(*xhs_confirm(tree,self.package,recipient))
+                return
+            field,_=xhs_inline_fields(tree,self.package,recipient)
+            self.phone.tap(*field)
+            self.phone.pause(.35)
+            write()
+            self.phone.pause(.42)
+            if self.phone.keyboard_visible() is True:
+                self.phone.require_focus(self.package)
+                self.phone.key("BACK")
+                self.phone.pause(.35)
+            _,point=xhs_inline_fields(self.phone.layout(),self.package,recipient,note)
+            self.phone.tap(*point)
         return dispatch
