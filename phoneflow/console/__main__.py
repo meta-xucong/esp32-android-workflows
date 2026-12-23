@@ -190,7 +190,7 @@ class LocalHandler(BaseHTTPRequestHandler):
                 app.access.require_connection()
             if action == "start":
                 return self.result(app.start(body))
-            if action in {"board-create", "board-save", "board-remove"}:
+            if action in {"board-create", "board-save", "board-remove","board-stop-batch"}:
                 return self.result(app.board_panel.change(action, body))
             if action in {"resume", "stop", "export", "repair"}:
                 return self.result(app.action(action, body))

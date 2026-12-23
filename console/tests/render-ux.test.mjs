@@ -18,6 +18,7 @@ const {Detail} = await server.ssrLoadModule("/src/Detail.jsx");
 const {Sidebar,initialTaskForm} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
+const {BoardInfo} = await server.ssrLoadModule("/src/Boards.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
 const {ConversationMessages,MediaDraftChoice,DispositionButtons,WechatInbox} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
@@ -343,4 +344,16 @@ test("新任务实际入口只锁定用户填写项，单设备正确加载专�
  assert.ok(saved.explicitKeys.includes("posts"));
  const multi=render(WechatInbox,{devices:[profile,{alias:"B",label:"乙手机",status:"offline"}]});
  assert.match(multi,/请选择手机/);assert.match(multi,/乙手机 · 未连接/);assert.doesNotMatch(multi,/微信客服收件箱/);
+});
+
+test("实体按键双模式与选定设备组清晰显示",()=>{
+ const profile={id:"one",title:"工作按键",enabled:true,double_ms:350,slots:["douyin_feed"],routing:{mode:"multi",targets:["A","B"]}};
+ const phones=[{alias:"A",label:"中兴"},{alias:"B",label:"华为"}];
+ const html=render(BoardForm,{initial:{exists:true,profile},data:{choices:{douyin_feed:"刷视频"},wires:{one:"douyin_feed"},board_anchors:{one:"A"},phones}});
+ assert.match(html,/一芯一机/);assert.match(html,/一芯多机/);assert.match(html,/中兴/);assert.match(html,/华为/);assert.match(html,/已选 2 台/);assert.match(html,/长按停止本批任务/);
+ const state={slots:["douyin_feed"],selected:"douyin_feed",state:"running",enabled:true,link:"connected",batch_active:true,batch_id:"9".repeat(32),children:[{device:"A",status:"completed",run_id:"first"},{device:"B",status:"running",run_id:"second"}]};
+ const board=render(BoardInfo,{row:{profile,state,exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
+ assert.match(board,/一芯多机 · 中兴、华为/);assert.match(board,/本批手机任务/);assert.match(board,/中兴 · 完成/);assert.match(board,/华为 · 执行中/);assert.match(board,/停止本批/);
+ const resumed=render(BoardInfo,{row:{profile,state:{...state,batch_active:false,state:"resumed"},exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
+ assert.doesNotMatch(resumed,/<button[^>]*>停止本批/);
 });

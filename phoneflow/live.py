@@ -96,7 +96,7 @@ def recovery_seconds(settings, *, default=15):
 
 
 def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None,
-            expected_binding=None, reserved_id=None, reference_check=None):
+            expected_binding=None, reserved_id=None, reference_check=None,expected_profiles=None):
     settings, serial, service = binding(config, alias)
     if expected_binding is not None and expected_binding != settings["_binding"]:
         raise runtime.DeviceMismatch
@@ -105,6 +105,7 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
     # device or a subsequently changed app account for a resume/repair.
     profiles={key:settings.get("apps",{}).get(key,{}).get("profile",default)
               for key,default in (("wechat","main"),("xhs","current"),("douyin","current"))}
+    if expected_profiles is not None and expected_profiles!=profiles:raise runtime.DeviceMismatch
     if snapshot is not None and run_id is None and permit is None:
         snapshot={**snapshot,"source_profiles":profiles}
     limits = settings.get("execution", {})

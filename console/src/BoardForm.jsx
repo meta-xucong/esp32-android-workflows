@@ -11,6 +11,11 @@ export function BoardForm({ initial, data, close, saved }) {
     const [removing, remove] = useState(false);
     const choices = buttonChoices(data.choices);
     const { wires } = data;
+    const phones=data.phones||[], anchor=data.board_anchors?.[form.id];
+    const routing=form.routing || {mode:"single",targets:anchor?[anchor]:[]};
+    const canRoute=!!anchor && phones.length>0;
+    const missing=routing.targets.filter(alias=>!phones.some(d=>d.alias===alias));
+    const routeValid=!canRoute||(!missing.length&&(routing.mode==="single"?routing.targets.length===1:routing.targets.length>=2&&routing.targets.length<=32));
     const slots = form.slots;
     const update = (key, value) => setForm({ ...form, [key]: value });
     const available = Object.keys(choices).filter(key => !slots.includes(key));
@@ -18,6 +23,7 @@ export function BoardForm({ initial, data, close, saved }) {
     async function submit(e) {
         e.preventDefault();
         if (pending) return;
+        if(!removing&&!routeValid){fail("请完整选择本次按键要控制的手机。");return;}
         wait(true);
         try {
             await api(removing ? "board-remove" : initial.exists ? "board-save" : "board-create",
@@ -33,13 +39,37 @@ export function BoardForm({ initial, data, close, saved }) {
             <form onSubmit={submit}>
                 <div className="form-scroll board-form">
                     {removing ? (
-                        <p>移除“{form.title}”的按键设置？已有任务和报告会保留，实体按键下次连接时会用回原来的任务。</p>
+                        <p>移除“{form.title}”的按键设置？已有任务和报告会保留，实体按键下次空闲时会恢复原来的一芯一机任务。</p>
                     ) : (
                         <>
                             <label>按键名称
                                 <input required maxLength={40} value={form.title} placeholder="例如，书桌上的按键"
                                     onChange={e => update("title", e.target.value)} />
                             </label>
+                            {canRoute&&<section className="help-block">
+                                <label>控制模式
+                                    <Select aria-label="控制模式" value={routing.mode} onChange={e=>{
+                                        const mode=e.target.value;
+                                        const valid=routing.targets.filter(alias=>phones.some(d=>d.alias===alias));
+                                        update("routing",{mode,targets:mode==="single"?[valid[0]||anchor]:valid});
+                                    }}>
+                                        <option value="single">一芯一机</option><option value="multi" disabled={phones.length<2}>一芯多机</option>
+                                    </Select>
+                                </label>
+                                {routing.mode==="single"?<label>按键控制哪台手机？
+                                    <Select aria-label="目标手机" value={routing.targets[0]||""} onChange={e=>update("routing",{mode:"single",targets:[e.target.value]})}>
+                                        <option value="" disabled>请选择</option>{phones.map(d=><option key={d.alias} value={d.alias}>{d.label||d.alias}</option>)}
+                                    </Select>
+                                </label>:<div>
+                                    <strong>按一下，启动选定设备组</strong>
+                                    {phones.map(d=><label className="check" key={d.alias}><input type="checkbox" checked={routing.targets.includes(d.alias)} onChange={e=>{
+                                        const targets=e.target.checked?[...routing.targets,d.alias]:routing.targets.filter(a=>a!==d.alias);
+                                        update("routing",{mode:"multi",targets});
+                                    }}/>{d.label||d.alias}</label>)}
+                                    <p className="hint">已选 {routing.targets.length} 台，最多4台同时执行，其余排队。长按停止本批任务及未开始的排队，不影响其他任务。</p>
+                                </div>}
+                                {missing.length>0&&<p className="warn">部分手机配置已失效，请重新选择。 <button type="button" className="quiet" onClick={()=>update("routing",{mode:routing.mode,targets:routing.targets.filter(a=>!missing.includes(a))})}>移除失效设备</button></p>}
+                            </section>}
                             {form.enabled ? (
                                 <>
                                     <div className="board-title">
@@ -103,7 +133,7 @@ export function BoardForm({ initial, data, close, saved }) {
                                     </label>
                                 </div>
                             </details>
-                            <p className="hint">实体按键在电脑下次开始接收信号时使用新设置。</p>
+                            <p className="hint">新设置在下一次空闲按键时生效，正在执行的原批任务和目标不会变化。</p>
                         </>
                     )}
                     {error && <p role="alert" className="bad">{error}</p>}
@@ -113,7 +143,7 @@ export function BoardForm({ initial, data, close, saved }) {
                         <Trash />移除设置
                     </button>}
                     <button type="button" className="quiet" onClick={() => removing ? remove(false) : close()}>取消</button>
-                    <button disabled={pending} className="primary">{removing ? "确认移除" : "保存设置"}</button>
+                    <button disabled={pending||(!removing&&!routeValid)} className="primary">{removing ? "确认移除" : "保存设置"}</button>
                 </footer>
             </form>
         </Modal>
