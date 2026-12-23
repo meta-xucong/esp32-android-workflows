@@ -25,9 +25,9 @@ def route(device):
     usb = device.get("usb_serial") or (None if endpoint or tls else serial)
     if (tls and tls != service) or (not endpoint and not tls and usb != serial):
         raise ValueError("Inconsistent device mapping")
-    # A bare endpoint can be reassigned. It is never sufficient for resumption.
-    stable = bool(usb or service) and not (endpoint and not service)
-    key = service or (serial if endpoint else usb)
+    # A legacy endpoint needs an explicit physical serial, verified by SerialBoundTcp.
+    stable = bool(service or usb)
+    key = service or usb or serial
     identity = device.get("device_id") or key
     if device.get("device_id"):
         key = "device/" + identity

@@ -1,20 +1,22 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./common";
-import { online, Unlock } from "./Phone";
+import { online, phoneName, Unlock } from "./Phone";
 
 const running = state => state === "running" || state === "stop_requested";
 const sessionKey = device => "phoneflow/wechat-inbox/" + device;
 const contentTypes={image:"图片",voice:"语音",file:"文件",video:"视频",sticker:"表情",system:"系统提示",unreadable:"无法读取的气泡"};
 
-export function ImageDraftOption({available,model,selected=false,busy=false,onChange}){
-    if(!available||!model?.ready||!model?.allow_private)return null;
-    return <label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={selected} disabled={busy} onChange={e=>onChange?.(e.target.checked)}/>拟稿时参考本轮图片 <small>仅重新定位当前会话中的一张客户图片，优先打开可核对的大图查看器，裁剪后交给当前模型，不会下载原文件或自动发送。</small></label>;
+export function MediaDraftChoice({choices=[],model,value="",busy=false,onChange}){
+    if(!choices.length||!model?.ready||!model?.allow_private)return null;
+    return <label>拟稿时参考附件（可选）<select aria-label="选择本轮附件" value={value} disabled={busy} onChange={e=>onChange(e.target.value)}>
+        <option value="">仅参考聊天文字</option>{choices.map(c=><option key={c.index} value={String(c.index)}>第 {c.index+1} 条 · {contentTypes[c.kind]}{c.filename?" · "+c.filename:c.duration_seconds?" · "+c.duration_seconds+" 秒":""}</option>)}
+    </select><small>每次只读取选定的一条。图片为可见预览，语音为微信原生转写，文件为原生只读预览；同名文件或无法区分的新语音需人工核对，不会自动发送。</small></label>;
 }
 
 export function ConversationMessages({context}){
     return <>
         <p className="hint">{Number.isInteger(context.new_visible_start)?"已标出上一份已处理记录之后的可见消息。":"当前可见或近期消息。"}尚不能精确确定微信原生未读边界；请核对原话。{context.unclassified_lines>0?"部分内容或发言方无法识别，请核对。":""}{context.history_gap?"前文可能不完整。":""}</p>
-            <ol>{context.messages.map((msg,i)=><li key={i}>{i===context.new_visible_start&&<p className="hint"><strong>上次已处理记录之后</strong></p>}{i===context.current_turn_start&&<p className="hint"><strong>本轮客户发言</strong></p>}<strong>{msg.speaker==="customer"?"客户":msg.speaker==="operator"?"我":"未识别"}</strong>：{msg.text||(contentTypes[msg.type]||"非文字消息")+(msg.type==="voice"&&msg.transcript?"（已原生转写）":"（正文未读取）")}{msg.filename&&<p className="hint">文件名：{msg.filename}</p>}{msg.transcript&&<p className="hint">微信原生语音转写：{msg.transcript}（请核对）</p>}{msg.quote_text&&<p className="hint">引用消息（不是本轮新正文）：{msg.quote_text}</p>}</li>)}</ol>
+            <ol>{context.messages.map((msg,i)=><li key={i}>{i===context.new_visible_start&&<p className="hint"><strong>上次已处理记录之后</strong></p>}{i===context.current_turn_start&&<p className="hint"><strong>本轮客户发言</strong></p>}{context.media_choices?.some(c=>c.index===i)&&<small>第 {i+1} 条 · </small>}<strong>{msg.speaker==="customer"?"客户":msg.speaker==="operator"?"我":"未识别"}</strong>：{msg.text||(contentTypes[msg.type]||"非文字消息")+(msg.type==="voice"&&msg.transcript?"（已原生转写）":"（正文未读取）")}{msg.filename&&<p className="hint">文件名：{msg.filename}</p>}{msg.transcript&&<p className="hint">微信原生语音转写：{msg.transcript}（请核对）</p>}{msg.quote_text&&<p className="hint">引用消息（不是本轮新正文）：{msg.quote_text}</p>}</li>)}</ol>
     </>;
 }
 
@@ -30,7 +32,7 @@ export function WechatInbox({ devices, runOnPhone, started }) {
     return <main className="home library">
         <div className="section-head"><h1>微信客服</h1></div>
         {devices.length > 1 && <label>使用手机 <select value={device} onChange={e => choose(e.target.value)}>
-            {devices.map(d => <option key={d.alias} value={d.alias}>{d.alias}</option>)}
+            {devices.map(d => <option key={d.alias} value={d.alias}>{phoneName(d)}</option>)}
         </select></label>}
         {device && <Inbox key={device} {...{device,runOnPhone,started}}
             connected={devices.some(d => d.alias === device && online(d))} />}
@@ -168,13 +170,15 @@ function ContextCard({device,item,active,busy,perform,refreshKey}) {
     const [saved,setSaved]=useState(false);
     const [model,setModel]=useState(null),[drafting,setDrafting]=useState(false),[generated,setGenerated]=useState(null),[note,setNote]=useState(""),[useKnowledge,setUseKnowledge]=useState(false),[scope,setScope]=useState("默认业务");
     const [mediaUnlock,setMediaUnlock]=useState(null);
-    const [inspectImage,setInspectImage]=useState(false),[inspectVoice,setInspectVoice]=useState(false),[inspectFile,setInspectFile]=useState(false);
+    const [mediaChoice,setMediaChoice]=useState("");
+    const selectedMedia=context?.media_choices?.find(c=>String(c.index)===mediaChoice);
+    const inspectImage=selectedMedia?.kind==="image",inspectVoice=selectedMedia?.kind==="voice",inspectFile=selectedMedia?.kind==="file";
     const query=new URLSearchParams({device,name:item.name});
     useEffect(()=>{
         if (!item.context_available) return;
         let live=true;
         api("wechat-context?"+query).then(d=>{
-            if(live){setContext(d.context);setDraft(d.context?.draft||"");setModel(d.draft_model);setSaved(false);setGenerated(null);setNote("");setInspectImage(false);setInspectVoice(false);setInspectFile(false);setMediaUnlock(null);setDrafting(false);}
+            if(live){setContext(d.context);setDraft(d.context?.draft||"");setModel(d.draft_model);setSaved(false);setGenerated(null);setNote("");setMediaChoice("");setMediaUnlock(null);setDrafting(false);}
         }).catch(e=>{if(live)setError(e.message)});
         return ()=>{live=false};
     },[device,item.name,item.context_available,refreshKey]);
@@ -185,13 +189,13 @@ function ContextCard({device,item,active,busy,perform,refreshKey}) {
         }catch(e){setError(e.message)}
     }
     function receiveDraft(d){
-            const preview=d.image_preview==="viewer"?"已参考核对过的大图预览。":d.image_preview==="thumbnail"?"仅参考可见缩略图，细节可能不足。":d.file_preview?"已参考文件 "+d.file_preview.read_pages+"／"+(d.file_preview.total_pages||"?")+" 页可见文字。"+(d.file_preview.truncated_text_pages?.length?"其中部分页文字受长度限制，未完整读取。":""):d.voice_preview?"已参考微信原生语音转写。"+(d.voice_preview.new_conversion?"新转写已显示，保存/发送前请重新读取原话。":""):"";
-            if(d.text){setDraft(d.text);setSaved(false);setGenerated(d.knowledge_refs||[]);setNote("AI 已拟稿，请核对后保存；未发送。"+preview+(d.knowledge_refs?.length?" 已附确认资料引用。":""));}
+            const preview=d.image_preview==="viewer"?"已参考核对过的大图预览。":d.image_preview==="thumbnail"?"仅参考可见缩略图，细节可能不足。":d.file_preview?.coverage==="partial_visible_excerpt"?"已参考文件当前可见文字，未确认全文。"+(d.file_preview.excerpt_truncated?"部分文字受长度限制。":""):d.file_preview?"已参考文件 "+d.file_preview.read_pages+"／"+(d.file_preview.total_pages||"?")+" 页可见文字。"+(d.file_preview.truncated_text_pages?.length?"其中部分页文字受长度限制，未完整读取。":""):d.voice_preview?"已参考微信原生语音转写。"+(d.voice_preview.new_conversion?"新转写已显示，保存/发送前请重新读取原话。":""):"";
+            if(d.text){setDraft(d.text);setSaved(false);setGenerated(d.knowledge_refs||[]);setNote("AI 已拟稿，请核对后保存；未发送。"+preview+(d.knowledge_refs?.length?" 已附确认资料引用。":"")+(d.unconfirmed_facts?.length?" 待人工核实："+d.unconfirmed_facts.join("、")+"。":""));}
             else setNote(preview+"AI 需要更多信息："+d.reason);
     }
     async function generate(){
         if(!context)return;
-        const body={device,name:item.name,revision:context.revision,expected_draft:context.draft,confirmed:true,...(inspectImage?{inspect_image:true}:{}),...(inspectVoice?{inspect_voice:true}:{}),...(inspectFile?{inspect_file:true}:{}),...(useKnowledge&&scope.trim()?{knowledge_scope:scope.trim()}:{})};
+        const body={device,name:item.name,revision:context.revision,expected_draft:context.draft,confirmed:true,...(selectedMedia?{media_index:selectedMedia.index}:{}),...(inspectImage?{inspect_image:true}:{}),...(inspectVoice?{inspect_voice:true}:{}),...(inspectFile?{inspect_file:true}:{}),...(useKnowledge&&scope.trim()?{knowledge_scope:scope.trim()}:{})};
         setDrafting(true);setError("");setNote("");
         try{receiveDraft(await api("wechat-ai-draft",body));setDrafting(false);}
         catch(e){
@@ -216,9 +220,7 @@ function ContextCard({device,item,active,busy,perform,refreshKey}) {
             {context.draft_stale&&<p className="warn">{context.knowledge_stale?"引用的业务资料已变更或过期，请重新核对后拟稿。":"会话内容已变化，请根据最新原话检查旧草稿。"}</p>}
             {!blocked&&<><p className="hint">{model?.ready&&model.allow_private?"用 "+model.model+" 拟稿，仅供核对；不会发送。"+(model.provider==="harness"?" 当前助手需在线。":""):"可在我的助手设置模型并允许选定微信文字；也可手写。"}</p>
             {model?.ready&&model.allow_private&&<details><summary>使用业务资料（可选）</summary><label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useKnowledge} disabled={drafting} onChange={e=>setUseKnowledge(e.target.checked)}/>允许查阅选定的已确认业务资料</label>{useKnowledge&&<label>资料范围<input value={scope} maxLength={80} disabled={drafting} onChange={e=>setScope(e.target.value)}/><small>如有需要，最多增加一次模型请求；不使用其他范围。</small></label>}</details>}
-            <ImageDraftOption available={context.image_preview_available} model={model} selected={inspectImage} busy={active||drafting} onChange={v=>{setInspectImage(v);if(v){setInspectVoice(false);setInspectFile(false)}}}/>
-            {context.voice_preview_available&&model?.ready&&model.allow_private&&<label><input type="checkbox" checked={inspectVoice} disabled={active||drafting} onChange={e=>{setInspectVoice(e.target.checked);if(e.target.checked){setInspectImage(false);setInspectFile(false)}}}/>拟稿时参考本轮语音（如需转写，使用微信原生功能，不播放或发送）</label>}
-            {context.file_preview_available&&model?.ready&&model.allow_private&&<label><input type="checkbox" checked={inspectFile} disabled={active||drafting} onChange={e=>{setInspectFile(e.target.checked);if(e.target.checked){setInspectImage(false);setInspectVoice(false)}}}/>拟稿时参考本轮文件（只读原生预览，最多读取 8 页，不下载其他文件或自动发送）</label>}
+            <MediaDraftChoice choices={context.media_choices} model={model} value={mediaChoice} busy={active||busy||drafting} onChange={setMediaChoice}/>
             <button className="quiet" disabled={active||busy||drafting||context.refresh_required||!!context.send_state||!model?.ready||!model?.allow_private||useKnowledge&&!scope.trim()} onClick={generate}>{drafting?(inspectImage?"正在读取图片并拟稿…":inspectFile?"正在读取文件并拟稿…":inspectVoice?"正在转写语音并拟稿…":"AI 正在拟稿…"):"AI 拟稿"}</button>
             {note&&<p role="status">{note}</p>}
             <button className="quiet" disabled={active||busy||drafting||context.refresh_required||!!context.send_state} onClick={save}>保存草稿</button>

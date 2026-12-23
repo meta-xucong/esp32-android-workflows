@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-from .android import Android, verified_endpoint
+from .android import Android, configured_transport, verified_endpoint
 from .commands import CommandError, CommandTimeout, Control, DeviceOffline, Process
 from .call_state import BLOCK_SHELL
 
@@ -59,7 +59,8 @@ def connected_phone(settings, serial, service, *, timeout=5, stop=None):
         serial = verified_endpoint(service, host.run(("mdns", "services"), control).output, rows,
                                    lambda name: Process(path,"-s",name).run(
                                        ("shell","getprop","ro.serialno"),control).output)
-    return Android(Process(path, "-s", serial), control)
+    return Android(configured_transport(path, serial, wireless_service=service,
+                                        usb_serial=settings["device"].get("usb_serial")), control)
 
 
 def prepare(phone, *, prompted=False):
@@ -84,16 +85,24 @@ def prepare(phone, *, prompted=False):
     return screen
 
 
-def pin_screen(phone, *, require_empty=False):
+def pin_screen(phone, *, require_empty=False, tree=None):
     """Never type into an app, notification, SIM prompt or unrecognized lock."""
-    tree = phone.layout(timeout=6)
+    if tree is None:
+        tree = phone.layout(timeout=6)
     ids = {n.get("resource-id", "").split("/")[-1] for n in tree.iter("node")
            if n.get("package") == "com.android.systemui"}
-    if (not ids.intersection({"pinEntry", "pin_entry", "keyguard_pin_view", "keyguard_pin_entry"})
+    standard = {"pinEntry", "pin_entry", "keyguard_pin_view", "keyguard_pin_entry"}
+    huawei = {"keyguard_fixed_length_pin_view", "keyguard_security_container", "fixedPinEntry"} <= ids
+    if (not (ids.intersection(standard) or huawei)
             or any("sim" in name.lower() for name in ids if "pin" in name.lower() or "puk" in name.lower())):
         return False
     entries=[n for n in tree.iter("node") if n.get("package")=="com.android.systemui" and
-             n.get("resource-id","").split("/")[-1] in {"pinEntry","pin_entry","keyguard_pin_entry"}]
+             n.get("resource-id","").split("/")[-1] in ({"pinEntry","pin_entry","keyguard_pin_entry"} |
+                                                       ({"fixedPinEntry"} if huawei else set()))]
+    if huawei and not any(n.get("resource-id", "").endswith("/fixedPinEntry") and
+                          n.get("class") == "android.widget.EditText" and n.get("focused") == "true"
+                          for n in entries):
+        return False
     if entries and any(n.get("enabled")=="false" or n.get("focused")=="false" for n in entries):return False
     if require_empty and any(n.get("text","") for n in entries):return False
     screen = read_screen(phone)
@@ -106,7 +115,29 @@ def pin_screen(phone, *, require_empty=False):
 def recognize_pin_screen(phone, *, require_empty=False):
     """One read-only recovery before any digits are sent; never retry credential entry."""
     try:
-        return pin_screen(phone, require_empty=require_empty)
+        tree = phone.layout(timeout=6)
+        found = pin_screen(phone, require_empty=require_empty, tree=tree)
+        if found or not require_empty:
+            return found
+        # Huawei can show a wallpaper panel before its system PIN entry.
+        panels = [n for n in tree.iter("node") if n.get("package") == "com.android.systemui" and
+                  n.get("resource-id", "").endswith("/keyguard_lock_screen_panel")]
+        ids = {n.get("resource-id", "").split("/")[-1] for n in tree.iter("node")
+               if n.get("package") == "com.android.systemui"}
+        if len(panels) != 1 or "hw_keyguard_bottom_area" not in ids:
+            return False
+        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", panels[0].get("bounds", ""))
+        state = read_screen(phone)
+        if not bounds or not state.awake or not state.locked or state.obstructed:
+            return False
+        x1, y1, x2, y2 = map(int, bounds.groups())
+        if x2 <= x1 or y2 <= y1:
+            return False
+        phone.guard_call(force=True)
+        x = (x1 + x2) // 2
+        phone.swipe(x, y1 + int((y2-y1)*.96), x, y1 + int((y2-y1)*.30), 550)
+        phone.pause(.4)
+        return pin_screen(phone, require_empty=True)
     except CommandTimeout:
         state=prepare(phone)
         if not state.awake or not state.locked or state.obstructed:

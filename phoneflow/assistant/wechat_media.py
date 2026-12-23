@@ -6,42 +6,72 @@ from ..device.android import LayoutUnavailable
 from ..adapters import wechat_context_visual
 
 
-def image_index(current):
-    """Prefer one unambiguous customer image in the current visible turn only."""
+def image_indices(current):
+    """Candidate positions in the latest visible customer turn, not earlier views."""
     rows=current.get("messages",[])
     start=current.get("current_view_start",0)
     if (not isinstance(rows,list) or type(start) is not int or not 0<=start<len(rows)
             or any(not isinstance(r,dict) for r in rows)):
-        return None
-    if rows[-1].get("speaker")!="customer":return None
+        return []
+    if rows[-1].get("speaker")!="customer":return []
     turn=current.get("current_turn_start")
-    if type(turn) is not int:
-        turn=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get("speaker")=="operator"),start)
-    first=max(start,turn)
+    last_operator=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get("speaker")=="operator"),start)
+    if type(turn) is not int or not last_operator<=turn<len(rows):
+        turn=last_operator
+    first=max(start,turn,len(rows)-20)
     # A historical unreadable bubble before a positively classified operator
     # reply is not part of the current customer turn. For this manual preview,
     # allow it only when every missed line is explained by those placeholders.
     missed=current.get("unclassified_lines",0)
     old_unknown=sum(row.get("type")=="unreadable" for row in rows[start:first])
-    if type(missed) is not int or missed<0 or missed!=old_unknown:return None
-    if any(row.get("speaker")!="customer" or row.get("type")=="unreadable" for row in rows[first:]):return None
-    found=[i for i,row in enumerate(rows) if i>=first and row.get("type")=="image"]
-    return found[0] if len(found)==1 else None
+    if type(missed) is not int or missed<0 or missed!=old_unknown:return []
+    if any(row.get("speaker")!="customer" or row.get("type")=="unreadable" for row in rows[first:]):return []
+    return [i for i,row in enumerate(rows) if i>=first and row.get("type")=="image"]
 
 
-def attachment_index(current,kind):
+def attachment_indices(current,kind):
     """An explicitly chosen current voice/file may coexist with other gaps."""
     from ..adapters.wechat_message_meta import readable_file
     rows=current.get("messages",[]);start=current.get("current_view_start",0)
     if (kind not in {"voice","file"} or not isinstance(rows,list) or type(start) is not int
-            or not 0<=start<len(rows) or any(not isinstance(r,dict) for r in rows)):return None
+            or not 0<=start<len(rows) or any(not isinstance(r,dict) for r in rows)):return []
     last_operator=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get("speaker")=="operator"),start)
-    first=max(start,last_operator)
-    found=[i for i in range(first,len(rows)) if rows[i].get("speaker")=="customer" and rows[i].get("type")==kind]
-    if len(found)!=1:return None
-    idx=found[0]
-    if kind=="file" and not readable_file(rows[idx].get("filename")):return None
-    return idx
+    if rows[-1].get("speaker")!="customer":return []
+    first=max(start,last_operator,len(rows)-20)
+    return [i for i in range(first,len(rows)) if rows[i].get("speaker")=="customer"
+            and rows[i].get("type")==kind and (kind!="file" or readable_file(rows[i].get("filename")))]
+
+
+def selected_index(indices, selected=None):
+    if selected is None:return indices[0] if len(indices)==1 else None
+    return selected if type(selected) is int and selected in indices else None
+
+
+def image_index(current, selected=None):
+    return selected_index(image_indices(current),selected)
+
+
+def attachment_index(current,kind,selected=None):
+    return selected_index(attachment_indices(current,kind),selected)
+
+
+def media_choices(current):
+    """Expose explicit positions with human-readable metadata; no image bytes."""
+    rows=current.get("messages",[])
+    choices=[]
+    file_counts=Counter(rows[i].get("filename") for i in attachment_indices(current,"file"))
+    for kind,indices in (("image",image_indices(current)),("voice",attachment_indices(current,"voice")),
+                         ("file",attachment_indices(current,"file"))):
+        for i in indices:
+            row=rows[i]
+            # A new voice conversion needs a positively distinguishable bubble.
+            # Already transcribed voices are safe to select by their saved position.
+            if kind=="voice" and len(indices)>1 and not row.get("transcript"):
+                continue
+            if kind=="file" and file_counts[row.get("filename")]>1:
+                continue
+            choices.append({"index":i,"kind":kind,**{key:row[key] for key in ("filename","duration_seconds") if key in row}})
+    return sorted(choices,key=lambda item:item["index"])
 
 
 def pixel(w,data,x,y):
@@ -157,8 +187,8 @@ def opened_image(phone,w,h,data,tile,name):
     return region_jpeg(W,H,view,rect,min(7,phone.control.remaining()),74000,detailed=True) if matched else None
 
 
-def capture(phone,ctx,launch,account,name,settings,current,*,encoder=None):
-    index=image_index(current)
+def capture(phone,ctx,launch,account,name,settings,current,*,encoder=None,selected=None):
+    index=image_index(current,selected)
     if index is None:raise LayoutUnavailable
     start=current.get("current_view_start",0)
     images=[]

@@ -19,6 +19,13 @@ CLIENT = ROOT / "console/dist/client"
 MAX_BODY = 16384
 
 
+def default_configs(directory):
+    """Load local phone profiles while keeping examples out of the console."""
+    primary = directory / "local.toml"
+    extras = sorted(p for p in directory.glob("local.*.toml") if not p.name.endswith(".example.toml"))
+    return [primary, *extras]
+
+
 class LocalHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # No keywords, paths or content in access logs.
@@ -106,7 +113,7 @@ class LocalHandler(BaseHTTPRequestHandler):
                                    else wechat_inbox.status(app, alias, qs.get("id")))
             if action == "phones":
                 states = app.keepalive_states()
-                return self.result({"phones": [{**phone, "keepalive": states[phone["alias"]]}
+                return self.result({"phones": [{**phone, "label": app.device_labels[phone["alias"]], "keepalive": states[phone["alias"]]}
                                                for phone in app.access.phones()]})
             if action == "config":
                 return self.result(app.options())
@@ -243,7 +250,7 @@ def main():
     if not (CLIENT / "index.html").is_file():
         parser.error("请先在 console 目录执行 npm run build。")
     try:
-        server = Desktop(args.work_dir, args.config or [ROOT / "config/local.toml"], args.port)
+        server = Desktop(args.work_dir, args.config or default_configs(ROOT / "config"), args.port)
     except OSError as exc:
         # Reopening the shortcut should focus the existing console, never start a second runner.
         if args.open and not args.config:

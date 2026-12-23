@@ -19,7 +19,7 @@ const {Sidebar} = await server.ssrLoadModule("/src/App.jsx");
 const {Home} = await server.ssrLoadModule("/src/Home.jsx");
 const {BoardForm} = await server.ssrLoadModule("/src/BoardForm.jsx");
 const {SessionUnlockOption,RecentPlanRuns,ModelProbeResult} = await server.ssrLoadModule("/src/Plans.jsx");
-const {ConversationMessages,ImageDraftOption,DispositionButtons} = await server.ssrLoadModule("/src/WechatInbox.jsx");
+const {ConversationMessages,MediaDraftChoice,DispositionButtons} = await server.ssrLoadModule("/src/WechatInbox.jsx");
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
 const {PublicInteraction}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
@@ -281,14 +281,16 @@ test("模型连接诊断显示安全结果及耗时，不将协议自检当生�
  });
 
 
-test("微信图片拟稿明确选择且默认关闭，不自动发送，独立请求时限",()=>{
+test("微信附件明确选择、默认仅文字，独立请求时限",()=>{
  const model={ready:true,allow_private:true};
- const off=render(ImageDraftOption,{available:true,model});
- assert.match(off,/拟稿时参考本轮图片/);assert.doesNotMatch(off,/checked=""/);
- assert.match(off,/不会下载原文件或自动发送/);
- assert.match(render(ImageDraftOption,{available:true,model,selected:true}),/checked=""/);
- assert.equal(render(ImageDraftOption,{available:false,model}),"");
- assert.equal(render(ImageDraftOption,{available:true,model:{ready:true,allow_private:false}}),"");
+ const choices=[{index:1,kind:"image"},{index:3,kind:"image"},{index:4,kind:"file",filename:"a.docx"}];
+ const off=render(MediaDraftChoice,{choices,model});
+ assert.match(off,/拟稿时参考附件/);assert.match(off,/仅参考聊天文字/);
+ assert.match(off,/第 2 条 · 图片/);assert.match(off,/第 4 条 · 图片/);assert.match(off,/a.docx/);
+ assert.match(off,/不会自动发送/);assert.match(off,/value="" selected=""/);
+ assert.match(render(MediaDraftChoice,{choices,model,value:"3"}),/value="3" selected=""/);
+ assert.equal(render(MediaDraftChoice,{choices:[],model}),"");
+ assert.equal(render(MediaDraftChoice,{choices,model:{ready:true,allow_private:false}}),"");
  assert.equal(requestTimeout("wechat-ai-draft",{inspect_image:true}),90000);
  assert.equal(requestTimeout("wechat-ai-draft",{}),30000);
  assert.equal(requestTimeout("public-ai-draft",{inspect_image:true}),30000);

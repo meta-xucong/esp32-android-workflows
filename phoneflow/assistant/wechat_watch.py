@@ -361,6 +361,9 @@ def drive(sch,run,provider):
             if not latest or latest["revision"]!=current["revision"] or latest.get("draft")!=current.get("draft"):
                 raise records.StaleRevision
             wx.save_draft(sch.work,spec["identity"],spec["account"],name,current["revision"],answer["text"],refs,expected_draft=current["draft"])
+            if answer.get("unconfirmed_facts"):
+                keys=answer["unconfirmed_facts"]
+                wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],"待核实事实："+ "、".join(keys))
         sch.commit(run,save)
         drafted+=1
         fresh=bool(resume) or not before or before["revision"]!=current["revision"]
@@ -373,7 +376,7 @@ def drive(sch,run,provider):
             with open_store(sch.work) as db:
                 fresh=not db.dispatched("adb",request_id(spec["identity"],spec["account"],name,current["revision"]))
         last_customer=wechat_reply.customer_text_ready(current)
-        if not stop.is_set() and spec.get("auto") and fresh and last_customer:
+        if not stop.is_set() and spec.get("auto") and fresh and last_customer and not answer.get("unconfirmed_facts"):
             # A model may finish after the screen locks. Avoid consuming a send grant
             # merely because the authorized wake/unlock is not currently available.
             if spec.get("wake_on_due") and not action_ready_for_plan(sch,run,stop):

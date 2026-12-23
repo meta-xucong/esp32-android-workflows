@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from threading import Lock, Thread
@@ -52,6 +53,10 @@ class Console:
         self.work = work.resolve()
         configs = tuple(configs)
         self.devices = devices(configs)
+        self.device_labels = {}
+        for alias, (path, _) in self.devices.items():
+            device = tomllib.loads(path.read_text(encoding="utf-8")).get("device", {})
+            self.device_labels[alias] = device.get("label") or alias
         self.access = Access(self.devices)
         from .session_unlock import SessionUnlocks
         self.session_unlocks=SessionUnlocks()
@@ -82,7 +87,7 @@ class Console:
         defaults = {k: {n: "" if n in ("keyword", "creator", "include") else v for n, v in params.items()}
                     for k, params in DEFAULTS.items()}
         return {"names": NAMES, "defaults": defaults, "ranges": RANGES, "assistant": True,
-                "devices": [{"alias": k, "profiles": v[1]} for k, v in self.devices.items()],
+                "devices": [{"alias": k, "label": self.device_labels[k], "profiles": v[1]} for k, v in self.devices.items()],
                 "templates": self.templates.read()}
 
     def boards(self):

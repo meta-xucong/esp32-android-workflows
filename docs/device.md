@@ -15,6 +15,12 @@
 3. 一个配置文件绑定一台设备。多机可在 `.local/` 下各存一份，用 `--config .local/second.toml --device second` 指定。配置、输出和状态库均只保存在本机。别名请用不含设备编号的短名称。
 4. 微信单实例保留 `apps.wechat.chooser = "system"`。双开设备可在该节设置 `chooser = "fixed"`、实测的 `chooser_tap = [横坐标, 纵坐标]` 和 `chooser_wait_s`。此模式直接点击配置位置。机型、方向、缩放或选择页发生变化时，需更新本机位置。手机没有选择页时使用 system 模式。
 
+## 多台手机
+
+控制台默认加载 `config/local.toml` 和 `config/local.*.toml`，跳过以 `.example.toml` 结尾的示例。每份配置绑定一台手机，使用不同的 `alias`。可用 `label` 设置控制台显示名称。原有任务继续使用原来的别名和绑定。显式传入 `--config` 时仅加载传入的配置。
+
+各手机独立保存 ADB 地址、账号和界面设置。支持传统 Wi-Fi ADB 的手机可同时填写 `serial`（连接地址）和 `usb_serial`（手机物理序列号）。连接时按物理序列号确认设备，地址被其他手机占用时停止操作。需要跨 USB 和无线共用任务时，两份配置应使用相同的 `device_id`、`usb_serial` 和 `generation`。只填临时地址的配置无法安全续跑。传统 TCP 端口只在可信局域网使用，重启手机后可能需要重新开启。
+
 ## 可选的无线端口恢复
 
 从 M9 起，若 `serial` 本身形如 `实例名._adb-tls-connect._tcp`，程序会沿用该实例。若已知已配对手机的无线调试服务实例名，可在本机 `[device]` 中设置 `wireless_service`。填入该设备在 `adb mdns services` 里对应 `_adb-tls-connect._tcp` 的完整实例名，即第一列。多份配置指向同一台设备时保持此项一致。仍要保留原来的 `serial`。

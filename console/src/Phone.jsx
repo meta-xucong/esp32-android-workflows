@@ -4,6 +4,7 @@ import { api, Modal } from "./common";
 
 export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
 export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知"};
+export const phoneName = device => device?.label || device?.alias || "";
 
 export function usePhones() {
     const [phones, setPhones] = useState(null);
@@ -98,14 +99,14 @@ export function Keepalive({ phones, refresh, compact = false }) {
                 return <div className="keepalive-device" key={phone.alias}>
                     <div className="keepalive-readout">
                         <span className="keepalive-state" data-state={state} role="status">
-                            <i aria-hidden="true" />{available.length > 1 ? phone.alias + " · " : ""}{label}
+                            <i aria-hidden="true" />{available.length > 1 ? phoneName(phone) + " · " : ""}{label}
                         </span>
                         {!!status.last_ok && <small className="keepalive-last">最近成功 {lastPulse(status.last_ok)}</small>}
                     </div>
                     <div className="keepalive-control">
                         <span aria-hidden="true">保活</span>
                         <button className="keepalive-switch" type="button" role="switch"
-                            aria-label={"无线调试保活 · " + phone.alias} aria-checked={status.enabled}
+                            aria-label={"无线调试保活 · " + phoneName(phone)} aria-checked={status.enabled}
                             disabled={!!busy} onClick={() => toggle(phone, !status.enabled)}>
                             <span aria-hidden="true" />{status.enabled ? "开" : "关"}
                         </button>

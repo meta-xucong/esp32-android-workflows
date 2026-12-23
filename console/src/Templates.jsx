@@ -10,7 +10,7 @@ import {
     DeviceMobile,
     CopySimple,
 } from "@phosphor-icons/react";
-import { online, phoneLabel } from "./Phone";
+import { online, phoneLabel, phoneName } from "./Phone";
 import { api, Modal, Select, platform } from "./common";
 
 import { goals, fieldsFor, planText, commentChoice, hasComments, suggestedTitle } from "./intent";
@@ -96,12 +96,12 @@ function Destination({ cfg, device, setDevice, preset }) {
             <Select required value={device} onChange={e => setDevice(e.target.value)}>
                 <option disabled value="">选择已连接的手机</option>
                 {cfg.devices.map(d => <option key={d.alias} value={d.alias} disabled={!online(d)}>
-                    {d.alias} · {phoneLabel[d.status]}</option>)}
+                    {phoneName(d)} · {phoneLabel[d.status]}</option>)}
             </Select>
         </label>}
         {device && <div className={"mode-note destination " + (online(profile) ? "live" : "bad")} role="status">
             <DeviceMobile />
-            <span>手机 · {device} · {phoneLabel[profile?.status] || "未连接"}
+            <span>手机 · {phoneName(profile)} · {phoneLabel[profile?.status] || "未连接"}
                 {online(profile) && <small>{accounts ? accounts + " · " : ""}{profile.status === "locked"
                     ? "开始时会先解锁，不会发布内容。" : "不会发布内容。"}</small>}</span>
         </div>}

@@ -7,7 +7,7 @@ from . import local, ownership, runtime
 from .adapters import wechat
 from .adapters.douyin_live import Douyin
 from .adapters.xhs_live import Xiaohongshu
-from .device.android import Android
+from .device.android import Android, SerialBoundTcp
 from .device.commands import Control
 from .device.queue import Foreground
 from .runner import Action
@@ -109,7 +109,8 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
     wait = recovery_seconds(settings)
-    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control, wireless_service=service)
+    phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
     from .adapters.wechat_inbox import identity
     device = identity(settings["_binding"], settings.get("apps", {}).get("wechat", {}))
     if service and snapshot is not None and (snapshot.get("wechat_inbox_identity") == device or
@@ -146,5 +147,5 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
         build_actions=actions,
         control=control, foreground=foreground, permit=permit, part=part,
         binding=settings["_binding"],
-        recover_device=(lambda: phone.reconnect_once(wait)) if wait and service and not permit else None,
+        recover_device=(lambda: phone.reconnect_once(wait)) if wait and (service or isinstance(phone.transport, SerialBoundTcp)) and not permit else None,
     )

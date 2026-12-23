@@ -94,9 +94,9 @@ def page_markers(lines,w):
     return out
 
 
-def collect_preview(phone,*,max_pages=8,max_screens=10):
+def collect_preview(phone,*,max_pages=8,max_screens=10,allow_excerpt=False):
     from ..device.windows_ocr import pixels,locations
-    pages={};truncated=[];total=None;page_height=None
+    pages={};truncated=[];total=None;page_height=None;numbered=False;moved=False
     for attempt in range(max_screens):
         if phone.control.remaining()<7:break
         png=confirmed_view(phone);w,h,data=pixels(png,min(4,phone.control.remaining()))
@@ -105,6 +105,24 @@ def collect_preview(phone,*,max_pages=8,max_screens=10):
             phone.pause(.8)
             continue
         marks=page_markers(locations(png,(.03,.218,.94,.775),min(4,phone.control.remaining()),"en-US"),w)
+        numbered=numbered or bool(marks)
+        if allow_excerpt and not numbered and not moved and len(bands)==1:
+            # TXT/Word preview may not expose page numbers. Read only the
+            # verified native document canvas; never claim complete coverage
+            # or scroll an unnumbered document as if it were PDF.
+            top,bottom=bands[0]
+            if bottom-top>=h*.20:
+                region=(.04,top/h,.92,(bottom-top)/h)
+                content="\n".join(t for t,_ in locations(png,region,min(4,phone.control.remaining())) if t.strip())
+                status_only={"加载中","正在加载","预览失败","无法预览","暂无预览","文件已过期","打开失败"}
+                if content.strip() and not any(line.strip(" …。.!") in status_only for line in content.splitlines()):
+                    return {"pages":[],"excerpt":content[:4500],"total_pages":None,
+                            "excerpt_truncated":len(content)>4500,"truncated_text_pages":[],
+                            "coverage":"partial_visible_excerpt"}
+            if attempt+1<max_screens:
+                phone.pause(.8)
+                continue
+            raise LayoutUnavailable
         for top,bottom in bands:
             height=bottom-top
             valid=[(n,t,y) for n,t,y in marks if top<=y<bottom and y>=bottom-height*.10]
@@ -126,7 +144,7 @@ def collect_preview(phone,*,max_pages=8,max_screens=10):
         if attempt+1>=max_screens or phone.control.remaining()<10:break
         if not bands:break
         start=round(h*.90);end=round(h*.25)
-        phone.swipe(w//2,start,w//2,end,750);phone.pause(.6)
+        phone.swipe(w//2,start,w//2,end,750);phone.pause(.6);moved=True
     if not pages:raise LayoutUnavailable
     return {"pages":[{"number":n,"text":pages[n]} for n in sorted(pages)],
             "total_pages":total,"truncated_text_pages":sorted(truncated),"coverage":"all_numbered_pages" if total and set(pages)==set(range(1,total+1)) else "partial_visible_pages"}
@@ -142,7 +160,7 @@ def open_document(phone,side,top,bottom,w,name,expected):
     phone.tap(*point);phone.pause(1)
     result=None
     try:
-        result=collect_preview(phone)
+        result=collect_preview(phone,allow_excerpt=expected.rsplit(".",1)[-1].lower() in {"txt","doc","docx"})
     finally:
         # Only leave the verified native viewer, then the exact file card.
         if phone.focused_component(PKG)==(before[0],VIEW):
@@ -156,9 +174,12 @@ def open_document(phone,side,top,bottom,w,name,expected):
     return {"kind":"file_preview","filename":expected,**result}
 
 
-def capture(phone,ctx,launch,account,name,settings,current):
-    idx=attachment_index(current,"file")
+def capture(phone,ctx,launch,account,name,settings,current,*,selected=None):
+    idx=attachment_index(current,"file",selected)
     if idx is None:raise LayoutUnavailable
+    if selected is not None:
+        from .wechat_media import media_choices
+        if not any(c["index"]==idx and c["kind"]=="file" for c in media_choices(current)):raise LayoutUnavailable
     start=current.get("current_view_start",0);results=[]
     def latest(w,h,data,messages,missed,regions):
         if messages!=current["messages"][start:] or missed!=current.get("unclassified_lines",0):raise LayoutUnavailable
