@@ -127,10 +127,11 @@ const mock={name:"phoneflow-frontend-fixture-only",configureServer(s){s.middlewa
   }
   else if(action==="assistant"&&q.view==="profiles")value={profiles:[{name:"模拟人设",default:true,style:"简短"}],list:[]};
   else if(action==="assistant")value={list:[],more:false};
-  else if(action==="plans"&&method==="GET")value={model,plans,tasks:[],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};
-  else if(action==="plans"&&body.op==="model"){model={...model,...body.configuration,configured:true,ready:true};value={model,plans,tasks:[],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
-  else if(action==="plans"&&body.op==="create-wechat"){await sleep(200);plans.push({id:"plan1",name:"模拟微信计划",kind:"wechat",device:body.device,interval_seconds:body.interval_minutes*60,max_runs:body.max_runs,window_start:body.window_start,window_end:body.window_end,state:"paused",enabled:false,wake_on_due:body.wake_on_due,runs:0,recent:[]});value={model,plans,tasks:[],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
-  else if(action==="plans"&&body.op==="cancel"){plans=plans.map(p=>p.id===body.id?{...p,state:"cancelled"}:p);value={model,plans,tasks:[],wechat:[]};}
+  else if(action==="plans"&&method==="GET")value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};
+  else if(action==="plans"&&body.op==="model"){model={...model,...body.configuration,configured:true,ready:true};value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
+  else if(action==="plans"&&body.op==="create-mobile-goal"){assert.deepEqual(Object.keys(body).sort(),["device","goal","op","platforms"]);plans.push({id:"goal1",name:"手机 AI 目标任务",goal:body.goal,kind:"mobile_agent",platforms:body.platforms,device:body.device,interval_seconds:900,max_runs:1,window_start:0,window_end:1440,state:"paused",enabled:false,runs:0,recent:[]});value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}]};}
+  else if(action==="plans"&&body.op==="create-wechat"){await sleep(200);plans.push({id:"plan1",name:"模拟微信计划",kind:"wechat",device:body.device,interval_seconds:body.interval_minutes*60,max_runs:body.max_runs,window_start:body.window_start,window_end:body.window_end,state:"paused",enabled:false,wake_on_due:body.wake_on_due,runs:0,recent:[]});value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
+  else if(action==="plans"&&body.op==="cancel"){plans=plans.map(p=>p.id===body.id?{...p,state:"cancelled"}:p);value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[]};}
   else if(action==="model-probe"){await sleep(150);if(probeFailure){probeFailure=false;value={ok:false,code:"timeout",message:"模拟接口超时",elapsed_ms:100};}else value={ok:true,message:"模拟连接成功",elapsed_ms:80};}
   else if(action==="knowledge"&&method==="GET"){if(q.op==="scopes")value={scopes:["业务甲","业务乙",...new Set(docs.map(d=>d.scope))]};else if(q.op==="list")value={documents:docs.filter(d=>d.scope===q.scope)};else if(q.op==="get")value=docs.find(d=>d.id===q.id);else value={status:"missing",facts:[]};}
   else if(action==="knowledge"&&body.op==="stage"){const d={...body,id:"doc1",version:1,state:"staged",facts:[]};docs.push(d);value=d;}
@@ -436,6 +437,21 @@ try{
   assert.equal(last("plans").device,"A");assert.equal(last("plans").auto,undefined);assert(await ev(contains("已暂停")));
   await click(btn("取消计划（保留历史）"));await waitFor("Array.from(document.querySelectorAll('article.knowledge-detail')).some(e=>e.innerText.includes('模拟微信计划')&&e.innerText.includes('已取消'))","plan cancelled");
   record("修改模型撤销原许可、仅拟稿暂停计划、防止重复创建、取消保留历史");
+  await click(btn("新建目标任务"));
+  const goalForm="Array.from(document.querySelectorAll('.knowledge-form')).find(e=>e.innerText.includes('告诉 AI 要做什么')&&e.querySelector('textarea'))";
+  await waitFor(`Array.from((${goalForm}).querySelector('select').options).some(o=>o.value==='B')`,"goal devices loaded");
+  await fill(`(${goalForm}).querySelector('select')`,"B");
+  assert.equal(await ev(`(${goalForm}).querySelector('select').value`),"B");
+  const xhsGoal=`Array.from((${goalForm}).querySelectorAll('label')).find(e=>e.innerText.trim()==='小红书').querySelector('input')`;
+  await check(xhsGoal);assert(await ev(`(${xhsGoal}).checked`));
+  await fill(`(${goalForm}).querySelector('textarea')`,"查看小红书授权会话");assert.equal(await ev(`(${goalForm}).querySelector('textarea').value`),"查看小红书授权会话");
+  await click(btn("保存待启用目标"));await waitFor(contains("查看小红书授权会话"),"goal persisted paused");
+  assert.deepEqual(last("plans"),{op:"create-mobile-goal",device:"B",platforms:["xhs"],goal:"查看小红书授权会话"});
+  assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).some(e=>e.innerText.includes('查看小红书授权会话')&&e.innerText.includes('已暂停'))"));
+  assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).querySelector('button.primary').disabled"));
+  await screenshot("m53-goal-card",390,844);
+  record("一次性自然语言目标只在高级菜单创建，选机选平台并保存暂停无发送权限");
+
   await click(btn("业务资料"));await click(btn("导入资料"));
   await fill(label("资料名称","input"),"模拟资料");
   await fill(label("或粘贴已掌握的业务说明","textarea"),"合成文字");

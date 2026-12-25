@@ -132,6 +132,9 @@ class Scheduler:
             bound=unchanged(self.work,task)
             if resource!="mobile-agent/"+bound["physical_key"]:raise ScopeChanged()
         now=int(self.clock()); spec={**task,**params(obj,now)}
+        if "goal" in spec:
+            from .goal_plan import validate
+            validate(spec)
         ident=uuid4().hex
         with database(self.work,True) as db:
             for row in db.execute("SELECT id,spec FROM plans WHERE state NOT IN ('completed','expired','cancelled')"):
@@ -143,6 +146,7 @@ class Scheduler:
                 # service and legacy plans for the same physical conversation scope.
                 service_replacement=((spec.get("customer_service") and not old.get("customer_service"))
                                      or (spec.get("service_plan") and not old.get("service_plan")))
+                if spec.get("kind")=="mobile_agent" and ("goal" in spec)!=("goal" in old):duplicate=False
                 if duplicate and not service_replacement:
                     raise ValueError("已有该内容的计划，请直接查看或暂停原计划")
             db.execute("INSERT INTO plans(id,spec,resource) VALUES(?,?,?)",(ident,encode(spec),resource))
@@ -156,6 +160,7 @@ class Scheduler:
                 **{k:spec[k] for k in ("kind","task","name","mode","device","end","interval_seconds","max_runs",
                                        "max_items","max_calls","seconds","offset_minutes","window_start","window_end")},
                 **({"platforms":spec["platforms"],"service_plan":bool(spec.get("service_plan"))} if spec.get("kind")=="mobile_agent" else {}),
+                **({"goal":spec["goal"]} if "goal" in spec else {}),
                 "auto":spec.get("auto"),"wake_on_due":bool(spec.get("wake_on_due",False)),"session_unlock":bool(spec.get("session_unlock",False)),"epoch":row["epoch"],
                 "sent_attempts":db.execute("SELECT count(*) FROM send_grants WHERE plan=?",(row["id"],)).fetchone()[0],
                 "send_status":dict(db.execute("SELECT status,count(*) FROM send_grants WHERE plan=? GROUP BY status",(row["id"],))),
@@ -207,6 +212,7 @@ class Scheduler:
                 if spec["kind"]=="wechat" and not configuration.allow_private:raise ValueError("请先明确允许将选定微信会话用于该模型拟稿")
                 if spec["kind"]=="mobile_agent":
                     from .mobile_agent import SOCIAL
+                    if "goal" in spec and configuration.provider!="harness":raise ValueError("目标任务仅支持本机助手")
                     if "wechat" in spec["platforms"] and not configuration.allow_private:raise ValueError("请先明确允许微信私聊内容用于模型拟稿")
                     if any(p in SOCIAL for p in spec["platforms"]):model.require_social_private(configuration)
                 if spec["kind"] not in {"wechat","mobile_agent"} and configuration.allow_private: # public plan never needs private connector access

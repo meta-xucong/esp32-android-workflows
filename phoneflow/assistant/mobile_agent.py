@@ -34,7 +34,7 @@ def snapshot(work,config,alias,platforms):
             "contacts":contacts,**({"wechat":wx_spec} if wx_spec is not None else {})}
 
 
-def make_spec(work,config,alias,platforms,auto=None):
+def make_spec(work,config,alias,platforms,auto=None,*,goal=None):
     if not isinstance(platforms,(list,tuple)) or not platforms or any(not isinstance(p,str) or p not in PLATFORMS for p in platforms):
         raise ValueError("select a supported messaging platform")
     platforms=list(dict.fromkeys(platforms))
@@ -49,6 +49,9 @@ def make_spec(work,config,alias,platforms,auto=None):
     if auto is not None:
         task["auto"]=normalize_auto(bound,auto)
         task["name"]="手机 AI 智能回复" if "wechat" in platforms else "社交 AI 智能回复"
+    if goal is not None:
+        from .goal_plan import validate
+        task["goal"]=goal;task["goal"]=validate(task);task["name"]="手机 AI 目标任务"
     return task,"mobile-agent/"+bound["physical_key"]
 
 
@@ -175,6 +178,9 @@ def unchanged(work,spec):
                 or not isinstance(spec.get("platforms"),list)
                 or not spec["platforms"] or any(x not in PLATFORMS for x in spec["platforms"])):
             raise ScopeChanged()
+        if "goal" in spec:
+            from .goal_plan import validate
+            validate(spec)
         found=snapshot(work,spec["config"],spec["device"],spec["platforms"])
         auto=spec.get("auto")
         if auto is not None and (not isinstance(auto,dict) or auto.get("mode")!="social_dynamic"
@@ -221,11 +227,18 @@ def drive(scheduler,run,provider,*,app=None):
     # Rotate by actually claimed occurrences. A long-running device or missed
     # wall-clock slot must not repeatedly choose the same first platform.
     order=scheduler.platform_order(run)
+    goal=None
+    if "goal" in spec:
+        from .goal_plan import GoalOrder
+        goal=GoalOrder(o)
     processed=0;drafted=0;holds=0;sent=0
     try:
-        for position,platform in enumerate(order):
+        for position in range(len(order)):
             remaining=min(o.remaining_items,spec['max_items']-processed,social.MAX_CONTACTS)
             if remaining<=0:break
+            platform=goal.next() if goal else order[position]
+            if platform is None:break
+            before=(processed,drafted,holds)
             o.check()
             scheduler.platform_progress(run,platform)
             if platform=="wechat":
@@ -239,6 +252,7 @@ def drive(scheduler,run,provider,*,app=None):
                 o.check();unchanged(scheduler.work,spec)
                 if len(platforms)>1 and not wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline):
                     return "partial",reason+("；当前界面未确认空闲，剩余平台留待后续。" if position+1<len(order) else "；本轮结果已保留，当前界面未确认空闲，后续轮次先核对设备。")
+                if goal:goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=True)
                 continue
             result=social.run(app,platform,spec["device"],send=False,agent_draft=True,limit=remaining,
                 expected_binding=frozen["binding"],occurrence=o,
@@ -252,7 +266,9 @@ def drive(scheduler,run,provider,*,app=None):
                 # this plan instead of silently looping on the wrong account.
                 raise ScopeChanged("native account or authorization changed")
             o.check()
-            if len(platforms)>1 and result.get("parked") is False:break
+            parked=(len(platforms)==1 or result.get("parked") is True) if goal else not (len(platforms)>1 and result.get("parked") is False)
+            if goal:goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=parked)
+            if not parked:break
     except agent_cycle.BudgetExhausted:
         return "partial","Agent model or event budget exhausted; remaining work retained"
     except runtime.DeviceMismatch as exc:
@@ -262,4 +278,6 @@ def drive(scheduler,run,provider,*,app=None):
         if exc.status=="unlock_binding_changed":raise ScopeChanged("physical phone changed") from exc
         if exc.status in DEVICE_WAIT_REASONS:return "device_wait",DEVICE_WAIT_REASONS[exc.status]
         raise
-    return "partial",f"本轮处理 {processed} 项，拟稿 {drafted} 项，已提交 {sent} 项，待核实 {holds} 项，模型调用 {o.model_calls} 次。"
+    report=f"本轮处理 {processed} 项，拟稿 {drafted} 项，已提交 {sent} 项，待核实 {holds} 项，模型调用 {o.model_calls} 次。"
+    if goal:return "partial",f"已验证访问 {len(goal.receipts)} 个平台；"+report
+    return "partial",report

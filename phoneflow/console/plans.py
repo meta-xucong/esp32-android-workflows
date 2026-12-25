@@ -33,7 +33,7 @@ def view(app):
     for p in items:
         p["device_label"]=getattr(app,"device_labels",{}).get(p.get("device"),p.get("device"))
         p["session_unlock_ready"]=bool(grants is not None and p["enabled"] and grants.authorized(p["id"],p["epoch"]))
-    return {"plans":items,"model":model.status(app.work),"tasks":eligible(app),"wechat":wechat}
+    return {"plans":items,"model":model.status(app.work),"tasks":eligible(app),"wechat":wechat,"devices":[{"alias":alias,"label":getattr(app,"device_labels",{}).get(alias,alias)} for alias in app.devices]}
 
 def bound_plan(app,sch,plan):
     spec=sch.spec(plan["id"])
@@ -80,6 +80,12 @@ def change(app,body):
             if body.get("task") not in {t["id"] for t in eligible(app)}:
                 raise RequestError("只能选择当前已保存的公开助手任务")
             sch.create(body)
+        elif op=="create-mobile-goal":
+            if set(body)!={"op","device","platforms","goal"} or not isinstance(body["goal"],str) or not body["goal"].strip():raise RequestError("请填写明确设备、平台和目标")
+            from ..assistant.mobile_agent import make_spec
+            alias=body["device"];config=app.access.binding(alias,read_only=True)["config"]
+            spec,resource=make_spec(app.work,config,alias,body["platforms"],goal=body["goal"])
+            sch.create_spec(spec,resource,{"max_runs":1,"max_calls":8,"max_items":10,"seconds":300})
         elif op=="create-wechat":
             alias=body.get("device")
             config=app.access.binding(alias)["config"]

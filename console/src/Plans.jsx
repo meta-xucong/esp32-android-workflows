@@ -34,8 +34,9 @@ export function Plans({refreshKey=0,onStateChange=()=>{}}){
  const [sessionPlan,setSessionPlan]=useState(null),sessionInput=useRef(null);
  const [autoMode,setAutoMode]=useState("draft"),[autoTargets,setAutoTargets]=useState(""),[autoTexts,setAutoTexts]=useState(""),[autoPolicy,setAutoPolicy]=useState(""),[sendLimit,setSendLimit]=useState(3);
  const auto=autoMode!=="draft";
+ const [goalOpen,setGoalOpen]=useState(false),[goalText,setGoalText]=useState(""),[goalDevice,setGoalDevice]=useState(""),[goalPlatforms,setGoalPlatforms]=useState([]);
  const [task,setTask]=useState(""),[device,setDevice]=useState(""),[form,setForm]=useState(defaults);
- useEffect(()=>{onStateChange({dirty:editing||adding||!!sessionPlan||!!unlock,busy:busy||probeBusy});return()=>onStateChange({dirty:false,busy:false})},[editing,adding,sessionPlan,unlock,busy,probeBusy,onStateChange]);
+ useEffect(()=>{onStateChange({dirty:editing||adding||goalOpen||!!sessionPlan||!!unlock,busy:busy||probeBusy});return()=>onStateChange({dirty:false,busy:false})},[editing,adding,goalOpen,sessionPlan,unlock,busy,probeBusy,onStateChange]);
  async function load(){const r=await api("plans");setState(r);if(r.model.configured&&!editing)setConfig({endpoint:r.model.endpoint,model:r.model.model,max_output:r.model.max_output,allow_private:r.model.allow_private,allow_social_private:r.model.allow_social_private===true,provider:r.model.provider||"openai"});}
  useEffect(()=>{let alive=true;let timer;
    async function poll(){try{const r=await api("plans");if(!alive)return;setState(r);if(!editing&&r.model.configured)setConfig({endpoint:r.model.endpoint,model:r.model.model,max_output:r.model.max_output,allow_private:r.model.allow_private,allow_social_private:r.model.allow_social_private===true,provider:r.model.provider||"openai"});}
@@ -103,6 +104,14 @@ export function Plans({refreshKey=0,onStateChange=()=>{}}){
     {config.provider==="openai"&&<small>此选项默认关闭，与微信授权独立。开启会向所选服务商传输必要内容，可能产生接口费用；更换接口、模型或密钥后需重新授权。</small>}
     <button className="primary" disabled={busy||!config.endpoint.trim()||!config.model.trim()} onClick={async()=>{const key=keyInput.current?.value?.trim();const body={op:"model",configuration:config,...(config.provider==="openai"&&key?{api_key:key}:{}),...(config.provider==="openai"&&clearKey?{clear_key:true}:{}),...(config.provider==="openai"&&useEnv?{use_environment:true}:{})};if(await change(body)){resetKey();edit(false);}}}>保存模型设置</button><small>保存不自动发请求；若改变模型、接口或密钥，相关已启用计划需重新确认。</small>
   </div>}
+  <div className="helper-row"><h3>一次性手机目标</h3><button className="quiet" disabled={busy} onClick={()=>setGoalOpen(!goalOpen)}>{goalOpen?"收起":"新建目标任务"}</button></div>
+  {goalOpen&&<div className="knowledge-form">
+    <label>手机<select value={goalDevice} onChange={e=>{setGoalDevice(e.target.value);setGoalPlatforms([])}}><option value="">请选择</option>{(state.devices||[]).map(d=><option key={d.alias} value={d.alias}>{d.label}</option>)}</select></label>
+    <fieldset><legend>允许处理的平台</legend>{[["wechat","微信"],["douyin","抖音"],["xhs","小红书"]].map(([k,title])=><label key={k}><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={goalPlatforms.includes(k)} onChange={e=>{const checked=e.target.checked;setGoalPlatforms(p=>checked?[...p,k]:p.filter(x=>x!==k))}}/>{title}</label>)}</fieldset>
+    <label>告诉 AI 要做什么<textarea value={goalText} maxLength={1200} placeholder="例如：先看小红书授权消息，再决定是否查看微信" onChange={e=>setGoalText(e.target.value)}/></label>
+    <small>仅查看授权会话并拟稿，不会发送；仅支持本机助手。</small>
+    <button className="primary" disabled={busy||!goalDevice||!goalPlatforms.length||!goalText.trim()} onClick={async()=>{if(await change({op:"create-mobile-goal",device:goalDevice,platforms:goalPlatforms,goal:goalText.trim()})){setGoalOpen(false);setGoalText("");setGoalPlatforms([]);setGoalDevice("")}}}>保存待启用目标</button>
+  </div>}
   <div className="helper-row"><h3>我的计划</h3><button className="primary" disabled={busy} onClick={()=>add(!adding)}>{adding?"关闭":"新建计划"}</button></div>
   {adding&&<div className="knowledge-form">
    <label>处理内容<select value={kind} onChange={e=>{setKind(e.target.value);if(e.target.value==="wechat")setForm(f=>({...f,seconds:240,max_items:5}));else setForm(f=>({...f,seconds:90,max_items:20}));}}><option value="assistant">已有的公开内容助手任务</option><option value="wechat">微信客服未读</option></select></label>
@@ -132,6 +141,7 @@ export function Plans({refreshKey=0,onStateChange=()=>{}}){
   {!state.plans.length&&!adding&&<p className="hint">暂无独立 AI 计划。先设置模型，再选择待处理的内容。</p>}
   {state.plans.map(p=><article key={p.id} className="knowledge-detail">
     <div className="helper-row"><h3>{p.name}</h3><span>{labels[p.state]||p.state}</span></div>
+    {p.goal&&<p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{p.goal}</p>}
     <p>手机：{p.device_label||p.device}　每 {p.interval_seconds/60} 分钟　最多 {p.max_runs} 轮 · {hhmm(p.window_start)}–{hhmm(p.window_end)}</p>
     <p>下次：{fmt(p.next)}　截止：{fmt(p.end)}　已运行：{p.runs} 轮</p>
     {p.auto&&p.kind==="mobile_agent"&&<div className="knowledge-detail"><b>托管平台：{(p.platforms||[]).map(k=>({wechat:"微信",xhs:"小红书",douyin:"抖音"}[k]||k)).join("、")}</b><p>已授权对象 {p.auto.targets.length} 位 · 已提交 {p.send_status?.submitted||0} 条 · 未确认 {p.send_status?.unknown||0} 条</p></div>}
@@ -145,7 +155,7 @@ export function Plans({refreshKey=0,onStateChange=()=>{}}){
           onChange={checked=>{if(sessionInput.current)sessionInput.current.value="";setSessionPlan(checked?p.id:null);}}/>}
       {p.enabled&&p.wake_on_due&&p.last?.status==="device_wait"&&!p.last.reason?.includes("通话中")&&<button className="quiet" disabled={busy} onClick={()=>change({op:"recover",id:p.id,device:p.device})}>现在解锁手机</button>}
     </div>}
-    {p.enabled?<button className="quiet" disabled={busy} onClick={()=>change({op:"pause",id:p.id})}>暂停计划</button>:!p.service_plan&&p.state!=="completed"&&p.state!=="expired"&&p.state!=="cancelled"&&<><p className="hint">启用后，{p.kind==="wechat"?"已指定微信会话文字":"原公开内容、本次任务要求与人设"}会交给当前配置的 {m.model||"（未配置）"} {m.provider==="harness"?"本机交接队列":""}，{p.auto?(p.auto.mode==="dynamic"?"仅在上述指定联系人及业务授权范围内智能回复，必要时留给人工。":"只有上述指定对象及完全相同的已批准原文才可自动发送。"):"仅分析或拟稿，不对外发消息。"}</p><button className="primary" disabled={busy||!m.ready||(p.kind==="wechat"&&!m.allow_private)} onClick={()=>enablePlan(p)}>{p.auto?"确认授权并启用":"确认启用"}</button></>}
+    {p.enabled?<button className="quiet" disabled={busy} onClick={()=>change({op:"pause",id:p.id})}>暂停计划</button>:!p.service_plan&&p.state!=="completed"&&p.state!=="expired"&&p.state!=="cancelled"&&<><p className="hint">启用后，{p.goal?"本次目标及选定平台的授权会话":p.kind==="wechat"?"已指定微信会话文字":"原公开内容、本次任务要求与人设"}会交给当前配置的 {m.model||"（未配置）"} {m.provider==="harness"?"本机交接队列":""}，{p.auto?(p.auto.mode==="dynamic"?"仅在上述指定联系人及业务授权范围内智能回复，必要时留给人工。":"只有上述指定对象及完全相同的已批准原文才可自动发送。"):"仅分析或拟稿，不对外发消息。"}</p><button className="primary" disabled={busy||!m.ready||(p.kind==="wechat"&&!m.allow_private)||(p.goal&&m.provider!=="harness")} onClick={()=>enablePlan(p)}>{p.auto?"确认授权并启用":"确认启用"}</button></>}
     {!["completed","expired","cancelled"].includes(p.state)&&<button className="quiet" disabled={busy} onClick={()=>change({op:"cancel",id:p.id})}>取消计划（保留历史）</button>}
   </article>)}
   {error&&<p role="alert">{error}</p>}
