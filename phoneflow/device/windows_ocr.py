@@ -3,16 +3,21 @@
 import asyncio
 from contextlib import closing
 
-from winrt.windows.globalization import Language
-from winrt.windows.graphics.imaging import (
-    BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
-    ColorManagementMode, ExifOrientationMode,
-)
-from winrt.windows.media.ocr import OcrEngine
-from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
+# WinRT is optional. Import only at native execution, so offline adapters can
+# load and replace this interface without installing Windows-only packages.
+# A native call without WinRT still raises ImportError; never synthesize text,
+# pixels or receipts on unsupported hosts.
 
 
 async def _recognize(png, region, language):
+    from winrt.windows.globalization import Language
+    from winrt.windows.graphics.imaging import (
+        BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
+        ColorManagementMode, ExifOrientationMode,
+    )
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
+
     engine = OcrEngine.try_create_from_language(Language(language))
     if engine is None:
         return []
@@ -60,7 +65,8 @@ def recognize(png, region, timeout):
 def pixels(png, timeout):
     """Decode BGRA bytes for bounded visual recognition, never on disk."""
     async def decode():
-        from winrt.windows.storage.streams import Buffer
+        from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat
+        from winrt.windows.storage.streams import Buffer,DataWriter,InMemoryRandomAccessStream
         with closing(InMemoryRandomAccessStream()) as stream:
             with closing(DataWriter(stream)) as writer:
                 writer.write_bytes(png)
@@ -85,8 +91,8 @@ def pixels(png, timeout):
 def recovery_jpeg(png,timeout,cap=80000):
     """Resize a foreground capture in memory for one bounded vision request."""
     async def encode():
-        from winrt.windows.graphics.imaging import BitmapEncoder
-        from winrt.windows.storage.streams import DataReader
+        from winrt.windows.graphics.imaging import BitmapAlphaMode,BitmapDecoder,BitmapEncoder,BitmapPixelFormat,BitmapTransform,ExifOrientationMode,ColorManagementMode
+        from winrt.windows.storage.streams import DataReader,DataWriter,InMemoryRandomAccessStream
         with closing(InMemoryRandomAccessStream()) as source:
             with closing(DataWriter(source)) as writer:
                 writer.write_bytes(png)
@@ -126,8 +132,8 @@ def region_jpeg(w,h,data,rect,timeout,cap=60000,*,detailed=False):
     if not (0<=left<right<=w<=3600 and 0<=top<bottom<=h<=3600 and len(data)==w*h*4):
         raise ValueError("Invalid preview rectangle")
     async def encode():
-        from winrt.windows.graphics.imaging import BitmapEncoder
-        from winrt.windows.storage.streams import DataReader
+        from winrt.windows.graphics.imaging import BitmapAlphaMode,BitmapEncoder,BitmapPixelFormat
+        from winrt.windows.storage.streams import DataReader,InMemoryRandomAccessStream
         rw,rh=right-left,bottom-top
         dimensions=((1080,2200),(960,1800),(800,1500),(640,1200),(640,900),(480,900),(360,900)) if detailed else ((640,900),(480,900),(360,900))
         for bound,height in dimensions:

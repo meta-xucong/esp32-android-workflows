@@ -38,6 +38,7 @@ PhoneFlow 是「手机 Agent 运行平台」，不是重新开发传统 AI 客�
 16. [M52-J 安装升级、回滚及发布候选验收](16-release-candidate.md)
 17. [M52-K 真实统一调度与微信列表边界](17-real-unified-and-list-boundary.md)
 18. [M53 单机一次性目标任务与目标级总控](18-m53-single-device-goals.md)
+19. [M53 干净 CI 与真实原生 OCR 独立验收](19-m53-clean-ci.md)
 
 M47 的一机一人设、知识范围及 M51 的人工优先原则不变。早期已验收的抖音、小红书、微信操作能力全部保留，先抽离共同职责，不平行再造旧流程，也不强制原有手动操作入口迁移。
 

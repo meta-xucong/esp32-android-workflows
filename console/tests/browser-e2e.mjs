@@ -188,6 +188,9 @@ try{
     await call("Emulation.clearDeviceMetricsOverride");
   }
   await call("Runtime.enable");await call("Page.enable");
+  await call("Page.bringToFront");
+  await call("Emulation.setFocusEmulationEnabled",{enabled:true});
+  await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
   await go();await waitFor("document.querySelectorAll('.remote-device-option').length===2","two phones");
   assert.equal(await ev("document.querySelectorAll('.simple-app:disabled').length"),3);
   await screenshot("01-home-no-device");
@@ -203,8 +206,24 @@ try{
   await waitFor("document.documentElement.dataset.motion==='paused'&&document.querySelector('.hero-atmosphere').dataset.motion==='off'","motion pause");
   assert.equal(await ev("getComputedStyle(document.querySelector('.chip-flux')).animationName"),"none");
   await click("document.querySelector('.motion-toggle')");
-  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='on'","motion resume");
-  assert.match(await ev("getComputedStyle(document.querySelector('.chip-flux')).animationName"),/chip-radiate/);
+  await waitFor("document.documentElement.dataset.motion==='auto'&&document.querySelector('.hero-atmosphere').dataset.motion===(document.hidden?'off':'on')","motion resumes only when the actual tab is visible");
+  if(!await ev("document.hidden"))assert.match(await ev("getComputedStyle(document.querySelector('.chip-flux')).animationName"),/chip-radiate/);
+  // CI headless tab visibility can differ. Exercise both visibility transitions
+  // on the app's real event handler without assuming the runner exposes a foreground window.
+  await ev("Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='off'","hidden tab pauses motion");
+  await ev("Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='on'","visible tab resumes motion");
+  await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='off'","reduced motion overrides user play");
+  await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='on'","normal motion returns");
+  await click("document.querySelector('.motion-toggle')");
+  await waitFor("document.documentElement.dataset.motion==='paused'&&JSON.parse(localStorage.getItem('phoneflow.appearance')).paused===true","explicit paused preference stored");
+  await click("document.querySelector('.motion-toggle')");
+  await waitFor("document.documentElement.dataset.motion==='auto'&&JSON.parse(localStorage.getItem('phoneflow.appearance')).paused===false","explicit play preference stored");
+  await ev("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion===(document.hidden?'off':'on')","restore real tab visibility");
   await click("document.querySelector('.theme-toggle')");
   await waitFor("document.documentElement.dataset.theme==='light'","daylight theme");
   await screenshot("02b-spectrum-light",1280,900);
