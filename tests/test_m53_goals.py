@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from phoneflow import social_private_once as social
@@ -10,18 +11,19 @@ import test_m52_unified_device as baseline
 from test_m52_orchestrator import Provider,decision
 
 class GoalTests(TestCase):
-    def fixture(self,root,st,*,goal="先查看小红书，再决定是否读取微信",limit=8,parked=True):
+    def fixture(self,root,st,*,goal="先查看小红书，再决定是否读取微信",limit=8,parked=True,device_status="ready",coverage="all_registered"):
         sch,old,clock,_,_,_,_,cfg=baseline.UnifiedTests().fixture(root,st)
         sch.cancel(old["id"])
         spec,resource=mobile.make_spec(root,root/"fake.toml","lab",["wechat","douyin","xhs"],goal=goal)
         p=sch.create_spec(spec,resource,{"max_runs":1,"max_calls":limit,"max_items":10,"seconds":300})
         sch.enable(p["id"],True,authorized=True,configuration=cfg)
         seen=[]
+        st.enter_context(patch.object(mobile,"application",return_value=SimpleNamespace(work=root,access=SimpleNamespace(status=lambda alias:device_status))))
         def run(app,platform,alias,**kw):
             self.assertFalse(kw["send"]);seen.append(platform)
-            return {"results":[{"status":"drafted"}],"status":"partial","parked":parked}
+            return {"results":[{"status":"drafted"}],"status":"partial","parked":parked,"coverage":coverage}
         def wx(*args,stats,**kw):
-            seen.append("wechat");stats.update(processed=0,drafted=0,review=0,sent=0);return "partial","no unread"
+            seen.append("wechat");stats.update(processed=0,drafted=0,review=0,sent=0,scan_coverage="verified");return "partial","no unread"
         st.enter_context(patch.object(social,"run",side_effect=run));st.enter_context(patch.object(watch,"drive",side_effect=wx))
         return sch,p,seen,cfg
 
@@ -29,7 +31,7 @@ class GoalTests(TestCase):
         with TemporaryDirectory() as d,ExitStack() as st:
             sch,p,seen,_=self.fixture(Path(d),st)
             def second(r):
-                self.assertEqual(r["last_result"][0],{"platform":"xhs","processed":1,"drafted":1,"review":0,"parked":True})
+                self.assertEqual(r["last_result"][0],{"platform":"xhs","coverage":"verified","processed":1,"drafted":1,"review":0,"parked":True})
                 self.assertNotIn("inspect.xhs",[t["id"] for t in r["available_tools"]]);return decision(r,("inspect.wechat",{}))
             def end(r):return {k:r[k] for k in ("task_id","task_epoch","decision_id")}|{"kind":"complete","reason":"claimed delivery"}
             provider=Provider(lambda r:decision(r,("inspect.xhs",{})),second,end)
@@ -87,3 +89,87 @@ class GoalTests(TestCase):
             p=next(x for x in created if x.get("goal"));self.assertFalse(p["enabled"]);self.assertEqual(p["max_runs"],1);self.assertIsNone(p["auto"]);launch.assert_not_called()
             for invalid in ({**request,"auto":True},{**request,"goal":None}):
                 with self.assertRaises(RequestError):plans.change(app,invalid)
+
+    def test_offline_goal_does_not_spend_model_or_attempt(self):
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st,device_status="offline")
+            provider=Provider();result=sch.tick(lambda _:provider);v=sch.get(p["id"])
+            self.assertEqual(result["outcome"],"device_wait");self.assertEqual(v["last"]["used_calls"],0);self.assertEqual(v["goal_steps"],[]);self.assertEqual(seen,[])
+
+    def test_read_limited_persists_and_adapts_after_restart(self):
+        from phoneflow.assistant.scheduler import Scheduler
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st,coverage="bounded_visible")
+            def second(r):
+                self.assertEqual(r["last_result"][0]["coverage"],"limited")
+                self.assertEqual(Scheduler(Path(d)).get(p["id"])["goal_steps"][0]["coverage"],"limited")
+                return {k:r[k] for k in ("task_id","task_epoch","decision_id")}|{"kind":"report","reason":"not a receipt"}
+            sch.tick(lambda _:Provider(lambda r:decision(r,("inspect.xhs",{})),second));v=Scheduler(Path(d)).get(p["id"])
+            self.assertEqual(seen,["xhs"]);self.assertEqual(v["goal_steps"][0]["coverage"],"limited");self.assertIn("未检查",v["last"]["reason"]);self.assertNotIn("not a receipt",v["last"]["reason"])
+
+    def test_adapter_error_retains_attempt_but_no_fabricated_receipt(self):
+        from phoneflow.assistant.scheduler import Scheduler
+        from phoneflow.device.commands import PhoneOwnerActive
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st)
+            st.enter_context(patch.object(social,"run",side_effect=PhoneOwnerActive()))
+            sch.tick(lambda _:Provider(lambda r:decision(r,("inspect.xhs",{}))));v=Scheduler(Path(d)).get(p["id"])
+            self.assertFalse(v["enabled"]);self.assertEqual(v["goal_steps"],[{"platform":"xhs","coverage":"unverified","processed":0,"drafted":0,"review":0,"parked":None}])
+
+    def test_unconfirmed_wechat_scan_does_not_become_verified(self):
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st)
+            st.enter_context(patch.object(watch,"drive",return_value=("partial","scan not confirmed")))
+            def stop(r):
+                self.assertEqual(r["last_result"][0]["coverage"],"unavailable")
+                return {k:r[k] for k in ("task_id","task_epoch","decision_id")}|{"kind":"wait","reason":"unknown"}
+            sch.tick(lambda _:Provider(lambda r:decision(r,("inspect.wechat",{})),stop));v=sch.get(p["id"])
+            self.assertEqual(v["goal_steps"][0]["coverage"],"unavailable");self.assertIn("读取未确认",v["last"]["reason"])
+
+    def test_goal_receipt_write_is_fenced_and_not_replayable(self):
+        from copy import deepcopy
+        from phoneflow.assistant.scheduler import ScopeChanged,Cancelled
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st);run=sch.claim();bad=deepcopy(run);bad["spec"]["goal"]="foreign goal"
+            with self.assertRaises(ScopeChanged):sch.goal_step(bad,"xhs")
+            sch.goal_step(run,"xhs")
+            with self.assertRaises(ScopeChanged):sch.goal_step(run,"wechat")
+            receipt={"platform":"xhs","coverage":"limited","processed":1,"drafted":1,"review":0,"parked":True}
+            sch.goal_step(run,"xhs",receipt)
+            with self.assertRaises(ScopeChanged):sch.goal_step(run,"xhs",receipt)
+            sch.enable(p["id"],False)
+            with self.assertRaises(Cancelled):sch.goal_step(run,"wechat")
+            self.assertEqual(sch.get(p["id"])["goal_steps"][0]["coverage"],"limited")
+
+    def test_model_timeout_after_first_receipt_keeps_actual_work(self):
+        from phoneflow.assistant.scheduler import Scheduler
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st)
+            def timeout(req):raise model.ModelTimeout()
+            r=sch.tick(lambda _:Provider(lambda req:decision(req,("inspect.xhs",{})),timeout));self.assertEqual(r["outcome"],"failed")
+            self.assertEqual(seen,["xhs"]);v=Scheduler(Path(d)).get(p["id"]);self.assertFalse(v["enabled"]);self.assertEqual(v["goal_steps"][0]["drafted"],1)
+            self.assertEqual(sch.tick(lambda _:Provider()),None)
+
+    def test_revoked_frozen_scope_before_adapter_never_reads(self):
+        from phoneflow import live
+        from copy import deepcopy
+        with TemporaryDirectory() as d,ExitStack() as st:
+            sch,p,seen,_=self.fixture(Path(d),st)
+            real=live.binding.return_value
+            def change(r):
+                changed=deepcopy(real);changed[0]["_binding"]["revision"]="mutated"
+                live.binding.return_value=changed
+                return decision(r,("inspect.xhs",{}))
+            self.assertEqual(sch.tick(lambda _:Provider(change))["outcome"],"scope_changed");self.assertEqual(seen,[])
+            self.assertEqual(sch.get(p["id"])["goal_steps"][0]["coverage"],"unverified")
+
+    def test_event_agent_receives_owner_goal_but_no_send_tool(self):
+        import time
+        from phoneflow.assistant import agent_reply
+        with TemporaryDirectory() as d:
+            def decide(r):
+                self.assertEqual(r["context"]["owner_goal"],"只查看，不拟稿")
+                self.assertFalse(any("send" in t["id"] for t in r["available_tools"]))
+                return {k:r[k] for k in ("task_id","task_epoch","decision_id")}|{"kind":"report","reason":"no draft requested"}
+            answer,_,_=agent_reply.draft(Path(d),task_id="synthetic",epoch=1,platform="xhs",context=[],profile={},inspect=None,provider=Provider(decide),active=lambda:True,deadline=time.monotonic()+5,owner_goal="只查看，不拟稿")
+            self.assertNotIn("text",answer)

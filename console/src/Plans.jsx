@@ -141,7 +141,8 @@ export function Plans({refreshKey=0,onStateChange=()=>{}}){
   {!state.plans.length&&!adding&&<p className="hint">暂无独立 AI 计划。先设置模型，再选择待处理的内容。</p>}
   {state.plans.map(p=><article key={p.id} className="knowledge-detail">
     <div className="helper-row"><h3>{p.name}</h3><span>{labels[p.state]||p.state}</span></div>
-    {p.goal&&<p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{p.goal}</p>}
+    {p.goal&&<><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{p.goal}</p>
+      <div className="knowledge-detail"><b>目标进度</b>{[...(p.goal_steps||[]).map(s=>s.platform),...(p.platforms||[]).filter(platform=>!(p.goal_steps||[]).some(s=>s.platform===platform))].map(platform=>{const step=(p.goal_steps||[]).find(x=>x.platform===platform);return <p key={platform}>{({wechat:"微信",douyin:"抖音",xhs:"小红书"})[platform]} · {step?({verified:"已核实",limited:"有限范围",unavailable:"读取未确认",unverified:"已选 · 未获回执"})[step.coverage]:"未检查"}{step&&step.coverage!=="unverified"?` · 拟稿 ${step.drafted} · 待核实 ${step.review}`:""}{step?.parked===0?" · 安全退出未确认":""}</p>})}</div></>}
     <p>手机：{p.device_label||p.device}　每 {p.interval_seconds/60} 分钟　最多 {p.max_runs} 轮 · {hhmm(p.window_start)}–{hhmm(p.window_end)}</p>
     <p>下次：{fmt(p.next)}　截止：{fmt(p.end)}　已运行：{p.runs} 轮</p>
     {p.auto&&p.kind==="mobile_agent"&&<div className="knowledge-detail"><b>托管平台：{(p.platforms||[]).map(k=>({wechat:"微信",xhs:"小红书",douyin:"抖音"}[k]||k)).join("、")}</b><p>已授权对象 {p.auto.targets.length} 位 · 已提交 {p.send_status?.submitted||0} 条 · 未确认 {p.send_status?.unknown||0} 条</p></div>}

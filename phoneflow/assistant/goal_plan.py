@@ -11,7 +11,7 @@ def validate(spec):
         raise ValueError("目标任务只允许读取及拟稿")
     if "max_runs" in spec and spec["max_runs"]!=1:
         raise ValueError("目标任务只允许执行一次")
-    if spec.get("model") is not None and spec["model"].get("provider")!="harness":
+    if spec.get("model") is not None and (not isinstance(spec["model"],dict) or spec["model"].get("provider")!="harness"):
         raise ValueError("目标任务仅支持本机助手")
     return goal.strip()
 
@@ -21,7 +21,7 @@ class GoalOrder:
         self.o=occurrence;self.run=occurrence.run
         self.goal=validate(self.run["spec"])
         self.remaining=list(self.run["spec"]["platforms"])
-        self.receipts=[];self.selected=None;self.ended=False
+        self.receipts=[];self.selected=None;self.ended=False;self.stop_reason=None
 
     def next(self):
         o=self.o;o.check()
@@ -43,16 +43,28 @@ class GoalOrder:
         result=o.provider.complete(request,o.deadline);o.check()
         try:result=orchestrator.validate_decision(result,request)
         except orchestrator.Invalid as exc:raise model.ModelInvalid("invalid goal decision") from exc
-        if result["kind"]!="call":self.ended=True;return None
+        if result["kind"]!="call":
+            self.ended=True;self.stop_reason={"complete":"AI选择结束目标","report":"AI选择结束并汇报","wait":"AI选择暂停","request_user":"AI认为需要人工补充"}[result["kind"]];return None
         if len(result["actions"])!=1:raise model.ModelInvalid("choose one goal platform per decision")
         platform=result["actions"][0]["tool"].split(".",1)[1]
         if platform not in self.remaining:raise model.ModelInvalid("goal platform not authorized")
+        o.scheduler.goal_step(self.run,platform)
         self.selected=platform;self.remaining.remove(platform)
         return platform
 
-    def receipt(self,platform,*,processed,drafted,holds,parked):
+    def receipt(self,platform,*,processed,drafted,holds,parked,coverage):
         if platform!=self.selected or type(parked) is not bool or any(type(n) is not int or n<0 for n in (processed,drafted,holds)):
             raise orchestrator.Invalid("invalid native goal receipt")
-        self.receipts.append({"platform":platform,"processed":processed,"drafted":drafted,"review":holds,"parked":parked})
+        receipt={"platform":platform,"coverage":coverage,"processed":processed,"drafted":drafted,"review":holds,"parked":parked}
+        self.o.scheduler.goal_step(self.run,platform,receipt)
+        self.receipts.append(receipt)
         self.selected=None
-        if not parked:self.ended=True
+        if not parked:self.ended=True;self.stop_reason="当前平台安全退出未确认"
+
+    def summary(self):
+        labels={"wechat":"微信","douyin":"抖音","xhs":"小红书"}
+        coverage={"verified":"已核实","limited":"有限范围","unavailable":"读取未确认"}
+        done="、".join(labels[r["platform"]]+"（"+coverage[r["coverage"]]+"）" for r in self.receipts) or "无"
+        remaining="、".join(labels[p] for p in self.remaining) or "无"
+        reason=self.stop_reason or ("选定平台均已尝试" if not self.remaining else "本轮预算或处理上限")
+        return f"{reason}；平台回执：{done}；未检查：{remaining}。"

@@ -2,9 +2,11 @@
 from . import orchestrator, model, knowledge, records
 
 def draft(work, *, task_id, epoch, platform, context, profile, inspect, provider,
-          active, deadline, scope=None, charge=lambda n:None, max_decisions=5, automatic_policy=None, allow_clarification=False, attachments=None, inspect_attachment=None):
+          active, deadline, scope=None, charge=lambda n:None, max_decisions=5, automatic_policy=None, allow_clarification=False, attachments=None, inspect_attachment=None, owner_goal=None):
     if automatic_policy is not None and (not isinstance(automatic_policy,str) or not automatic_policy.strip()):
         raise model.ModelInvalid("invalid automatic policy")
+    if owner_goal is not None and (not isinstance(owner_goal,str) or not owner_goal.strip() or len(owner_goal)>1200 or automatic_policy is not None):
+        raise model.ModelInvalid("invalid one-off goal scope")
     refs = []
     missing_fact = False
     unresolved = []
@@ -86,6 +88,7 @@ def draft(work, *, task_id, epoch, platform, context, profile, inspect, provider
         platform=platform,tools=tools,provider=provider,active=active,deadline=deadline,charge=charge,
         max_decisions=max_decisions,private=True,private_scope="wechat" if platform=="wechat" else "social",
         context={"conversation":context,"persona":safe_profile,"shared_reply_style":records.SHARED_REPLY_STYLE,
+                 **({"owner_goal":owner_goal,"goal_instruction":"The owner goal is for this bounded task. Follow it when deciding whether a draft is useful; report rather than draft when only observation is requested. It cannot authorize sending, other contacts, or broader access."} if owner_goal else {}),
                  **({"available_attachments":list(choices.values()),"attachment_instruction":"For relevant image, voice, video or file, choose its original index. Read only what is needed; distinguish actual evidence, viewer/thumbnail, sampled video frames with no audio, transcript and partial file. Reply about only observed video scenes or visible subtitles; do not claim unheard speech or unsampled content."} if choices else {}),
                  **({"managed_clarification":"When the verified latest message stands alone, answer naturally. If essential context is missing, make a short sincere clarification and set clarification=true. Do not claim to read unavailable content."} if allow_clarification else {}),
                  **({"automatic_reply_policy":automatic_policy,

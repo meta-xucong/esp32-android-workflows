@@ -468,6 +468,10 @@ try{
   assert.deepEqual(last("plans"),{op:"create-mobile-goal",device:"B",platforms:["xhs"],goal:"查看小红书授权会话"});
   assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).some(e=>e.innerText.includes('查看小红书授权会话')&&e.innerText.includes('已暂停'))"));
   assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).querySelector('button.primary').disabled"));
+  assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).innerText.includes('小红书 · 未检查')"));
+  plans=plans.map(p=>p.id==="goal1"?{...p,state:"expired",goal_steps:[{platform:"xhs",coverage:"limited",processed:1,drafted:1,review:0,parked:1}],last:{status:"partial",reason:"有限范围",used_calls:2,used_items:1}}:p);
+  await waitFor("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).innerText.includes('小红书 · 有限范围')","durable goal receipt reflected");
+
   await screenshot("m53-goal-card",390,844);
   record("一次性自然语言目标只在高级菜单创建，选机选平台并保存暂停无发送权限");
 

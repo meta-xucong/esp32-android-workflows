@@ -720,7 +720,8 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
             context=context,profile=profile,inspect=inspect if any(x.kind in media.MEDIA for x in selected) else None,
             provider=provider,active=active,deadline=time.monotonic()+min(230,phone.control.remaining()-5),
             scope=(policy_context or {}).get('binding_ai',{}).get('knowledge_scope'),
-            automatic_policy=auto_auth['policy'] if auto_auth is not None else None)
+            automatic_policy=auto_auth['policy'] if auto_auth is not None else None,
+            **({"owner_goal":agent_occurrence.run["spec"]["goal"]} if agent_occurrence is not None and agent_occurrence.run["spec"].get("goal") else {}))
         check_policy()
         if not still_allowed(work,item):raise TargetUnavailable
         native.require_ready(phone,item.platform);media.recheck(phone.layout(),item.platform,selected[0])

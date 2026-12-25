@@ -417,6 +417,7 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
         since=sch.call_wait_since(run)
         seen_since=min(scan_started,datetime.fromtimestamp(since,UTC).isoformat(timespec="seconds")) if since is not None else scan_started
         scan_found=do_phone(sch.work,spec,stop,deadline-time.monotonic(),**({"recovery":recovery} if recovery is not None else {}))
+        if stats is not None:stats["scan_coverage"]=("unavailable" if not isinstance(scan_found,dict) else "limited" if scan_found.get("partial") else "verified")
         # The current plan's discoveries survive reading the unread badge,
         # model timeout and process restart. Do not adopt pre-plan history.
         activated=datetime.fromtimestamp(spec.get("activated_at") or spec["start"],UTC).isoformat(timespec="seconds")
@@ -531,7 +532,8 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
                         profile=profile,inspect=None,provider=scoped,active=scoped.active,deadline=deadline,
                         scope=spec.get("knowledge_scope"),automatic_policy=request.get("automatic_reply_policy") if policy else None,
                         allow_clarification=True,attachments=wechat_agent_media.options(current),
-                        inspect_attachment=lambda index:wechat_agent_media.inspect(sch,run,stop,name,current,index,scoped,deadline))
+                        inspect_attachment=lambda index:wechat_agent_media.inspect(sch,run,stop,name,current,index,scoped,deadline),
+                        **({"owner_goal":run["parent_spec"]["goal"]} if run.get("parent_spec",{}).get("goal") else {}))
                 finally:scoped.close()
             except agent_cycle.BudgetExhausted:break
             used=occurrence.model_calls
@@ -576,7 +578,9 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
         sch.commit(run,save)
         drafted+=1
         if eligible:submit_candidate(name,current,answer,refs)
-    if stats is not None:stats.update(processed=processed,drafted=drafted,sent=commits["submitted"],review=review+commits["unknown"])
+    if stats is not None:
+        stats.update(processed=processed,drafted=drafted,sent=commits["submitted"],review=review+commits["unknown"])
+        if candidates and (len(candidates)>processed or drafted+resumed+review<processed) and stats.get("scan_coverage")=="verified":stats["scan_coverage"]="limited"
     remaining=max(0,drafted+resumed-sum(commits.values()))
     reason=f"本轮拟稿 {drafted} 条，需补充或核对 {review} 条"
     if resumed:reason+=f"，接续未提交草稿 {resumed} 条"

@@ -231,15 +231,21 @@ def drive(scheduler,run,provider,*,app=None):
     if "goal" in spec:
         from .goal_plan import GoalOrder
         goal=GoalOrder(o)
+        # Do not spend model budget before the original device is available.
+        status=app.access.status(spec["device"])
+        if status=="changed":raise ScopeChanged("physical phone changed")
+        if status not in {"ready","locked","sleeping"}:return "device_wait",DEVICE_WAIT_REASONS.get(status,DEVICE_WAIT_REASONS["unknown"])
     processed=0;drafted=0;holds=0;sent=0
     try:
         for position in range(len(order)):
             remaining=min(o.remaining_items,spec['max_items']-processed,social.MAX_CONTACTS)
             if remaining<=0:break
+            if goal:unchanged(scheduler.work,spec)
             platform=goal.next() if goal else order[position]
             if platform is None:break
             before=(processed,drafted,holds)
             o.check()
+            if goal:unchanged(scheduler.work,spec)
             scheduler.platform_progress(run,platform)
             if platform=="wechat":
                 from . import wechat_watch
@@ -250,9 +256,10 @@ def drive(scheduler,run,provider,*,app=None):
                 sent+=stats.get("sent",0);holds+=stats.get("review",0)
                 if outcome=="device_wait":return outcome,reason
                 o.check();unchanged(scheduler.work,spec)
-                if len(platforms)>1 and not wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline):
-                    return "partial",reason+("；当前界面未确认空闲，剩余平台留待后续。" if position+1<len(order) else "；本轮结果已保留，当前界面未确认空闲，后续轮次先核对设备。")
-                if goal:goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=True)
+                parked=len(platforms)==1 or wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline)
+                if goal:goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=bool(parked),coverage=stats.get("scan_coverage","unavailable"))
+                if not parked:
+                    return "partial",(goal.summary()+reason if goal else reason+("；当前界面未确认空闲，剩余平台留待后续。" if position+1<len(order) else "；本轮结果已保留，当前界面未确认空闲，后续轮次先核对设备。"))
                 continue
             result=social.run(app,platform,spec["device"],send=False,agent_draft=True,limit=remaining,
                 expected_binding=frozen["binding"],occurrence=o,
@@ -267,10 +274,12 @@ def drive(scheduler,run,provider,*,app=None):
                 raise ScopeChanged("native account or authorization changed")
             o.check()
             parked=(len(platforms)==1 or result.get("parked") is True) if goal else not (len(platforms)>1 and result.get("parked") is False)
-            if goal:goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=parked)
+            if goal:
+                coverage="verified" if result.get("coverage")=="all_registered" and not result.get("continuation") and not result.get("scan_limit_reached") and not result.get("remaining_count") and not result.get("remaining_unseen") and not result.get("remaining_review") else "limited" if result.get("coverage") in {"all_registered","bounded_visible"} else "unavailable"
+                goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=parked,coverage=coverage)
             if not parked:break
     except agent_cycle.BudgetExhausted:
-        return "partial","Agent model or event budget exhausted; remaining work retained"
+        return "partial",(goal.summary()+"模型或条目预算已用完，保留已有结果。" if goal else "Agent model or event budget exhausted; remaining work retained")
     except runtime.DeviceMismatch as exc:
         raise ScopeChanged("physical phone changed") from exc
     except AccessError as exc:
@@ -279,5 +288,5 @@ def drive(scheduler,run,provider,*,app=None):
         if exc.status in DEVICE_WAIT_REASONS:return "device_wait",DEVICE_WAIT_REASONS[exc.status]
         raise
     report=f"本轮处理 {processed} 项，拟稿 {drafted} 项，已提交 {sent} 项，待核实 {holds} 项，模型调用 {o.model_calls} 次。"
-    if goal:return "partial",f"已验证访问 {len(goal.receipts)} 个平台；"+report
+    if goal:return "partial",goal.summary()+f"处理 {processed} 项，拟稿 {drafted} 项，待核实 {holds} 项；不授权发送，模型调用 {o.model_calls} 次。"
     return "partial",report
