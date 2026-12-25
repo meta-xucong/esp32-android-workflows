@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--device",required=True)
     parser.add_argument("--name",required=True)
     parser.add_argument("--revision")
+    parser.add_argument("--ai-binding",type=Path,help="context 返回的 ai_binding JSON，用于 AI 草稿")
     parser.add_argument("--knowledge-refs",type=Path,help="先前知识查询返回的 reference 对象列表 JSON")
     parser.add_argument("--confirm-send",action="store_true")
     ns=parser.parse_args()
@@ -32,6 +33,10 @@ def main():
         current=wechat_inbox.context(app,body)["context"]
         if not current or current["revision"]!=ns.revision or current["draft_stale"] or not current["draft"].strip():
             parser.error("没有与该上下文对应的草稿")
+        if current.get("knowledge_refs"):
+            from .assistant import reply_context,knowledge
+            b=reply_context.for_alias(app,ns.device)
+            if not b["knowledge_scope"] or not knowledge.references_valid(app.work,current["knowledge_refs"],audience="private",scope=b["knowledge_scope"]):parser.error("业务资料范围或版本已变化，请重新拟稿")
         request=str(uuid5(NAMESPACE_URL,"phoneflow/wechat/"+device+"/"+account+"/"+ns.name+"/"+ns.revision))
         scope=ownership.enroll(app.work,binding)
         grant=Permit(request,"wechat.inbox_send",{"account":account,"target":ns.name,
@@ -44,7 +49,7 @@ def main():
         if not ns.revision:
             parser.error("保存前需要读取本次会话的 revision")
         text=sys.stdin.read(4001).strip()
-        result=wechat_inbox.draft(app,{**body,"revision":ns.revision,"text":text,**({"knowledge_refs":json.loads(ns.knowledge_refs.read_text(encoding="utf-8-sig"))} if ns.knowledge_refs else {})})
+        result=wechat_inbox.draft(app,{**body,"revision":ns.revision,"text":text,**({"knowledge_refs":json.loads(ns.knowledge_refs.read_text(encoding="utf-8-sig"))} if ns.knowledge_refs else {}),**({"ai_binding":json.loads(ns.ai_binding.read_text(encoding="utf-8-sig"))} if ns.ai_binding else {})})
     print(json.dumps(result,ensure_ascii=False))
 
 if __name__=="__main__":

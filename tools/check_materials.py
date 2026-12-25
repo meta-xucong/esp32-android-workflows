@@ -133,13 +133,13 @@ def check_entries():
 
 def check_interfaces():
     for path, digest in load("contracts/public-assets.json").items():
-        assert path.startswith(("console/public/", "docs/")) and path.endswith((".jpg", ".png"))
+        assert path.startswith(("console/public/", "docs/")) and path.endswith((".jpg", ".png", ".webp"))
         assert (ROOT / path).resolve().is_relative_to(ROOT)
         assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     with closing(sqlite3.connect(":memory:")) as assistant:
         assistant.executescript(read("contracts/assistant-v1.sql"))
         assert {"jobs", "events", "items", "profiles", "draft_edits", "default_profile",
-                "sequences", "sequence_parts"} == {
+                "sequences", "sequence_parts", "device_ai_bindings"} == {
             row[0] for row in assistant.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     config = tomllib.loads(read("config/local.example.toml"))
     assert config["device"]["driver"] == "mock" and not config["device"]["serial"]

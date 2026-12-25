@@ -97,5 +97,10 @@ class Composer:
         open_editor(self.phone, self.package, self.hints, point, reply=reply is not None, name=name)
         write()
         self.phone.pause(.42)
-        send = send_point(self.phone.layout(), self.package, text)
-        return lambda: self.phone.tap(*send)
+        send_point(self.phone.layout(), self.package, text)
+        def dispatch():
+            self.phone.require_focus(self.package)
+            # A delayed permit or human screen change must not send the old
+            # coordinate into a different editor.
+            self.phone.tap(*send_point(self.phone.layout(),self.package,text))
+        return dispatch

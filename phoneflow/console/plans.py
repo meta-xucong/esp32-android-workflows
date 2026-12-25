@@ -106,6 +106,7 @@ def change(app,body):
                 if not model.status(app.work)["ready"]:
                     raise RequestError("请先配置模型接口与本机模型密钥")
                 plan=sch.get(body.get("id"))
+                if plan.get("service_plan"):raise RequestError("请从首页 AI 托管开关开启服务")
                 if plan["kind"]=="assistant" and not plan["enabled"] and plan["task"] not in {t["id"] for t in eligible(app)}:
                     raise RequestError("原任务已变化，请重新选择")
                 if plan.get("auto") and body.get("authorize_auto") is not True:

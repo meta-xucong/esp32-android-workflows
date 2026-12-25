@@ -14,9 +14,12 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = {".git", ".local", ".venv", "__pycache__", "dist", "outputs", "profiles", "captures",
-           "screenshots", "recordings", "logs", "reports", "project.local.txt", "adbkey", "adbkey.pub"}
+           "screenshots", "recordings", "logs", "reports", "project.local.txt", "adbkey", "adbkey.pub",
+           "secrets", "runtime", "artifacts", "venv", "node_modules", "build", "wheelhouse"}
 BINARY = {".sqlite", ".sqlite3", ".db", ".log", ".xlsx", ".pem", ".key", ".jar", ".apk", ".dex",
-          ".zip", ".bin", ".class", ".exe", ".png", ".jpg", ".jpeg", ".webp", ".whl", ".pyc"}
+          ".zip", ".bin", ".class", ".exe", ".png", ".jpg", ".jpeg", ".webp", ".whl", ".pyc",
+          ".p12", ".pfx", ".har", ".mp4", ".mov", ".wav", ".mp3", ".csv", ".jsonl", ".sqlite-wal", ".sqlite3-wal",
+          ".sqlite-shm", ".sqlite3-shm", ".db-wal", ".db-shm"}
 ASSETS = json.loads((ROOT / "contracts/public-assets.json").read_text(encoding="utf-8"))
 
 
@@ -25,7 +28,8 @@ def public_path(name):
     parts = {part.casefold() for part in path.parts}
     if (not path.name or path.is_absolute() or ".." in parts or "\\" in name or ":" in name
             or parts & PRIVATE or (path.suffix.lower() in BINARY and name not in ASSETS)
-            or path.name.lower().startswith(".env")
+            or path.name.lower().startswith((".env", "adbkey"))
+            or (".local." in path.name.lower() and name != "config/local.example.toml")
             or ("config" in parts and path.name.lower().startswith("local.")
                 and name != "config/local.example.toml")):
         raise ValueError(f"Excluded file in Git snapshot: {name}")

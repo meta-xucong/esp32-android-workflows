@@ -23,3 +23,11 @@ class PrivateNoteTests(unittest.TestCase):
             p.tap.reset_mock();p.layout.return_value=t
             with self.assertRaises(TargetUnavailable):prepare(p,PACKAGE,recipient="测试联系人",text="ESP32芯片测试")
             p.tap.assert_not_called()
+
+
+    def test_changed_note_or_recipient_after_prepare_does_not_submit(self):
+        for changed in (tree(name="其他人"),tree(text="另一条草稿"),tree(duplicate=True)):
+            p=Mock();p.layout.side_effect=[tree(),changed]
+            submit=prepare(p,PACKAGE,recipient="测试联系人",text="ESP32芯片测试")
+            with self.assertRaises(TargetUnavailable):submit()
+            p.tap.assert_not_called()

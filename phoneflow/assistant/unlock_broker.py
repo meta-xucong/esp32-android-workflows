@@ -24,7 +24,7 @@ def client(base):
             with opener.open(req,timeout=min(53,left)) as response:
                 result=json.loads(response.read(512))
             status=result.get("status")
-            if status in {"ready","call","offline","unknown","busy","cancelled","authorization_required","lock_screen_unavailable","unlock_binding_changed","unlock_failed","unlock_internal_error"}:
+            if status in {"ready","call","offline","unknown","busy","cancelled","authorization_required","lock_screen_unavailable","unlock_binding_changed","unlock_failed","unlock_internal_error","human","observe"}:
                 return status
         except (OSError,ValueError,TypeError,AttributeError):pass
         return "authorization_required"

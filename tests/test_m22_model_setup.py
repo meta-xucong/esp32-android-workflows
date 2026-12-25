@@ -192,7 +192,11 @@ class OneShotWechatTests(unittest.TestCase):
                 provider.complete.reset_mock()
                 provider.complete.side_effect=[{"items":[{"number":1,"fact":"发货时间"}]},
                     {"items":[{"number":1,"text":"星期四发货","reply_kind":"grounded"}]}]
-                draft=one_shot.generate(app,{**body,"knowledge_scope":"fixture-scope"},private=True)
+                from phoneflow.assistant import reply_context
+                from phoneflow.console.ai_settings import settings
+                old=reply_context.for_alias(app,"test")
+                reply_context.bind(work,settings(app,"test"),profile_name=old["profile_name"],knowledge_scope="fixture-scope",expected_revision=old["revision"])
+                draft=one_shot.generate(app,body,private=True)
                 self.assertEqual(provider.complete.call_count,2)
                 self.assertEqual(draft["text"],"星期四发货")
                 self.assertTrue(knowledge.references_valid(work,draft["knowledge_refs"]))

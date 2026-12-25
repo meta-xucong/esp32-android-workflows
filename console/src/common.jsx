@@ -20,7 +20,7 @@ export function requestTimeout(path,body) {
     // Local-harness handoffs can take up to 90 seconds after the phone preview.
     if(path==="wechat-ai-draft"&&body?.inspect_file===true)return 220000;
     if(path==="wechat-ai-draft"&&(body?.inspect_image===true||body?.inspect_voice===true))return 180000;
-    if(path==="wechat-ai-draft"||path==="public-ai-draft")return 110000;
+    if(path==="wechat-ai-draft"||path==="public-ai-draft"||path==="social-notification-draft")return 110000;
     return 30000;
 }
 

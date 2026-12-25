@@ -18,6 +18,7 @@ chmod 400 "$jar" &&
 timeout 7 uiautomator runtest "$jar" -c org.phoneflow.input.FocusedInput#"""
 WRITE_COMMAND = INPUT_COMMAND + "testWrite -s"
 DRAFT_COMMAND = INPUT_COMMAND + "testDraft -s"
+SNAPSHOT_COMMAND = INPUT_COMMAND.replace("FocusedInput#", "LayoutSnapshot#") + "testRead -s"
 
 
 class InputHelperUnavailable(CommandError):

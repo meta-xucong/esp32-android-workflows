@@ -9,7 +9,7 @@ import sqlite3
 import time
 
 from . import api,records,model
-from ..device.commands import PhoneCallActive,PhoneCallStateUnknown,PhoneOwnerActive
+from ..device.commands import PhoneCallActive,PhoneCallStateUnknown,PhoneOwnerActive,PhoneOwnerObserve
 
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS plans(
@@ -24,12 +24,33 @@ CREATE TABLE IF NOT EXISTS occurrences(
 CREATE TABLE IF NOT EXISTS send_grants(
  id TEXT PRIMARY KEY,plan TEXT NOT NULL, occurrence TEXT NOT NULL, target TEXT NOT NULL,
  context_revision TEXT NOT NULL,status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1, UNIQUE(plan,target,context_revision));
+CREATE TABLE IF NOT EXISTS wechat_service_events(
+ plan TEXT NOT NULL,target TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,
+ content TEXT NOT NULL, recorded REAL NOT NULL, grant_id TEXT,
+ PRIMARY KEY(plan,target,revision,kind));
 CREATE INDEX IF NOT EXISTS plan_due ON plans(enabled,due);
 CREATE INDEX IF NOT EXISTS lease_active ON occurrences(status,resource,lease);
 """
 
 class Cancelled(Exception):pass
 class ScopeChanged(PermissionError):pass
+
+DEVICE_WAIT_REASONS={
+    "locked":"手机需要解锁，等待处理；尚未读取消息。",
+    "sleeping":"手机仍在熄屏，等待恢复；尚未读取消息。",
+    "offline":"手机未连接，等待重连；尚未读取消息。",
+    "busy":"手机正忙，等待空闲；尚未读取消息。",
+    "human":"人工使用 · 已暂停，等待空闲；保留待办。",
+    "observe":"短暂停顿 · 正在观察；保留待办。",
+    "call":"手机通话中，等待电话结束；保留待办。",
+    "manual":"手机需要恢复正常解锁状态；尚未读取消息。",
+    "lock_screen_unavailable":"系统锁屏界面暂无法确认；未输入密码，保留本次授权等待恢复。",
+    "authorization_required":"尚未配置本机自动解锁密码或授权已失效；请在上方手机选项旁设置。",
+    "unlock_failed":"正常解锁未成功确认；本次授权已撤销，不会再次输入密码。",
+    "unlock_internal_error":"后台解锁检查发生异常，授权已撤销；未读取消息。",
+    "unknown":"暂无法确认手机状态，等待恢复；尚未读取消息。",
+}
+
 
 def integer(value,low,high,name):
     if type(value) is not int or not low<=value<=high:raise ValueError(name+"超出范围")
@@ -100,15 +121,30 @@ class Scheduler:
         task,resource=task_spec(self.work,obj.get("task"))
         return self.create_spec(task,resource,obj)
 
+    def create_mobile_agent(self,config,alias,platforms,obj,*,auto=None):
+        from .mobile_agent import make_spec
+        task,resource=make_spec(self.work,config,alias,platforms,auto=auto)
+        return self.create_spec(task,resource,{"seconds":300,"max_calls":8,**obj})
+
     def create_spec(self,task,resource,obj):
+        if task.get("kind")=="mobile_agent":
+            from .mobile_agent import unchanged
+            bound=unchanged(self.work,task)
+            if resource!="mobile-agent/"+bound["physical_key"]:raise ScopeChanged()
         now=int(self.clock()); spec={**task,**params(obj,now)}
         ident=uuid4().hex
         with database(self.work,True) as db:
             for row in db.execute("SELECT id,spec FROM plans WHERE state NOT IN ('completed','expired','cancelled')"):
                 old=json.loads(row["spec"])
                 duplicate=(spec["kind"]==old["kind"] and (old["task"]==spec["task"] if spec["kind"]=="assistant"
-                           else old["identity"]==spec["identity"] and old["names"]==spec["names"]))
-                if duplicate:raise ValueError("已有该内容的计划，请直接查看或暂停原计划")
+                           else old["identity"]==spec["identity"] and (old.get("platforms")==spec.get("platforms") if spec["kind"]=="mobile_agent" else old["names"]==spec["names"])))
+                # The switch-managed service must not be blocked by a saved
+                # legacy paused draft plan. Enable below prevents concurrent
+                # service and legacy plans for the same physical conversation scope.
+                service_replacement=((spec.get("customer_service") and not old.get("customer_service"))
+                                     or (spec.get("service_plan") and not old.get("service_plan")))
+                if duplicate and not service_replacement:
+                    raise ValueError("已有该内容的计划，请直接查看或暂停原计划")
             db.execute("INSERT INTO plans(id,spec,resource) VALUES(?,?,?)",(ident,encode(spec),resource))
         return self.get(ident)
 
@@ -119,6 +155,7 @@ class Scheduler:
         return {"id":row["id"],"enabled":bool(row["enabled"]),"state":row["state"],"next":row["due"],
                 **{k:spec[k] for k in ("kind","task","name","mode","device","end","interval_seconds","max_runs",
                                        "max_items","max_calls","seconds","offset_minutes","window_start","window_end")},
+                **({"platforms":spec["platforms"],"service_plan":bool(spec.get("service_plan"))} if spec.get("kind")=="mobile_agent" else {}),
                 "auto":spec.get("auto"),"wake_on_due":bool(spec.get("wake_on_due",False)),"session_unlock":bool(spec.get("session_unlock",False)),"epoch":row["epoch"],
                 "sent_attempts":db.execute("SELECT count(*) FROM send_grants WHERE plan=?",(row["id"],)).fetchone()[0],
                 "send_status":dict(db.execute("SELECT status,count(*) FROM send_grants WHERE plan=? GROUP BY status",(row["id"],))),
@@ -152,10 +189,27 @@ class Scheduler:
             if enabled and not authorized:raise ValueError("请确认将指定内容与本次任务要求交给所选模型")
             if enabled and not row["enabled"]:
                 spec=json.loads(row["spec"])
+                if spec["kind"] in {"mobile_agent","wechat"}:
+                    from .mobile_agent import conflicting, unchanged
+                    if spec["kind"]=="mobile_agent":unchanged(self.work,spec)
+                    for other in db.execute("SELECT spec FROM plans p WHERE id<>? AND (enabled=1 OR EXISTS("
+                            "SELECT 1 FROM occurrences o WHERE o.plan=p.id AND o.status='running' AND o.lease>?))",(ident,now)):
+                        if conflicting(self.work,spec,json.loads(other["spec"])):
+                            raise ValueError("This phone already has an enabled or stopping messaging plan")
+                if spec["kind"]=="wechat":
+                    for other in db.execute("SELECT spec FROM plans WHERE enabled=1 AND id<>?",(ident,)):
+                        existing=json.loads(other["spec"])
+                        if (existing.get("kind")=="wechat" and existing.get("identity")==spec["identity"]
+                                and (spec.get("customer_service") or existing.get("customer_service"))):
+                            raise ValueError("这台手机已有微信客服计划运行，请先关闭")
                 # Bind each enabled plan to the exact model destination, not a mutable global default.
                 if configuration is None:raise model.ModelUnavailable("尚未配置模型")
                 if spec["kind"]=="wechat" and not configuration.allow_private:raise ValueError("请先明确允许将选定微信会话用于该模型拟稿")
-                if spec["kind"]!="wechat" and configuration.allow_private: # public plan never needs private connector access
+                if spec["kind"]=="mobile_agent":
+                    from .mobile_agent import SOCIAL
+                    if "wechat" in spec["platforms"] and not configuration.allow_private:raise ValueError("请先明确允许微信私聊内容用于模型拟稿")
+                    if any(p in SOCIAL for p in spec["platforms"]):model.require_social_private(configuration)
+                if spec["kind"] not in {"wechat","mobile_agent"} and configuration.allow_private: # public plan never needs private connector access
                     configuration=model.Settings(configuration.endpoint,configuration.model,configuration.max_output,False,configuration.provider,configuration.credential_revision)
                 spec["model"]=asdict(configuration)
                 if session_unlock and (spec["kind"]!="wechat" or not spec.get("wake_on_due")):raise ValueError("需先开启微信锁屏恢复")
@@ -202,6 +256,8 @@ class Scheduler:
         return since
 
     def unclaimed_context(self,run,target,revision):
+        from .mobile_agent import ledger_target
+        target=ledger_target(run,target)
         with database(self.work) as db:
             return db.execute("SELECT 1 FROM send_grants WHERE plan=? AND target=? AND context_revision=?",
                               (run["plan"],target,revision)).fetchone() is None
@@ -213,7 +269,7 @@ class Scheduler:
             row=db.execute("SELECT * FROM plans WHERE id=?",(ident,)).fetchone()
             if not row or not row["enabled"] or row["state"]!="waiting" or row["due"] is None:return False
             spec=json.loads(row["spec"])
-            if spec["kind"]!="wechat" or not spec.get("wake_on_due") or not inside(spec,now):return False
+            if spec["kind"] not in {"wechat","mobile_agent"} or not spec.get("wake_on_due") or not inside(spec,now):return False
             previous=db.execute("SELECT status,due,used_items,used_calls FROM occurrences WHERE id=?",(row["last_run"],)).fetchone()
             if not previous or previous["status"]!="device_wait" or previous["used_items"] or previous["used_calls"]:return False
             due=max(int(now),int(previous["due"])+1)
@@ -252,6 +308,11 @@ class Scheduler:
                            (r["plan"],r["epoch"]))
             for row in db.execute("SELECT * FROM plans WHERE enabled=1 AND due<=? ORDER BY due,id",(now,)).fetchall():
                 spec=json.loads(row["spec"]);due=row["due"];ident=row["id"]
+                # Another worker may poll while this very occurrence exceeds
+                # its scan interval. Do not mark a future slot missed, expire
+                # the plan, or replace last_run while an active lease exists.
+                if db.execute("SELECT 1 FROM occurrences WHERE status='running' AND (resource=? OR plan=?)",
+                              (row["resource"],ident)).fetchone():continue
                 future=slot(spec,max(due+1,now+1))
                 count=db.execute("SELECT count(*) FROM occurrences WHERE plan=? AND status NOT IN ('missed','device_wait')",(ident,)).fetchone()[0]
                 if now>spec["end"] or count>=spec["max_runs"]:
@@ -263,8 +324,6 @@ class Scheduler:
                     db.execute("UPDATE plans SET due=?,enabled=?,state=?,last_run=? WHERE id=?",
                                (future,int(future is not None),"waiting" if future is not None else "expired",rid,ident))
                     continue
-                if db.execute("SELECT 1 FROM occurrences WHERE status='running' AND (resource=? OR plan=?)",
-                              (row["resource"],ident)).fetchone():continue
                 rid=uuid4().hex
                 db.execute("INSERT INTO occurrences(id,plan,due,epoch,resource,status,lease) VALUES(?,?,?,?,?,'running',?)",
                            (rid,ident,due,row["epoch"],row["resource"],min(now+spec["seconds"]+10,spec["end"]+10)))
@@ -272,15 +331,34 @@ class Scheduler:
                 return {"id":rid,"plan":ident,"epoch":row["epoch"],"spec":spec}
         return None
 
+    def platform_order(self,run):
+        """Rotate by actual claimed occurrences, not wall-clock slot parity."""
+        from .mobile_agent import projection_matches
+        spec=run["spec"]
+        if spec.get("kind")!="mobile_agent" or "parent_spec" in run:raise ScopeChanged()
+        with database(self.work) as db:
+            row=db.execute("SELECT o.rowid AS occurrence_row,o.lease,o.status,o.epoch AS occurrence_epoch,p.spec,p.enabled,p.epoch "
+                           "FROM occurrences o JOIN plans p ON p.id=o.plan WHERE o.id=? AND p.id=?",
+                           (run["id"],run["plan"])).fetchone()
+            if (not row or row["status"]!="running" or not row["enabled"]
+                    or row["lease"]<=self.clock() or row["epoch"]!=run["epoch"] or row["occurrence_epoch"]!=run["epoch"]):
+                raise Cancelled()
+            if not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
+            prior=db.execute("SELECT count(*) FROM occurrences WHERE plan=? AND rowid<? AND status<>'missed'",
+                             (run["plan"],row["occurrence_row"])).fetchone()[0]
+        platforms=spec["platforms"];offset=prior%len(platforms)
+        return platforms[offset:]+platforms[:offset]
+
     def configuration_valid(self,run):
         try:
             active=model.load_settings(self.work)
-            frozen=model.settings(run["spec"]["model"])
+            frozen=model.settings(run.get("parent_spec",run["spec"])["model"])
             return (active.endpoint==frozen.endpoint and active.model==frozen.model
                     and active.max_output==frozen.max_output and active.provider==frozen.provider
                     and active.credential_revision==frozen.credential_revision
-                    and (not frozen.allow_private or active.allow_private))
-        except (ValueError,OSError,model.ModelUnavailable):return False
+                    and (not frozen.allow_private or active.allow_private)
+                    and (run.get("parent_spec",run["spec"])["kind"]!="mobile_agent" or not frozen.allow_social_private or active.allow_social_private))
+        except (ValueError,KeyError,TypeError,OSError,model.ModelUnavailable):return False
 
     def cancel(self,ident):
         with database(self.work,True) as db:
@@ -311,17 +389,23 @@ class Scheduler:
     def current(self,run):
         if not self.configuration_valid(run):return False
         with database(self.work) as db:
-            row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
+            row=db.execute("SELECT p.enabled,p.epoch,p.spec,o.status,o.lease,o.epoch AS occurrence_epoch FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
                           (run["plan"],run["id"])).fetchone()
-            return bool(row and row["enabled"] and row["epoch"]==run["epoch"] and row["status"]=="running" and row["lease"]>self.clock() and inside(run["spec"],self.clock()))
+            from .mobile_agent import projection_matches
+            return bool(row and row["enabled"] and row["epoch"]==run["epoch"]==row["occurrence_epoch"]
+                        and row["status"]=="running" and row["lease"]>self.clock()
+                        and projection_matches(run,json.loads(row["spec"])) and inside(run["spec"],self.clock()))
 
     def reserve_call(self,run,items):
+        if type(items) is not int or items<0:raise ValueError("本轮预算已用完")
         if not self.configuration_valid(run):raise ScopeChanged()
         with database(self.work,True) as db:
-            row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease,o.used_items,o.used_calls FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
+            row=db.execute("SELECT p.enabled,p.epoch,p.spec,o.status,o.lease,o.epoch AS occurrence_epoch,o.used_items,o.used_calls FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
                           (run["plan"],run["id"])).fetchone()
             spec=run["spec"]
-            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock():raise Cancelled()
+            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or not inside(run["spec"],self.clock()):raise Cancelled()
+            from .mobile_agent import projection_matches
+            if row["occurrence_epoch"]!=run["epoch"] or not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
             if row["used_items"]+items>spec["max_items"] or row["used_calls"]>=spec["max_calls"]:raise ValueError("本轮预算已用完")
             db.execute("UPDATE occurrences SET used_items=used_items+?,used_calls=used_calls+1 WHERE id=?",(items,run["id"]))
 
@@ -332,12 +416,29 @@ class Scheduler:
         if not self.configuration_valid(run):raise ScopeChanged()
         # Hold only a short local transaction while committing, never during model work.
         with database(self.work,True) as db:
-            row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",(run["plan"],run["id"])).fetchone()
+            row=db.execute("SELECT p.enabled,p.epoch,p.spec,o.status,o.lease,o.epoch AS occurrence_epoch FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",(run["plan"],run["id"])).fetchone()
             if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or not inside(run["spec"],self.clock()):raise Cancelled()
+            from .mobile_agent import projection_matches
+            if row["occurrence_epoch"]!=run["epoch"] or not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
             return fn()
+
+    def platform_progress(self,run,platform):
+        """One coarse update per selected native adapter, not per handset click."""
+        from .mobile_agent import projection_matches
+        labels={"wechat":"微信","douyin":"抖音","xhs":"小红书"}
+        spec=run["spec"]
+        if spec.get("kind")!="mobile_agent" or platform not in labels or platform not in spec["platforms"]:raise ScopeChanged()
+        with database(self.work,True) as db:
+            row=db.execute("SELECT p.spec,p.enabled,p.epoch,o.epoch AS occurrence_epoch,o.lease,o.status FROM plans p JOIN occurrences o ON o.plan=p.id "
+                "WHERE p.id=? AND o.id=?",(run["plan"],run["id"])).fetchone()
+            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["occurrence_epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock():raise Cancelled()
+            if not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
+            db.execute("UPDATE occurrences SET reason=? WHERE id=?",("正在处理"+labels[platform]+"消息",run["id"]))
 
     def retry_state(self,run,target,revision):
         """A draft waiting for a first attempt / bounded safe retry, not a new send."""
+        from .mobile_agent import ledger_target
+        target=ledger_target(run,target)
         with database(self.work) as db:
             row=db.execute("SELECT status,attempts FROM send_grants WHERE plan=? AND target=? AND context_revision=?",
                            (run["plan"],target,revision)).fetchone()
@@ -348,12 +449,39 @@ class Scheduler:
             count=db.execute("SELECT count(*) FROM send_grants WHERE plan=?",(run["plan"],)).fetchone()[0]
             return "ready" if count<(run["spec"].get("auto") or {}).get("max_sends",0) else "exhausted"
 
+    def recover_mobile_pre_submit(self,run,target,revision,text,reply_kind,refs):
+        """Only interruption BEFORE the native one-time fence is a proved unsent attempt."""
+        from . import mobile_agent
+        spec=run["spec"]
+        if spec.get("kind")!="mobile_agent" or target not in (spec.get("auto") or {}).get("targets",[]):return False
+        if (not self.current(run) or not mobile_agent.validate_preview(self.work,run,target,revision,text,reply_kind,refs,True)
+                or not mobile_agent.fence_available(self.work,spec["bound"]["binding"],revision)):
+            return False
+        with database(self.work,True) as db:
+            row=db.execute("SELECT p.enabled,p.epoch,p.spec,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id "
+                           "WHERE p.id=? AND o.id=?",(run["plan"],run["id"])).fetchone()
+            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or json.loads(row["spec"])!=spec:return False
+            # Never revive a reservation belonging to another live worker.
+            change=db.execute("UPDATE send_grants SET status='not_submitted' WHERE plan=? AND target=? AND context_revision=? "
+                "AND status='unknown' AND attempts<2 AND occurrence IN (SELECT id FROM occurrences WHERE status='interrupted')",
+                (run["plan"],target,revision))
+            return bool(change.rowcount)
+
+
     def reserve_send(self,run,target,revision,text,*,reply_kind=None,refs=None,auto_eligible=False,retry=False):
         """Reserve an explicitly scoped reply; unknown/crash consumes the allowance."""
+        from .mobile_agent import projection_matches,ledger_target,unchanged
         if not self.configuration_valid(run):raise ScopeChanged()
         spec=run["spec"];auto=spec.get("auto")
+        if "parent_spec" in run:
+            if not self.current(run):raise ScopeChanged()
+            unchanged(self.work,run["parent_spec"])
         if not auto or target not in auto["targets"]:return None
-        if auto.get("mode")=="dynamic":
+        if spec["kind"]=="mobile_agent":
+            from . import mobile_agent
+            if (auto.get("mode")!="social_dynamic" or not mobile_agent.validate_preview(self.work,run,target,revision,text,reply_kind,refs,auto_eligible)
+                    or not mobile_agent.fence_available(self.work,spec["bound"]["binding"],revision)):return None
+        elif auto.get("mode")=="dynamic":
             from . import knowledge,wechat_reply
             from ..adapters import wechat_inbox as wx
             if (auto_eligible is not True or not isinstance(reply_kind,str) or reply_kind not in wechat_reply.REPLY_KINDS
@@ -363,12 +491,15 @@ class Scheduler:
                     or not knowledge.references_valid(self.work,refs)):
                 return None
             cur=wx.get_context(self.work,spec["identity"],spec["account"],target)
+            intent=wx.automatic_intent(self.work,spec["identity"],spec["account"],target,revision,run["plan"],run["epoch"]) if spec.get("agent_mode") else None
+            if "parent_spec" in run and (not intent or intent.get("reply_kind")!=reply_kind):return None
+            media_receipts=intent.get("media_receipts") if intent else None
             if (not cur or cur["revision"]!=revision or cur["draft"]!=text or cur["draft_stale"]
                     or cur["refresh_required"] or cur["knowledge_refs"]!=refs
-                    or not wechat_reply.customer_text_ready(cur)):
+                    or not wechat_reply.customer_auto_ready(cur,managed=bool(spec.get("customer_service")),reply_kind=reply_kind,media_receipts=media_receipts)):
                 return None
         elif text not in auto["texts"]:return None
-        if retry:
+        if retry and spec["kind"]!="mobile_agent":
             from ..adapters import wechat_inbox as wx
             from ..console.wechat_inbox import request_id
             from ..storage import open_store
@@ -376,10 +507,13 @@ class Scheduler:
             if not intent or intent.get("reply_kind")!=reply_kind:return None
             with open_store(self.work) as st:
                 if st.dispatched("adb",request_id(spec["identity"],spec["account"],target,revision)):return None
+        native_target=target
+        target=ledger_target(run,target)
         with database(self.work,True) as db:
-            row=db.execute("SELECT p.enabled,p.epoch,o.status,o.lease FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
+            row=db.execute("SELECT p.enabled,p.epoch,p.spec,o.status,o.lease,o.epoch AS occurrence_epoch FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
                            (run["plan"],run["id"])).fetchone()
             if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or self.clock()>run["spec"]["end"]:raise Cancelled()
+            if row["occurrence_epoch"]!=run["epoch"] or not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
             if not inside(spec,self.clock()):raise Cancelled()
             if retry:
                 prior=db.execute("SELECT id,status,attempts FROM send_grants WHERE plan=? AND target=? AND context_revision=?",(run["plan"],target,revision)).fetchone()
@@ -392,7 +526,30 @@ class Scheduler:
             ident=uuid4().hex
             result=db.execute("INSERT OR IGNORE INTO send_grants(id,plan,occurrence,target,context_revision,status) VALUES(?,?,?,?,?,'reserved')",
                               (ident,run["plan"],run["id"],target,revision))
+            if result.rowcount and spec.get("customer_service"):
+                db.execute("INSERT INTO wechat_service_events VALUES(?,?,?,?,?,?,?)",
+                           (run["plan"],native_target,revision,"send",text,self.clock(),ident))
             return ident if result.rowcount else None
+
+    def record_service_read(self,run,target,current):
+        if not run["spec"].get("customer_service") or target not in run["spec"]["names"]:return
+        if not self.current(run):raise Cancelled()
+        messages=current.get("messages",[])
+        start=current.get("current_turn_start")
+        rows=messages[start:] if type(start) is int and 0<=start<len(messages) else messages[-12:]
+        visible=[{"speaker":m.get("speaker"),"type":m.get("type","text"),
+                  "text":str(m.get("text") or "")[:1500]} for m in rows if isinstance(m,dict)]
+        from .mobile_agent import projection_matches
+        with database(self.work,True) as db:
+            row=db.execute("SELECT p.enabled,p.epoch,p.spec,o.status,o.lease,o.epoch AS occurrence_epoch "
+                           "FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",
+                           (run["plan"],run["id"])).fetchone()
+            if (not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["occurrence_epoch"]!=run["epoch"]
+                    or row["status"]!="running" or row["lease"]<=self.clock() or not inside(run["spec"],self.clock())):
+                raise Cancelled()
+            if not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
+            db.execute("INSERT OR IGNORE INTO wechat_service_events VALUES(?,?,?,?,?,?,NULL)",
+                       (run["plan"],target,current["revision"],"read",encode(visible),self.clock()))
 
     def record_send(self,ident,status):
         if status not in {"submitted","unknown","not_submitted"}:raise ValueError("提交状态无效")
@@ -400,23 +557,39 @@ class Scheduler:
 
     def finish(self,run,outcome,reason=""):
         with database(self.work,True) as db:
+            item=db.execute("SELECT o.used_calls,o.used_items,o.status,o.lease,p.spec,p.epoch AS plan_epoch "
+                            "FROM occurrences o JOIN plans p ON p.id=o.plan WHERE o.id=? AND o.plan=? AND o.epoch=?",
+                            (run["id"],run["plan"],run["epoch"])).fetchone()
+            if not item or item["status"]!="running":return None
+            from .mobile_agent import projection_matches
+            if item["plan_epoch"]==run["epoch"] and not projection_matches(run,json.loads(item["spec"])):return None
+            if item["lease"]<=self.clock():
+                outcome,reason="interrupted","工作进程已中断"
+                db.execute("UPDATE send_grants SET status='unknown' WHERE occurrence=? AND status='reserved'",(run["id"],))
             if outcome=="device_wait":
-                item=db.execute("SELECT used_calls,used_items FROM occurrences WHERE id=?",(run["id"],)).fetchone()
-                if not item or item["used_calls"] or item["used_items"] or db.execute("SELECT 1 FROM send_grants WHERE occurrence=?",(run["id"],)).fetchone():
-                    outcome,reason="partial","本轮已处理部分工作，保留结果。"
-            db.execute("UPDATE occurrences SET status=?,reason=? WHERE id=? AND status='running'",(outcome,reason,run["id"]))
+                if item["used_calls"] or item["used_items"] or db.execute("SELECT 1 FROM send_grants WHERE occurrence=?",(run["id"],)).fetchone():
+                    outcome,reason="partial",reason if reason.startswith(("人工使用","短暂停顿","手机通话中","手机未连接","手机正忙","手机需要","暂无法确认","系统锁屏")) else "本轮已处理部分工作，保留结果。"
+            updated=db.execute("UPDATE occurrences SET status=?,reason=? WHERE id=? AND plan=? AND epoch=? AND status='running'",
+                               (outcome,reason,run["id"],run["plan"],run["epoch"]))
+            if not updated.rowcount:return None
             row=db.execute("SELECT * FROM plans WHERE id=?",(run["plan"],)).fetchone()
-            if row["epoch"]!=run["epoch"] or not row["enabled"]:return
+            if not row or row["epoch"]!=run["epoch"] or not row["enabled"]:return outcome,reason
             count=db.execute("SELECT count(*) FROM occurrences WHERE plan=? AND status NOT IN ('missed','device_wait')",(run["plan"],)).fetchone()[0]
-            if outcome=="device_wait" and reason.startswith(("手机通话中","系统锁屏界面暂无法确认；未输入密码","手机正在输入")):
+            if outcome=="device_wait" and reason.startswith(("手机通话中","系统锁屏界面暂无法确认；未输入密码","手机正在输入","人工使用","短暂停顿")):
                 # Call/pre-entry lock waits are bounded by the plan and do not spend a run.
-                sooner=int(self.clock())+15
+                sooner=int(self.clock())+(5 if reason.startswith("短暂停顿") else 15)
                 if row["due"] is not None and sooner<row["due"] and inside(run["spec"],sooner):
                     db.execute("UPDATE plans SET due=? WHERE id=?",(sooner,run["plan"]))
+            service_limit=bool((run["spec"].get("customer_service") or run["spec"].get("service_plan")) and run["spec"].get("auto") and db.execute(
+                "SELECT count(*) FROM send_grants WHERE plan=?",(run["plan"],)).fetchone()[0]>=run["spec"]["auto"]["max_sends"])
+            if service_limit:
+                outcome="done"
+                db.execute("UPDATE occurrences SET reason=reason||' 本次自动回复次数已到上限，客服已停止。' WHERE id=?",(run["id"],))
             stop=outcome in {"done","scope_changed"} or row["due"] is None or count>=run["spec"]["max_runs"]
             if stop:db.execute("UPDATE plans SET enabled=0,due=NULL,state=? WHERE id=?",
                                ("completed" if outcome=="done" else "paused" if outcome=="scope_changed" else "expired",run["plan"]))
             else:db.execute("UPDATE plans SET state='waiting' WHERE id=?",(run["plan"],))
+            return outcome,reason
 
     def tick(self,provider_factory=None):
         run=self.claim()
@@ -429,8 +602,12 @@ class Scheduler:
             if run["spec"]["kind"]=="wechat":
                 from .wechat_watch import drive
                 outcome,reason=drive(self,run,provider)
+            elif run["spec"]["kind"]=="mobile_agent":
+                from .mobile_agent import drive
+                outcome,reason=drive(self,run,provider)
             else:outcome,reason=drive_assistant(self,run,provider)
-        except PhoneOwnerActive:outcome,reason="device_wait","手机正在输入，等待人工操作结束；未触碰当前输入框。"
+        except PhoneOwnerObserve:outcome,reason="device_wait","短暂停顿 · 正在观察；保留待办。"
+        except PhoneOwnerActive:outcome,reason="device_wait","人工使用 · 已暂停，等待空闲；保留待办。"
         except PhoneCallActive:outcome,reason="device_wait","手机通话中，等待电话结束；保留已完成内容。"
         except PhoneCallStateUnknown:outcome,reason="device_wait","暂无法确认通话状态，等待恢复。"
         except ScopeChanged:outcome,reason="scope_changed","模型配置或客服范围已改变，计划暂停，需重新确认"
@@ -442,13 +619,17 @@ class Scheduler:
         except records.StaleRevision:outcome,reason="partial","任务已由其他操作更新，本轮结束"
         except Exception:outcome,reason="failed","本轮未完成，已保存内容不变"
         if not self.configuration_valid(run):outcome,reason="scope_changed","模型配置已更改，未继续执行本轮"
-        self.finish(run,outcome,reason)
+        result=self.finish(run,outcome,reason)
+        if result is None:
+            outcome,reason="cancelled","原轮次已结束或由其他工作进程回收"
+        else:outcome,reason=result
         return {"plan":run["plan"],"outcome":outcome,"reason":reason}
 
 def drive_assistant(scheduler,run,provider):
     spec=run["spec"]; deadline=time.monotonic()+min(spec["seconds"],max(0,spec["end"]-scheduler.clock()))
-    remaining=spec["max_items"]
+    remaining=spec["max_items"];used_calls=0
     for _ in range(spec["max_calls"]):
+        if used_calls>=spec["max_calls"]:break
         if not scheduler.current(run):raise Cancelled()
         if remaining<=0 or time.monotonic()>=deadline:break
         batch=api.execute(scheduler.work,"next",{"id":spec["task"],"size":min(remaining,15)})
@@ -459,13 +640,26 @@ def drive_assistant(scheduler,run,provider):
         entries=batch["items"]
         if not entries:return "done","没有待处理内容"
         # No entire private conversations or long-term personal memories.
-        settings={k:v for k,v in batch["settings"].items() if k not in {"memory","knowledge_refs"}}
+        settings={k:v for k,v in batch["settings"].items() if k not in {"memory","knowledge_refs","_ai_binding"}}
         request={"phase":batch["phase"],"goal":batch["goal"],"settings":settings,"private":False,"items":entries}
-        scheduler.reserve_call(run,len(entries))
-        response=provider.complete(request,deadline)
-        if time.monotonic()>=deadline:raise model.ModelTimeout()
-        if not scheduler.current(run):raise Cancelled()
-        decisions=model.validate(response,batch["phase"],{it["number"] for it in entries})
+        binding=batch["settings"].get("_ai_binding")
+        if binding and batch["phase"]=="draft":
+            from . import reply_engine,reply_context
+            entry=entries[0];entries=[entry]
+            request["items"]=[{**entry,"number":1}]
+            def charge(items):
+                nonlocal used_calls
+                scheduler.reserve_call(run,items);used_calls+=1
+            def active():return scheduler.current(run) and reply_context.token_valid(scheduler.work,binding)
+            decision,refs=reply_engine.decide(scheduler.work,reply_engine.prepare(request,settings,audience="public"),provider,deadline,binding["knowledge_scope"],lambda:used_calls<spec["max_calls"],charge,active,audience="public")
+            field=next((x for x in ("text","question","fact","skip") if x in decision),"question")
+            decisions=[{"number":entry["number"],field:decision.get(field,"请人工核对"),**({"knowledge_refs":refs} if refs and field=="text" else {})}]
+        else:
+            scheduler.reserve_call(run,len(entries));used_calls+=1
+            response=provider.complete(request,deadline)
+            if time.monotonic()>=deadline:raise model.ModelTimeout()
+            if not scheduler.current(run):raise Cancelled()
+            decisions=model.validate(response,batch["phase"],{it["number"] for it in entries})
         if not scheduler.current(run):raise Cancelled()
         apply=scheduler.apply(run,"decide" if batch["phase"]=="discover" else "draft",
                           {"id":spec["task"],"revision":batch["revision"],"items":decisions})

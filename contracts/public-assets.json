@@ -1,5 +1,9 @@
 {
   "console/public/backdrop.png": "954ab6853ef2225a442e7fe686bde9cf1639f1aee9bd18dd5a1ae77a1653136c",
+  "console/public/circuit/book.webp": "435e4462710e5780240f3c6f3b2d33f0d964dd8a774b6795ca700da28a31a62b",
+  "console/public/circuit/chat.webp": "df8b211989d1f5e5aa3c55840c60b0d52f6ef6d0e412d2d8ede5da8c1ce3a242",
+  "console/public/circuit/chip.webp": "52bc551026f05d7cf169e1b35cf4c384120dc56381350353fd578604fc114a8f",
+  "console/public/circuit/note.webp": "dff863aa90ad0b3016dccd24f0a18f39ee838e1c0178b31bff5e3fcdd599341e",
   "console/public/mark.png": "5ebc8258409e9adb05544ab9428a0aec41c8052cc7baa7f7ce715162b0e5c36f",
   "docs/console-ux/01-board.jpg": "7c40c9a88a5fc3b8e2c3c55204f9a83d2b977132eb90d6830ff156ca081bb9b2",
   "docs/console-ux/02-binding.jpg": "d9a3d9bb600b7e1a13d16fdf789b270239149e3c44313b1b2a72992d7cb58c53",
@@ -25,5 +29,17 @@
   "docs/m17/repair.jpg": "5c0f6f541619ab882792a37b819f3d83aeb2b174f8458d64cc1a91bc6fee1ca4",
   "docs/m17/review-1.jpg": "2bb93983081edc5578902ce61a7557bbbe46f03a73f5046222783134f32cb96a",
   "docs/m17/sources.jpg": "68829e7ee9c6f2843295a99015bfba587f2c1b7bb27286adf5348c70539041fe",
-  "docs/m17/target.png": "6041db5a9b742da19f470c429921d074565fc718c5918c69cd40a3e548887775"
+  "docs/m17/target.png": "6041db5a9b742da19f470c429921d074565fc718c5918c69cd40a3e548887775",
+  "docs/m47-unified-ai/ui-evidence/02-home-selected.png": "919f428ff3a0f2dbe3a269a425417a35e97a84fd9c747825353380a43eb9e740",
+  "docs/m47-unified-ai/ui-evidence/04-settings.png": "7c36a6ead4a2ceef06261c41c0f76838f0ce13fc8b8a5e00d9804d6ffc18ee84",
+  "docs/m47-unified-ai/ui-evidence/05b-device-b.png": "2b629a8198d572f5865f627a6ed1812512d562facacfbd35aab6c1a250336417",
+  "docs/m47-unified-ai/ui-evidence/06-ai-saved.png": "2ac4298a22e7c5dd1ceeb4aa65e7d7aa4cf4b46e50886dffa3895936fd5a0bec",
+  "docs/m47-unified-ai/ui-evidence/07-stale-conflict.png": "60abe6f1ee6a0aa87e1867d6ee4d75a410710f9b5a723b8b21522742e3cd35a2",
+  "docs/m47-unified-ai/ui-evidence/08-offline.png": "af20a8c6e6324f99889f140e9b3405e22d4dd66e344e88e14b04668469e9a8b2",
+  "docs/m47-unified-ai/ui-evidence/before-ai.png": "c3ffc902db4f835db8aa34f968a4122748dd9ece20df1c1257b8126f94346cc1",
+  "docs/m48-spectrum/ui-evidence/02-home-selected.png": "30bed99c0cb5881121780e1fdb9c549475505fd3f011df12dd9708960fb07639",
+  "docs/m48-spectrum/ui-evidence/02a-spectrum-desktop.png": "116cae7851ed4048744f5e6217d9adb4a6a88d6145eaa902e442edb277f4cdc0",
+  "docs/m48-spectrum/ui-evidence/02b-spectrum-light.png": "ebaf7b40ee112c82571c802acb19b8ecb7d88e1e1ccbcf63c96b62f2658c1159",
+  "docs/m48-spectrum/ui-evidence/05b-device-b.png": "4a53c4d85b3a61619708bae80e45039c0735e7c826c88f044aeefbf2aa59bee8",
+  "docs/m49-wechat-service/ui-evidence/auto-mobile.png": "65d17b5a54ecca2c4493d77c206ee677a3d58cf62bc5477e9e52b932d30b3d12"
 }

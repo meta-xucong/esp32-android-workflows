@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = [ROOT / "android/input" / name for name in ("FocusedInput.java", "DraftProbe.java")]
+SOURCES = [ROOT / "android/input" / name for name in ("FocusedInput.java", "DraftProbe.java", "LayoutSnapshot.java")]
 OUTPUT = ROOT / ".local/input/phoneflow-input.jar"
 SDK = OUTPUT.parent / "sdk-35"
 PLATFORM = ("https://android.googlesource.com/platform/prebuilts/sdk/+/"

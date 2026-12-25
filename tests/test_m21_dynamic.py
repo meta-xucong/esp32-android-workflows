@@ -85,11 +85,15 @@ class DynamicAuthorization(unittest.TestCase):
         self.work=Path(self.enterContext(TemporaryDirectory()));self.sch=scheduler.Scheduler(self.work)
         self.cfg=model.save_settings(self.work,{"endpoint":"http://127.0.0.1:9010/v1/chat/completions","model":"simulated","allow_private":True})
         self.spec={"kind":"wechat","task":None,"name":"动态测试","mode":"adb","device":"lab","identity":"fake-device","account":"main","names":["测试"],"config":"fake","knowledge_scope":"A","auto":{"mode":"dynamic","targets":["测试"],"policy":"只确认本次客户更正，不承诺交期，其他转人工","max_sends":1}}
+        from phoneflow.assistant import reply_context
+        doc=knowledge.stage(self.work,"A","示例资料","测试",facts=[{"key":"示例","value":"1"}])
+        fixture={"_binding":{"stable":True,"device_id":"fixture-device"},"apps":{"wechat":{"allowed_recipients":["测试"]}}}
+        self.spec["reply_binding"]=reply_context.bind(self.work,fixture,profile_name=None,knowledge_scope="A",expected_revision=0)
         self.p=self.sch.create_spec(self.spec,"fake-device",{"interval_minutes":1,"max_calls":2,"max_items":1})
         wx.save_scope(self.work,"fake-device","main",["测试"])
     def enable(self):self.sch.enable(self.p["id"],True,authorized=True,configuration=self.cfg)
     def test_explicit_scoped_smart_plan(self):
-        cfg={"_binding":{"stable":True},"apps":{"wechat":{"allowed_recipients":["测试"]}}}
+        cfg={"_binding":{"stable":True,"device_id":"fixture-device"},"apps":{"wechat":{"allowed_recipients":["测试"]}}}
         with patch.object(wechat_watch,"binding",return_value=(cfg,"serial",None,"fake-device","main",("测试",))):
             spec,_=wechat_watch.make_spec(self.work,Path("fake"),"lab","A",self.spec["auto"])
             self.assertEqual(spec["auto"]["policy"],self.spec["auto"]["policy"])
@@ -119,7 +123,7 @@ class DynamicAuthorization(unittest.TestCase):
         grant=self.sch.reserve_send(run,"测试",rev,text,reply_kind="general",refs=[],auto_eligible=True)
         self.assertIsNotNone(grant);self.sch.record_send(grant,"not_submitted");self.sch.finish(run,"partial")
         self.sch.enable(self.p["id"],False)
-        cfg={"_binding":{"stable":True},"apps":{"wechat":{"allowed_recipients":["测试"]}}}
+        cfg={"_binding":{"stable":True,"device_id":"fixture-device"},"apps":{"wechat":{"allowed_recipients":["测试"]}}}
         with patch.object(wechat_watch,"binding",return_value=(cfg,"serial",None,"fake-device","main",("测试",))):
             spec,resource=wechat_watch.make_resume_spec(self.sch,self.p["id"],"测试")
             self.assertEqual(spec["resume_context"]["revision"],rev)
@@ -169,9 +173,23 @@ class DynamicAuthorization(unittest.TestCase):
         with patch.object(wechat_watch,"check_ready",return_value=True),patch.object(wechat_watch,"do_phone",side_effect=PhoneOwnerActive()),patch.object(wechat_watch,"unchanged"),patch.object(wechat_watch,"send_approved") as submit:
             result=self.sch.tick(lambda _:provider)
         self.assertEqual(result["outcome"],"device_wait")
-        self.assertIn("手机正在输入",result["reason"])
+        self.assertIn("人工使用",result["reason"])
         self.assertEqual(self.sch.get(self.p["id"])["runs"],0)
         self.assertTrue(self.sch.get(self.p["id"])["enabled"])
+        provider.complete.assert_not_called();submit.assert_not_called()
+
+    def test_one_touch_waits_short_without_consuming_task_budget(self):
+        from phoneflow.device.commands import PhoneOwnerObserve
+        self.enable()
+        provider=Mock()
+        now=self.sch.clock()
+        with patch.object(wechat_watch,"check_ready",return_value=True),patch.object(wechat_watch,"do_phone",side_effect=PhoneOwnerObserve()),patch.object(wechat_watch,"unchanged"),patch.object(wechat_watch,"send_approved") as submit:
+            result=self.sch.tick(lambda _:provider)
+        self.assertEqual(result["outcome"],"device_wait")
+        self.assertIn("短暂停顿",result["reason"])
+        plan=self.sch.get(self.p["id"])
+        self.assertTrue(plan["enabled"]);self.assertEqual(plan["runs"],0)
+        self.assertLessEqual(plan["next"]-now,6)
         provider.complete.assert_not_called();submit.assert_not_called()
 
     def test_two_runs_resume_same_ai_draft_without_another_model_call(self):

@@ -50,6 +50,7 @@ class Phone:
     def layout(self):return next(self.pages)
     def tap(self,*pt):self.taps.append(pt)
     def pause(self,_):pass
+    def require_focus(self,_):pass
 
 class ForwardTests(unittest.TestCase):
     def test_xhs_recent_chip_is_exact_and_deferred(self):
@@ -58,7 +59,7 @@ class ForwardTests(unittest.TestCase):
         wrap=node(strip,X,"Button","[100,1000][280,1300]","test")
         real=node(wrap,X,"ViewGroup","[100,1000][280,1300]",click=True)
         node(real,X,"TextView","[110,1180][270,1240]","test")
-        phone=Phone(confirm("test"))
+        phone=Phone(tree,confirm("test"))
         with patch.object(share_probe,"open_panel",return_value=tree):
             send=f.Forward(SimpleNamespace(phone=phone),"xhs",X).prepare(None,target={"platform":"xhs"},recipient="test")
         self.assertEqual(phone.taps,[])
@@ -93,7 +94,7 @@ class ForwardTests(unittest.TestCase):
             phone=Phone(sheet("跟朋友说点什么吧…"),sheet(actual))
             phone.keyboard_visible=lambda:False
             writes=[]
-            dispatch=f.Forward(SimpleNamespace(phone=phone),"xhs",X).xhs_dispatch((190,1150),"test",note,lambda:writes.append(note))
+            dispatch=f.Forward(SimpleNamespace(phone=phone),"xhs",X).xhs_dispatch(lambda:(190,1150),"test",note,lambda:writes.append(note))
             if actual==note:
                 dispatch()
                 self.assertEqual(phone.taps,[(190,1150),(380,1625),(500,1875)])
@@ -111,13 +112,32 @@ class ForwardTests(unittest.TestCase):
         node(frame,X,"Button","[400,1500][600,1750]","\u79c1\u4fe1\u597d\u53cb")
         with self.assertRaises(TargetUnavailable):f.option(root,X,"\u79c1\u4fe1\u597d\u53cb")
     def test_douyin_click_is_deferred_and_bound_to_exact_row(self):
-        phone=Phone(picker(P,["同名带尾巴","测试联系人"]))
+        phone=Phone(picker(P,["同名带尾巴","测试联系人"]),picker(P,["同名带尾巴","测试联系人"]))
         adapter=f.Forward(SimpleNamespace(phone=phone),"douyin",P)
         with patch.object(share_probe,"open_panel",return_value=panel(P)):
             send=adapter.prepare(None,target={"platform":"douyin"},recipient="测试联系人")
         self.assertEqual(phone.taps,[(200,1625)])
         send()
         self.assertEqual(phone.taps,[(200,1625),(885,755)])
+    def test_reordered_douyin_picker_uses_fresh_exact_recipient(self):
+        initial=picker(P,["测试联系人","其他人"])
+        moved=picker(P,["其他人","测试联系人"])
+        phone=Phone(initial,moved)
+        with patch.object(share_probe,"open_panel",return_value=panel(P)):
+            dispatch=f.Forward(SimpleNamespace(phone=phone),"douyin",P).prepare(None,target={"platform":"douyin"},recipient="测试联系人")
+        dispatch()
+        self.assertEqual(phone.taps,[(200,1625),(885,755)])
+
+    def test_replaced_or_duplicate_picker_never_uses_old_position(self):
+        for pkg,platform in ((P,"douyin"),(X,"xhs")):
+            for names in (["其他人"],["测试联系人","测试联系人"]):
+                with self.subTest(platform=platform,names=names):
+                    phone=Phone(picker(pkg,["测试联系人"]),picker(pkg,names))
+                    with patch.object(share_probe,"open_panel",return_value=panel(pkg)):
+                        dispatch=f.Forward(SimpleNamespace(phone=phone),platform,pkg).prepare(None,target={"platform":platform},recipient="测试联系人")
+                    with self.assertRaises(TargetUnavailable):dispatch()
+                    self.assertEqual(phone.taps,[(200,1625)])
+
     def test_search_and_duplicates_not_clickable(self):
         phone=Phone(picker(P,["无匹配"]),picker(P,["测试联系人","测试联系人"]))
         adapter=f.Forward(SimpleNamespace(phone=phone),"douyin",P)
@@ -126,17 +146,23 @@ class ForwardTests(unittest.TestCase):
                 adapter.prepare(None,target={"platform":"douyin"},recipient="测试联系人")
         self.assertEqual(len(phone.taps),2)
     def test_xhs_no_recipient_tap_before_commit_and_named_dialog(self):
-        phone=Phone(picker(X,["测试联系人"]),confirm("测试联系人"))
+        phone=Phone(picker(X,["测试联系人"]),picker(X,["测试联系人"]),confirm("测试联系人"))
         adapter=f.Forward(SimpleNamespace(phone=phone),"xhs",X)
         with patch.object(share_probe,"open_panel",return_value=panel(X)):
             send=adapter.prepare(None,target={"platform":"xhs"},recipient="测试联系人")
         self.assertEqual(phone.taps,[(200,1625)])
         send()
         self.assertEqual(phone.taps,[(200,1625),(500,580),(675,1125)])
+    def test_named_dialog_with_second_recipient_is_not_single_target(self):
+        root=confirm("测试联系人")
+        dialog=root.find("node").find("node")
+        node(dialog,X,"TextView","[210,840][500,900]","另外一人")
+        with self.assertRaises(TargetUnavailable):f.xhs_confirm(root,X,"测试联系人")
+
     def test_xhs_unknown_wrong_or_unlabelled_confirmation(self):
         for screen in (confirm("其他人"),confirm("测试联系人",heading="其他标题")):
             with self.subTest(screen=screen):
-                phone=Phone(picker(X,["测试联系人"]),screen)
+                phone=Phone(picker(X,["测试联系人"]),picker(X,["测试联系人"]),screen)
                 adapter=f.Forward(SimpleNamespace(phone=phone),"xhs",X)
                 with patch.object(share_probe,"open_panel",return_value=panel(X)):
                     send=adapter.prepare(None,target={"platform":"xhs"},recipient="测试联系人")

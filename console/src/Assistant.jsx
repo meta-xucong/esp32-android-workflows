@@ -1,5 +1,3 @@
-import {Plans} from "./Plans";
-import {Knowledge} from "./Knowledge";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowClockwise, CheckCircle, ChatText, Pause, Play, Sparkle } from "@phosphor-icons/react";
 import { api, platform, time } from "./common";
@@ -9,7 +7,6 @@ const itemLabels = {hold:"需要你补充", drafted:"待看草稿", chosen:"挑�
     candidate:"初步选中", new:"还没看", reserve:"符合要求但超出数量", skip:"这次没选", declined:"不用回复",
     repeated:"同一账号的其他评论", dismissed:"已忽略", seen:"以前已处理", protected:"已有回复记录"};
 const unit = {comment:"条评论",post:"篇作品",message:"条文字消息"};
-const profileFields = {persona:"我的身份",style:"说话风格",rules:"回复时注意",avoid:"不要说的内容",memory:"记住的偏好"};
 const stateOf = task => task.paused ? "已暂停" : phase[task.phase];
 function taskHint(task) {
     if (task.paused || task.phase==="cancelled") return stateOf(task);
@@ -24,18 +21,6 @@ export function Introduction() {
         <p>比如，想从上次搜到的评论里挑几条回复，就这样说</p>
         <blockquote>用上次搜的“AI 培训”，挑 3 条值得回的评论，帮我写好回复，先别发。</blockquote>
         <p>把“AI 培训”换成你搜过的词。Codex 写好后，这里会自动更新草稿。</p>
-    </section>;
-}
-
-export function Profiles({ profiles }) {
-    return <section className="helper-profiles">
-        <p>告诉 Codex “以后回复简短一点，帮我记住”，下次就会用。说“只这次正式些”，就不会改变平时的写法。</p>
-        {!profiles.length && <h2>还没有保存人设或偏好</h2>}
-        {profiles.map(p => <article key={p.name}>
-            <div className="helper-row"><h2>{p.name}</h2>{p.default && <span className="helper-status">新任务默认用这套</span>}</div>
-            {Object.entries(profileFields).map(([key,label])=>p[key] &&
-                <div key={key}><strong>{label}</strong><p>{p[key]}</p></div>)}
-        </article>)}
     </section>;
 }
 
@@ -178,8 +163,8 @@ export function AllCaughtUp({ saved, open }) {
     </section>;
 }
 
-export function Assistant({requestedId="",readOnly=false,startTab="attention"}={}) {
-    const [tab, choose] = useState(requestedId?"all":startTab);
+export function Assistant({requestedId="",readOnly=false}={}) {
+    const [tab, choose] = useState(requestedId?"all":"attention");
     const [offset, setOffset] = useState(0);
     const [cursor, navigate] = useState(()=>({...start,id:requestedId}));
     const [tick, refresh] = useState(0);
@@ -191,13 +176,9 @@ export function Assistant({requestedId="",readOnly=false,startTab="attention"}={
     const editingRef=useRef(new Set());
     const [editCount,setEditCount]=useState(0);
     const onEditing=useCallback((number,value)=>{if(value)editingRef.current.add(number);else editingRef.current.delete(number);setEditCount(editingRef.current.size);},[]);
-    const profiles = tab==="profiles";
-    const knowledge = tab==="knowledge"&&!readOnly;
-    const plans = tab==="plans"&&!readOnly;
-    useEffect(()=>{if(readOnly&&["knowledge","plans"].includes(tab)){choose("all");setOffset(0);navigate({...start,id:requestedId});}},[readOnly,tab,requestedId]);
+
     useEffect(()=>{
         let disposed = false, timer, reading=false;
-        if(knowledge||plans)return;
         async function load() {
             if(readOnly){
                 const id=requestedId;
@@ -208,7 +189,6 @@ export function Assistant({requestedId="",readOnly=false,startTab="attention"}={
                 const task=state?await api("assistant?"+new URLSearchParams({id,offline:"1",state,after})):first;
                 return {list:[first],task,state,after,more:false};
             }
-            if (profiles) return await api("assistant?view=profiles");
             const index = await api("assistant?view="+tab+"&offset="+offset);
             let list = index.jobs;
             let match = list.find(t=>t.id===cursor.id);
@@ -272,11 +252,9 @@ export function Assistant({requestedId="",readOnly=false,startTab="attention"}={
             </p>
             <nav className="helper-tabs" aria-label="助手内容">
                 {[["attention","待我处理"],["all","所有记录"],["kept","已保存草稿"]].filter(([k])=>!readOnly||k==="all").map(([k,label])=><button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}
-                {!readOnly&&<details className="helper-advanced" open={profiles||knowledge||plans?true:undefined}><summary>AI 设置</summary>{[["profiles","人设与偏好"],["knowledge","业务资料"],["plans","独立 AI 计划"]].map(([k,label])=><button key={k} disabled={busy||!!editCount} aria-pressed={k===tab} onClick={()=>switchTab(k)}>{label}</button>)}</details>}
             </nav>
             {error && <p className="helper-question" role="alert">{error}</p>}
-            {plans ? <Plans refreshKey={tick}/> : knowledge ? <Knowledge refreshKey={tick}/> : !data ? !error && <p role="status">正在查找电脑上的记录…</p> :
-                profiles ? <Profiles profiles={data.profiles}/> :
+            {!data ? !error && <p role="status">正在查找电脑上的记录…</p> :
                 !data.list.length ? offset>0 ? <button className="quiet" onClick={()=>switchTab(tab)}>回到最新任务</button> :
                 tab==="kept" ? <section className="helper-empty">
                     <ChatText/><h2>还没有保留的草稿</h2><p>看到满意的回复时，点“保留草稿”，以后就能在这里找到。</p>

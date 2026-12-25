@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -43,3 +43,26 @@ jobs:
             dist/phoneflow-*.zip.sha256
           if-no-files-found: error
           retention-days: 30
+
+  frontend:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - run: npm ci --prefer-offline --no-audit --no-fund
+        working-directory: console
+      - run: npm run test:ux
+        working-directory: console
+      - run: npm run build
+        working-directory: console
+      - run: npm run test:sites
+        working-directory: console
+      - run: npm run test:browser
+        working-directory: console

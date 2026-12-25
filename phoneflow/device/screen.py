@@ -15,7 +15,8 @@ FOCUS = ("dumpsys window </dev/null | grep -m1 'mCurrentFocus=' | "
 
 # The host command line is constant. Read one key per line on stdin and stop on
 # loss of the system lock window. Never put the PIN in a shell command or clipboard.
-KEYS = ("while IFS= read -r key; do case \"$key\" in [0-9]) ;; *) exit 1;; esac; "
+AWAKE_CHECK = "dumpsys power | grep -Eq '^[[:space:]]*mWakefulness=Awake[[:space:]]*$'"
+KEYS = (AWAKE_CHECK + " || exit 1; while IFS= read -r key; do case \"$key\" in [0-9]) ;; *) exit 1;; esac; "
         + BLOCK_SHELL + FOCUS + " || exit 1; "
         "input keyevent KEYCODE_\"$key\" </dev/null || exit 1; done")
 
@@ -72,6 +73,9 @@ def prepare(phone, *, prompted=False):
         phone.key("WAKEUP")
         phone.pause(.45)
         screen = read_screen(phone)
+        if not screen.awake and not screen.obstructed:
+            phone.pause(.55)
+            screen=read_screen(phone)
     if screen.obstructed and not screen.sim_secure:
         # A call or lock-screen transition can temporarily occlude keyguard.
         # Only one read-only settle; a protected/unknown screen is never dismissed.
@@ -85,7 +89,11 @@ def prepare(phone, *, prompted=False):
     return screen
 
 
-def pin_screen(phone, *, require_empty=False, tree=None):
+class _PinScreenSleeping(Exception):
+    """A verified lock screen went to sleep before any credential was sent."""
+
+
+def pin_screen(phone, *, require_empty=False, require_filled=False, tree=None, recover_sleep=False):
     """Never type into an app, notification, SIM prompt or unrecognized lock."""
     if tree is None:
         tree = phone.layout(timeout=6)
@@ -104,52 +112,85 @@ def pin_screen(phone, *, require_empty=False, tree=None):
                           for n in entries):
         return False
     if entries and any(n.get("enabled")=="false" or n.get("focused")=="false" for n in entries):return False
-    if require_empty and any(n.get("text","") for n in entries):return False
+    if require_empty and (not entries or any(n.get("text","") for n in entries)):return False
+    if require_filled and (not entries or not any(n.get("text","") for n in entries)):return False
     screen = read_screen(phone)
+    if recover_sleep and not screen.awake and screen.locked and not screen.obstructed:
+        raise _PinScreenSleeping
     if not screen.awake or not screen.locked or screen.obstructed:
         return False
     phone._send(("shell", "-T", FOCUS))
     return True
 
 
+def _recognize_pin_once(phone, *, require_empty=False):
+    """Check only the known Android/Huawei system lock UI."""
+    tree = phone.layout(timeout=6)
+    found = pin_screen(phone, require_empty=require_empty, tree=tree, recover_sleep=require_empty)
+    if found or not require_empty:
+        return found
+    # Huawei can show a wallpaper panel before its system PIN entry.
+    panels = [n for n in tree.iter("node") if n.get("package") == "com.android.systemui" and
+              n.get("resource-id", "").endswith("/keyguard_lock_screen_panel")]
+    ids = {n.get("resource-id", "").split("/")[-1] for n in tree.iter("node")
+           if n.get("package") == "com.android.systemui"}
+    if len(panels) != 1 or "hw_keyguard_bottom_area" not in ids:
+        # ZTE can return to its system wallpaper between challenge and input.
+        # Only a known lock container qualifies; never navigate an arbitrary UI.
+        if "keyguard_root_view" in ids and not any("pin" in n.lower() or "puk" in n.lower() or "password" in n.lower() for n in ids):
+            state=read_screen(phone)
+            if state.locked and not state.obstructed:
+                raise _PinScreenSleeping
+        return False
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", panels[0].get("bounds", ""))
+    state = read_screen(phone)
+    if bounds and not state.awake and state.locked and not state.obstructed:
+        raise _PinScreenSleeping
+    if not bounds or not state.awake or not state.locked or state.obstructed:
+        return False
+    x1, y1, x2, y2 = map(int, bounds.groups())
+    if x2 <= x1 or y2 <= y1:
+        return False
+    phone.guard_call(force=True)
+    x = (x1 + x2) // 2
+    phone.swipe(x, y1 + int((y2-y1)*.96), x, y1 + int((y2-y1)*.30), 550)
+    phone.pause(.4)
+    return pin_screen(phone, require_empty=True, recover_sleep=True)
+
+
 def recognize_pin_screen(phone, *, require_empty=False):
-    """One read-only recovery before any digits are sent; never retry credential entry."""
+    """At most one normal wake/reveal retry, strictly before entering credentials."""
     try:
-        tree = phone.layout(timeout=6)
-        found = pin_screen(phone, require_empty=require_empty, tree=tree)
-        if found or not require_empty:
-            return found
-        # Huawei can show a wallpaper panel before its system PIN entry.
-        panels = [n for n in tree.iter("node") if n.get("package") == "com.android.systemui" and
-                  n.get("resource-id", "").endswith("/keyguard_lock_screen_panel")]
-        ids = {n.get("resource-id", "").split("/")[-1] for n in tree.iter("node")
-               if n.get("package") == "com.android.systemui"}
-        if len(panels) != 1 or "hw_keyguard_bottom_area" not in ids:
-            return False
-        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", panels[0].get("bounds", ""))
-        state = read_screen(phone)
-        if not bounds or not state.awake or not state.locked or state.obstructed:
-            return False
-        x1, y1, x2, y2 = map(int, bounds.groups())
-        if x2 <= x1 or y2 <= y1:
-            return False
-        phone.guard_call(force=True)
-        x = (x1 + x2) // 2
-        phone.swipe(x, y1 + int((y2-y1)*.96), x, y1 + int((y2-y1)*.30), 550)
-        phone.pause(.4)
-        return pin_screen(phone, require_empty=True)
-    except CommandTimeout:
+        return _recognize_pin_once(phone, require_empty=require_empty)
+    except (_PinScreenSleeping, CommandTimeout):
         state=prepare(phone)
         if not state.awake or not state.locked or state.obstructed:
             return False
-        return pin_screen(phone, require_empty=require_empty)
+        # Fresh tree, not the original coordinates or stale PIN field.
+        try:return _recognize_pin_once(phone, require_empty=require_empty)
+        except _PinScreenSleeping:return False
 
 
-def enter_pin(phone, pin, *, on_attempt=None):
+def _confirm_ready(phone, initial=None):
+    """Give Android an opportunity to finish animating after credential entry.
+    Never wake, dismiss, type or resend after a possibly submitted password.
+    """
+    state=initial if initial is not None else read_screen(phone)
+    for _ in range(2):
+        if state.status=="ready":return True
+        if not state.awake or state.obstructed:return False
+        phone.pause(.45)
+        state=read_screen(phone)
+    return state.status=="ready"
+
+def enter_pin(phone, pin, *, on_attempt=None, on_stage=None):
     """Try just once, then require a positive unlocked, awake state."""
+    stage=on_stage or (lambda _:None)
+    stage("recognize_pin")
     if not re.fullmatch(r"[0-9]{4,16}", pin) or not recognize_pin_screen(phone, require_empty=True):
         return False
     phone.guard_call(force=True)
+    stage("credential_input")
     if on_attempt is not None:on_attempt()
     try:phone._send(("shell", "-T", KEYS), stdin=("\n".join(pin) + "\n").encode("ascii"))
     except CommandError:
@@ -157,13 +198,19 @@ def enter_pin(phone, pin, *, on_attempt=None):
         # never submit or retry the remaining digits.
         phone.guard_call(force=True)
         raise
+    stage("verify_unlock")
     phone.pause(.55)
     screen = read_screen(phone)
     if screen.status == "ready":
         return True  # Some phones auto-confirm. Don't press Enter in the next app.
-    if not screen.locked or not pin_screen(phone):
-        return False
+    if not screen.awake or screen.obstructed: return False
+    # An empty PIN field after auto-confirm can be a rejected password or a
+    # transitioning screen. Never issue an additional Enter in either case.
+    if not screen.locked or not pin_screen(phone, require_filled=True):
+        return _confirm_ready(phone, screen)
     phone.guard_call(force=True)
-    phone._send(("shell", "-T", BLOCK_SHELL + FOCUS + " && input keyevent KEYCODE_ENTER"))
+    stage("confirm_pin")
+    phone._send(("shell", "-T", BLOCK_SHELL + AWAKE_CHECK + " && " + FOCUS + " && input keyevent KEYCODE_ENTER"))
     phone.pause(.65)
-    return read_screen(phone).status == "ready"
+    stage("verify_unlock")
+    return _confirm_ready(phone)

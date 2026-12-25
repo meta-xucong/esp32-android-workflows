@@ -1,0 +1,150 @@
+/* M48: use the approved Spectrum artwork without restoring the obsolete UI.
+   All task controls, selected-device state and advanced-menu paths remain M47. */
+:root:not([data-theme=light]){
+  --glass:#0d192be8;--subtle:#0a192c;--selected:#183555;
+}
+.simple-console .top .theme-toggle{display:grid;place-items:center;flex:none;min-width:2.5rem;min-height:2.5rem;margin-left:.1rem;color:var(--soft)}
+.simple-console .top .theme-toggle:focus-visible{outline:2px solid var(--focus)}
+.simple-console .top .connection-chip{margin-left:auto}
+.simple-console .simple-home{padding-top:0}
+.simple-home .command-hero{min-height:clamp(180px,17.8vw,245px);padding:1.4rem 0;overflow:hidden}
+.simple-home .command-hero .hero-copy{margin:0;padding:0;min-height:0;max-width:57%;pointer-events:none}
+.simple-home .command-hero .hero-copy h1{font-size:clamp(1.85rem,3.7vw,3.1rem);line-height:1.24;max-width:none}
+.simple-home .command-hero .hero-copy p{max-width:94%;font-size:clamp(.88rem,1.35vw,1.02rem);margin-top:.55rem}
+.simple-home .hero-atmosphere{inset:0;max-width:100%;width:100%}
+.simple-home .chip-scene{width:65%;right:0}
+.simple-home .chip-plate{background-position:50% 40%}
+.simple-home .motion-toggle{bottom:.7rem;right:.5rem}
+.simple-home .simple-choices{grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(.6rem,1.4vw,1.1rem);margin-bottom:.8rem}
+.simple-home .simple-app{overflow:hidden;min-width:0}
+.simple-home .simple-app .simple-app-copy{min-width:0}
+.simple-home .simple-app .start-label{min-width:0}
+:root:not([data-theme=light]) .simple-console .simple-home .simple-app{display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:.65rem;min-height:clamp(142px,13vw,176px);padding:1.05rem}
+:root:not([data-theme=light]) .simple-home .simple-app-copy{max-width:62%;gap:.4rem}
+:root:not([data-theme=light]) .simple-home .simple-app-copy strong{font-size:1.32rem}
+:root:not([data-theme=light]) .simple-home .simple-app-copy>span{font-size:.88rem;line-height:1.53;display:block;color:var(--soft)}
+:root:not([data-theme=light]) .simple-home .start-label{color:var(--task-accent);font-size:.91rem;white-space:nowrap}
+:root:not([data-theme=light]) .simple-home .app-glass{width:36%;right:2.5%;z-index:0;opacity:1}
+:root:not([data-theme=light]) .simple-home .douyin .app-glass{width:41%;right:1.1%}
+:root:not([data-theme=light]) .simple-home .simple-app:disabled{background:linear-gradient(135deg,#112036,#0b1526);border-color:#30445c;opacity:.83;box-shadow:none;color:var(--muted)}
+:root:not([data-theme=light]) .simple-home .simple-app:disabled .app-glass{opacity:.6;filter:grayscale(.33)}
+:root:not([data-theme=light]) .simple-home .simple-app:disabled :is(.simple-app-copy strong,.simple-app-copy>span,.start-label){color:var(--muted)}
+:root:not([data-theme=light]) .simple-home .simple-app:disabled .app-glass{transform:translateY(-50%)}
+@scope (:root:not([data-theme=light])) {
+  .remote-device-picker{background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
+  .remote-device-heading h2,.simple-home .remote-actions-title{color:var(--ink)}
+  .remote-device-heading small,.remote-device-option small{color:var(--muted)}
+  .remote-device-option{background:#0c192b;color:var(--ink);border-color:var(--edge)}
+  .remote-device-option>svg{color:var(--blue)}
+  .remote-device-option:hover{background:#132d46;border-color:#4b85af}
+  .remote-device-option[aria-pressed=true]{background:linear-gradient(135deg,#15395a,#0d2238);border-color:var(--blue);box-shadow:inset 0 0 0 1px #72dbff77}
+  .remote-selected{color:var(--blue)}
+  .remote-device-note,.remote-status-note{color:var(--warn)}
+  .simple-console .remote-advanced{background:var(--panel);border-color:var(--line)}
+  .ai-settings-tabs button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--edge)}
+  .ai-error{border-color:#7b4051;color:var(--bad)}
+  .ai-settings-page .device-ai-settings{background:var(--panel);border-color:var(--line);color:var(--ink)}
+  .ai-settings-page .ai-setting-field,.ai-settings-page .ai-inline-confirm{color:var(--soft)}
+  .remote-app-actions button:not(.primary){color:var(--ink)}
+}
+@media(max-width:850px){
+ .simple-home .simple-choices{grid-template-columns:1fr}
+ :root:not([data-theme=light]) .simple-console .simple-home .simple-app{display:grid;grid-template-columns:minmax(0,1fr) auto;justify-content:normal;align-items:center;gap:.45rem;min-height:94px;padding:.85rem .95rem .85rem 6.2rem}
+ :root:not([data-theme=light]) .simple-home .simple-app-copy{max-width:none}
+ :root:not([data-theme=light]) .simple-home .simple-app-copy strong{font-size:1.2rem}
+ :root:not([data-theme=light]) .simple-home .app-glass{width:4.9rem;right:auto;left:.8rem}
+ :root:not([data-theme=light]) .simple-home .douyin .app-glass{width:5.4rem;right:auto;left:.65rem}
+ .simple-home .command-hero{min-height:174px}
+ .simple-home .command-hero .hero-copy{max-width:55%}
+ .simple-home .chip-scene{width:67%;right:-4%}
+}
+@media(max-width:540px){
+ .simple-console .top,.simple-console .top:not(:has(.settings-button)){display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.45rem .35rem;height:auto;min-height:3rem;padding:.45rem .7rem}
+ .simple-console .top .brand{grid-column:1;font-size:1rem;margin:0;min-width:0}
+ .simple-console .top .connection-chip,.simple-console .top:not(:has(.settings-button)) .connection-chip{grid-column:2;max-width:min(45vw,11rem);margin:0;min-height:2.5rem;order:0}
+ .simple-console .top .theme-toggle{grid-column:3;min-width:2.4rem;margin:0}
+ .simple-console .top nav,.simple-console .top:not(:has(.settings-button)) nav{grid-row:2;grid-column:1 / -1;order:0;width:100%;margin:0;height:auto;min-width:0}
+ .simple-console .top:has(.settings-button) nav{grid-column:1 / 3}
+ .simple-console .top .settings-button{grid-row:2;grid-column:3;width:auto;margin:0;padding:.45rem .4rem;white-space:nowrap;font-size:.78rem}
+ .simple-console .simple-home{padding:.5rem .8rem 1rem}
+ .simple-home .command-hero{min-height:148px}
+ .simple-home .command-hero .hero-copy{max-width:63%}
+ .simple-home .command-hero .hero-copy h1{font-size:clamp(20px,5.6vw,28px);white-space:normal}
+ .simple-home .command-hero .hero-copy p{font-size:12.5px;max-width:91%;line-height:1.5}
+ .simple-home .hero-kicker{margin-bottom:.45rem}
+ .simple-home .chip-scene{width:62%;right:-5%}
+ .simple-home .motion-toggle{bottom:.4rem;right:.25rem}
+ :root:not([data-theme=light]) .simple-console .simple-home .simple-app{padding:.68rem .68rem .68rem 4.65rem;min-height:92px;grid-template-columns:minmax(0,1fr);gap:.3rem}
+ :root:not([data-theme=light]) .simple-home .simple-app-copy strong{font-size:1.13rem}
+ :root:not([data-theme=light]) .simple-home .simple-app-copy>span{font-size:13px;line-height:1.4}
+ :root:not([data-theme=light]) .simple-home .start-label{font-size:.82rem;grid-column:1}
+ :root:not([data-theme=light]) .simple-home .app-glass{width:3.9rem;left:.45rem}
+ :root:not([data-theme=light]) .simple-home .douyin .app-glass{width:4.25rem;left:.34rem}
+}
+@media(max-width:365px){
+ .simple-console .top .brand{font-size:0}
+ .simple-console .top .brand img{width:1.9rem}
+ .simple-console .top .settings-button svg{display:none}
+}
+[data-motion=paused] .simple-home .hero-copy h1{animation:none}
+[data-motion=paused] .simple-home .app-glass{transition:none}
+
+
+/* Visual QA: prevent the dark header palette and accent from bleeding into
+   daylight, keep card calls-to-action on their own text side. */
+:root[data-theme=light] .simple-console .brand{color:#173653;border-color:#d6e1ed}
+:root[data-theme=light] .simple-console .simple-home .simple-app.douyin{--task-accent:#1769b3}
+:root[data-theme=light] .simple-console .simple-home .simple-app.xhs{--task-accent:#af3c58}
+:root[data-theme=light] .simple-console .simple-home .simple-app.wechat{--task-accent:#187955}
+:root[data-theme=light] .simple-console .simple-home .simple-app-copy strong{color:#1c3148}
+:root[data-theme=light] .simple-console .simple-home .simple-app .start-label{color:var(--task-accent)}
+:root[data-theme=light] .simple-console .simple-home .simple-app:disabled .start-label{color:#5a6f84}
+:root[data-theme=light] .simple-console .connection-chip .connection-dot.connected{background:#1d9864;box-shadow:none}
+:root[data-theme=light] .simple-console .top nav button[aria-current]::after{background:#257cc6}
+:root:not([data-theme=light]) .simple-home .simple-app .start-label{align-self:flex-start;margin:0;justify-self:start}
+:root:not([data-theme=light]) .simple-home .simple-app .app-glass{top:47%}
+:root:not([data-theme=light]) .simple-app:not(:disabled):is(:hover,:focus-visible) .app-glass{transform:translateY(-54%) scale(1.075) rotate(-4deg)}
+@media(min-width:1000px){
+ :root[data-theme=light] .simple-console .simple-home .simple-choices{grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+ :root[data-theme=light] .simple-console .simple-home .simple-app{display:grid;grid-template-columns:2.7rem minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;gap:.5rem .65rem;min-height:8.6rem;padding:1rem}
+ :root[data-theme=light] .simple-console .simple-home .simple-app .start-label{grid-column:2;justify-self:start;align-self:end}
+}
+@media(max-width:850px){
+ :root:not([data-theme=light]) .simple-home .simple-app .app-glass{top:50%}
+}
+[data-motion=paused] :root:not([data-theme=light]) .simple-home .simple-app .app-glass,
+[data-motion=paused] .simple-home .app-glass{transform:translateY(-50%)!important}
+
+/* M49 one-switch WeChat customer service. No operation controls in the log. */
+.wx-service-page{max-width:70rem}
+.wx-service-card,.wx-service-log{margin-top:1rem;padding:1rem;border:1px solid var(--line);border-radius:.9rem;min-width:0}
+.wx-service-head{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.wx-service-head h2{margin:0;font-size:1.38rem}
+.wx-service-head p{display:flex;align-items:center;gap:.44rem;margin:.3rem 0 .7rem;color:var(--muted)}
+.wx-service-dot{width:8px;height:8px;border-radius:100%;background:var(--muted);display:inline-block}
+.wx-service-dot.on{background:var(--good);box-shadow:0 0 10px var(--good)}
+.wx-service-switch{width:4rem;height:2.3rem;min-height:2.3rem;border-radius:2rem;border:1px solid var(--edge);background:var(--subtle);padding:.25rem;flex:none;display:flex;align-items:center;transition:background .2s,border-color .2s}
+.wx-service-switch span{width:1.72rem;height:1.72rem;border-radius:100%;background:#aebdd1;box-shadow:0 2px 8px #0002;transition:transform .2s}
+.wx-service-switch[aria-checked=true]{background:var(--good);border-color:var(--good)}
+.wx-service-switch[aria-checked=true] span{background:white;transform:translateX(1.62rem)}
+.wx-service-switch:disabled{opacity:.55;cursor:not-allowed}
+.wx-service-scope{color:var(--ink);overflow-wrap:anywhere;font-size:.93rem}
+.wx-service-result{border-top:1px solid var(--line);padding-top:.85rem;margin-top:.8rem}
+.wx-service-result p{margin:.35rem 0;color:var(--soft)}
+.wx-service-log .section-head{margin:0 0 .75rem}
+.wx-event-list{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
+.wx-event-list li{border:1px solid var(--line);background:var(--subtle);border-radius:.7rem;padding:.7rem .85rem;overflow-wrap:anywhere}
+.wx-event-list header{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;color:var(--soft)}
+.wx-event-list header time{margin-left:auto;color:var(--muted);font-size:.78rem}
+.wx-event-read{color:var(--blue)}
+.wx-event-messages p,.wx-event-text{color:var(--ink);white-space:pre-wrap;margin:.45rem 0 0;line-height:1.55}
+.wx-scope-option{display:flex;align-items:center;gap:.65rem;min-height:44px;margin:.25rem 0;color:var(--ink)}
+.wx-scope-option input{width:auto;min-width:1rem;height:1rem}
+@media(prefers-reduced-motion:reduce){.wx-service-switch,.wx-service-switch span{transition:none}}
+
+.mobile-service-platforms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+.mobile-service-option{min-width:0;display:flex;flex-direction:column;gap:4px}
+.mobile-service-option>button:not(.text-btn){display:grid;gap:3px;min-width:0;padding:9px 7px;border:1px solid var(--line,#d7dfe9);border-radius:12px;background:none;text-align:center;color:inherit}
+.mobile-service-option>button[aria-pressed="true"]{border-color:#569cff;background:rgba(83,151,242,.12)}
+.mobile-service-option>button small{font-size:.75rem;line-height:1.25;overflow-wrap:anywhere;opacity:.8}
+.mobile-service-option>button.text-btn{padding:2px 0;text-align:center}

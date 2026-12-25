@@ -86,7 +86,16 @@ def media_regions(w,h,lines,data):
             format_marker=bool(name and any(t.strip().upper()==name.rsplit(".",1)[-1].upper() for t in card_words))
             color_score=sum(value for _,value in group)/len(group)
             if (name and (size_marker or format_marker)) or file_marker and color_score<.35:kind="file"
-            elif color_score>=.35:kind="image"
+            elif color_score>=.35:
+                duration=meta.video_marker(w,h,data,side,top,bottom,lines)
+                if duration is None:
+                    next_avatar=min((a for a,b in spans if a>bottom),default=None)
+                    tail=meta.video_tail(w,h,data,side,top,bottom,lines,next_avatar)
+                    if tail is not None:bottom,duration=tail
+                # Strong visible play-ring candidate can be selected for a
+                # native player observation even when the printed duration is
+                # unreadable. Unknown duration stays unknown until actual clock.
+                kind="video" if duration is not None or meta.video_play_ring(w,h,data,side,top,bottom) else "image"
             else:continue
             regions.append((side,top,bottom,kind))
     return regions
@@ -198,6 +207,10 @@ def extract(w,h,lines,data,limit=20,*,with_regions=False):
                 words=[t for t,(x,y) in lines if top<=y<=bottom and ((.13*w<x<.77*w) if side=="customer" else (.23*w<x<.87*w))]
                 name=meta.filename(words)
                 if name:row["filename"]=name
+            elif kind=="video":
+                duration=meta.video_marker(w,h,data,side,top,bottom,lines)
+                if duration is not None:row["duration_seconds"]=duration
+                elif meta.video_play_ring(w,h,data,side,top,bottom):row["video_hint"]="play_ring"
             rows.append(row)
             continue
         values=grouped.get((side,top,bottom))
@@ -385,7 +398,7 @@ def ime_preflight(phone,settings=None,target=None):
     if phone.focused_component(PKG)!=instance or visible() is not False:raise PhoneOwnerActive
 
 
-def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view=None,prefer_search=False,stay=False,verify_unread=False):
+def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view=None,prefer_search=False,stay=False,verify_unread=False,list_only=False):
     ime_preflight(phone,settings,name)
     from ..device.windows_ocr import locations,pixels
     def screenshot():
@@ -482,7 +495,13 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
                 except LayoutUnavailable:
                     if attempt==1:raise
         def find_on_view():
-            button(ocr(png,(0,.89,1,.11)),w,h)
+            if list_only:
+                from .wechat_inbox_visual import verified_list_point
+                verified_list_point(w,h,data,lambda region:ocr(png,region))
+            else:button(ocr(png,(0,.89,1,.11)),w,h,lambda region:ocr(png,region))
+            if list_only:
+                rows=[row for region in REGIONS for lang in ("en-US","zh-Hans-CN") for row in ocr(png,region,lang)]
+                return select_point(name,rows,lambda reg,lang:ocr(png,reg,lang),w,h)
             for region in REGIONS:
                 rows=ocr(png,region,"en-US")+ocr(png,region,"zh-Hans-CN")
                 pt=select_point(name,rows,lambda reg,lang:ocr(png,reg,lang),w,h)
@@ -490,17 +509,29 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
             return None
         pt=find_on_view()
         if pt is None and not prefer_search:
-            # A returning conversation can lose its unread badge and be off-screen.
-            # Search known list viewports before using an IME-dependent search field.
-            for direction in (1,1,1,-1,-1,-1,-1):
-                phone.require_focus(PKG,activity="LauncherUI")
-                start,end=(round(h*.31),round(h*.76)) if direction==1 else (round(h*.76),round(h*.31))
-                phone.swipe(w//2,start,w//2,end,430)
-                phone.pause(.6)
+            # A prior navigation can leave the desired row outside the viewport.
+            # On visual list-only devices there is no trustworthy scroll offset;
+            # a pull towards newer rows at top opens the mini-program drawer.
+            # Try one native unread-list jump, then scan only older rows.
+            from .wechat_inbox_visual import jump_unread_list,viewport_marker,same_viewport,older_list_swipe,verified_list_point
+            point=(verified_list_point(w,h,data,lambda reg:ocr(png,reg)) if list_only
+                  else button(ocr(png,(0,.89,1,.11)),w,h,lambda reg:ocr(png,reg)))
+            if list_only and ctx.control.remaining()>=12:
+                jump_unread_list(phone,point)
+                png,w,h,data=confirmed_list(*screenshot())
+                pt=find_on_view()
+            seen=[viewport_marker(w,h,data)]
+            for _ in range(0 if pt is not None else 10 if list_only else 4):
+                if ctx.control.remaining()<12:break
+                older_list_swipe(phone,w,h)
                 png,w,h,data=confirmed_list(*screenshot())
                 pt=find_on_view()
                 if pt is not None:break
+                marker=viewport_marker(w,h,data)
+                if any(same_viewport(old,marker) for old in seen):break
+                seen.append(marker)
         if pt is None:
+            if list_only:raise LayoutUnavailable
             # Reuse exact configured contact search rather than tapping a stale row.
             if not settings or settings.get("search_mode")!="windows_ocr":raise LayoutUnavailable
             from .wechat_dialog import Handset,locate
@@ -539,6 +570,15 @@ def read(phone,ctx,launch,account,name,settings=None,*,max_screens=3,latest_view
         if ctx.control.remaining()<12:return None
         try:
             phone.require_focus(PKG)
+            current_user,current_activity=phone.focused_component(PKG)
+            if expected is not None and current_user!=expected:
+                restorable=False;return None
+            if current_activity not in CHAT_ACTIVITIES:
+                # Some Android versions embed both list and chat in LauncherUI.
+                # A downward history swipe is safe only on the exact verified
+                # chat, never if that same host has already returned to list.
+                if current_activity!=b"com.tencent.mm.ui.LauncherUI" or not title(screenshot()[0]):
+                    restorable=False;return None
             phone.swipe(w//2,round(h*.34),w//2,round(h*.76),600)
             swipes+=1
             phone.pause(.65)

@@ -177,9 +177,13 @@ class PublicInteractionTests(unittest.TestCase):
     def test_reference_change_disables_public_draft(self):
         from phoneflow.assistant import knowledge as k
         body,_=self.sample("xhs")
-        doc=k.stage(self.work,"销售","报价","确认表",facts=[{"key":"A款","value":"100"}])
+        doc=k.stage(self.work,"销售","报价","确认表",facts=[{"key":"A款","value":"100"}],public_allowed=True)
         k.change(self.work,"销售",doc["id"],"confirm")
-        found=k.operation(self.work,"lookup",{"scope":"销售","question":"A款"})
+        from phoneflow.assistant import reply_context
+        from phoneflow.console.ai_settings import settings
+        old=reply_context.for_alias(self.app,body["device"])
+        reply_context.bind(self.work,settings(self.app,body["device"]),profile_name=old["profile_name"],knowledge_scope="销售",expected_revision=old["revision"])
+        found=k.operation(self.work,"lookup",{"scope":"销售","question":"A款","audience":"public"})
         entry=interaction.save(self.app,{**body,"revision":None,"text":"A款100元","knowledge_refs":[found["reference"]]})
         self.assertFalse(entry["knowledge_stale"])
         k.change(self.work,"销售",doc["id"],"withdraw")

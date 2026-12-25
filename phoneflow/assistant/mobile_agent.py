@@ -1,0 +1,265 @@
+"""M52 finite social Agent plans: draft by default, explicit scoped grants for sends."""
+from pathlib import Path
+from types import SimpleNamespace
+import json
+import sqlite3
+
+from . import agent_cycle, model, reply_context
+from .scheduler import ScopeChanged,Cancelled,DEVICE_WAIT_REASONS
+from .. import live, runtime, social_private_once as social
+
+SOCIAL=("douyin","xhs")
+PLATFORMS=(*SOCIAL,"wechat")
+SCHEDULE=("start","end","duration_seconds","activated_at","interval_seconds","window_start","window_end",
+          "offset_minutes","max_runs","max_items","max_calls","seconds","model","session_unlock")
+
+
+def snapshot(work,config,alias,platforms):
+    settings,_,_=live.binding(Path(config),alias)
+    binding=settings["_binding"]
+    if not binding.get("stable"):raise ScopeChanged("physical binding required")
+    contacts={}
+    wx_spec=None
+    for platform in platforms:
+        if platform=="wechat":
+            from . import wechat_watch
+            wx_spec,_=wechat_watch.make_spec(work,config,alias,None,customer_service=True,agent_mode=True)
+            if wx_spec["reply_binding"]!=reply_context.resolve(work,settings):raise ScopeChanged("WeChat persona changed")
+            contacts[platform]=[[wx_spec["account"],name,name,0,False] for name in wx_spec["names"]]
+            continue
+        contacts[platform]=sorted([[c.account,c.contact,c.name,c.epoch,c.test] for c in
+            social.contacts(work,platform,binding) if c.enabled and not c.held])
+        if not contacts[platform]:raise ScopeChanged("no authorized native contacts")
+    return {"binding":binding,"physical_key":settings["_lock_key"],"reply_binding":reply_context.resolve(work,settings),
+            "contacts":contacts,**({"wechat":wx_spec} if wx_spec is not None else {})}
+
+
+def make_spec(work,config,alias,platforms,auto=None):
+    if not isinstance(platforms,(list,tuple)) or not platforms or any(not isinstance(p,str) or p not in PLATFORMS for p in platforms):
+        raise ValueError("select a supported messaging platform")
+    platforms=list(dict.fromkeys(platforms))
+    config=str(Path(config).resolve())
+    bound=snapshot(work,config,alias,platforms)
+    task={"kind":"mobile_agent","task":None,"name":"社交 AI 拟稿","mode":"adb","device":alias,
+          "config":config,"identity":bound["binding"]["device_id"],"platforms":platforms,
+          "bound":bound}
+    if "wechat" in platforms:
+        task["wake_on_due"]=True
+        task["name"]="手机 AI 拟稿"
+    if auto is not None:
+        task["auto"]=normalize_auto(bound,auto)
+        task["name"]="手机 AI 智能回复" if "wechat" in platforms else "社交 AI 智能回复"
+    return task,"mobile-agent/"+bound["physical_key"]
+
+
+def project_wechat(parent):
+    """A canonical sub-view, never a second plan or a second allowance."""
+    spec=parent["spec"]
+    if spec.get("kind")!="mobile_agent" or "wechat" not in spec["platforms"]:raise ScopeChanged()
+    wx={**spec["bound"]["wechat"],**{k:spec[k] for k in SCHEDULE if k in spec},"wake_on_due":True}
+    auto=spec.get("auto")
+    if auto:
+        targets=[n for n in wx["names"] if target_key("wechat",wx["account"],n) in auto["targets"]]
+        if targets:
+            wx["auto"]={"mode":"dynamic","targets":targets,"policy":auto["policy"],"max_sends":auto["max_sends"]}
+    return {"id":parent["id"],"plan":parent["plan"],"epoch":parent["epoch"],"spec":wx,"parent_spec":spec}
+
+
+def projection_matches(run,saved):
+    """Only an exact derived sub-view of this persisted, live parent is accepted."""
+    try:
+        if "parent_spec" not in run:return run["spec"]==saved
+        if run["parent_spec"]!=saved:return False
+        canonical=project_wechat({**run,"spec":saved})
+        return run==canonical
+    except (KeyError,ValueError,TypeError,ScopeChanged):return False
+
+
+def ledger_target(run,target):
+    if "parent_spec" not in run:return target
+    spec=run["spec"]
+    if spec.get("kind")!="wechat" or target not in spec["names"]:raise ScopeChanged()
+    return target_key("wechat",spec["account"],target)
+
+
+def target_key(platform,account,contact):
+    return json.dumps([platform,account,contact],ensure_ascii=False,separators=(",",":"))
+
+
+def normalize_auto(bound,auto):
+    if not isinstance(auto,dict) or set(auto)!={"targets","policy","max_sends"}:
+        raise ValueError("explicit automatic scope required")
+    targets=auto["targets"];policy=auto["policy"];limit=auto["max_sends"]
+    allowed={target_key(platform,row[0],row[1]) for platform,rows in bound["contacts"].items() for row in rows}
+    if (not isinstance(targets,list) or not targets or any(not isinstance(t,str) or t not in allowed for t in targets)
+            or not isinstance(policy,str) or not policy.strip() or len(policy)>1000
+            or type(limit) is not int or not 1<=limit<=20):
+        raise ValueError("invalid automatic reply scope")
+    return {"mode":"social_dynamic","targets":list(dict.fromkeys(targets)),"policy":policy.strip(),"max_sends":limit}
+
+
+def authorization(run,item):
+    auto=run["spec"].get("auto")
+    target=target_key(item.platform,item.account,item.contact)
+    if not auto or auto.get("mode")!="social_dynamic" or target not in auto["targets"]:
+        return None
+    return {"plan":run["plan"],"epoch":run["epoch"],"target":target,"policy":auto["policy"]}
+
+
+def validate_preview(work,run,target,revision,text,reply_kind,refs,eligible):
+    from . import knowledge
+    from .. import social_media_reply as media
+    spec=run["spec"]
+    if (spec["kind"]!="mobile_agent" or eligible is not True or reply_kind not in {"general","grounded"}
+            or not isinstance(refs,list) or (reply_kind=="grounded" and not refs)
+            or not isinstance(text,str) or not text.strip() or len(text)>500):return False
+    bound=unchanged(work,spec)
+    try:platform,account,contact=json.loads(target)
+    except (TypeError,ValueError):return False
+    if platform not in SOCIAL:return False
+    row=next((x for x in bound["contacts"].get(platform,[]) if x[:2]==[account,contact]),None)
+    if row is None:return False
+    key=(platform,spec["identity"],account,contact)
+    pending=media.get_pending(work,key)
+    if not pending or pending["status"] not in {"needs_review","understood"} or not pending.get("source"):return False
+    if social.source_request_id(key,pending["source"])!=revision:return False
+    try:preview=json.loads(pending["evidence"] or "{}").get("agent_preview",{})
+    except (ValueError,AttributeError):return False
+    if not isinstance(preview,dict):return False
+    auth={"plan":run["plan"],"epoch":run["epoch"],"target":target,"policy":spec["auto"]["policy"]}
+    policy=preview.get("policy") or {}
+    if not isinstance(policy,dict):return False
+    expected=policy.get("policy")
+    if not isinstance(expected,dict):return False
+    if (expected.get("model")!=spec["model"] or expected.get("binding_ai")!=bound["reply_binding"]
+            or expected.get("profile")!=bound["reply_binding"]["profile"]
+            or policy.get("auto")!=auth or policy.get("epoch")!=row[3]
+            or preview.get("auto_eligible") is not True or preview.get("reply_kind")!=reply_kind
+            or preview.get("text")!=text or preview.get("refs")!=refs):
+        return False
+    return knowledge.references_valid(work,refs,scope=bound["reply_binding"].get("knowledge_scope"),audience="private")
+
+
+def fence_available(work,binding,revision):
+    # Existing native publisher fence, never an extra dispatch registry.
+    from .. import ownership
+    from ..publishing import Permit
+    try:
+        permit=Permit(revision,"social-agent-check",{},scope=ownership.enroll(work,binding))
+        return ownership.Fence(work,binding,permit).available()
+    except (PermissionError,OSError,sqlite3.Error):return False
+
+
+def reconcile_grant(scheduler,item):
+    """A real native receipt promotes the matching earlier grant, never a guess."""
+    from .scheduler import database
+    from .. import social_media_reply as media
+    pending=media.get_pending(scheduler.work,item.scope)
+    if not pending or pending["status"] not in {"confirmed","pending"} or not pending.get("source"):return
+    evidence=json.loads(pending["evidence"] or "{}")
+    preview=evidence.get("agent_preview") or {}
+    auth=(preview.get("policy") or {}).get("auto")
+    target=target_key(item.platform,item.account,item.contact)
+    rev=social.source_request_id(item.scope,pending["source"])
+    if (not isinstance(auth,dict) or auth.get("target")!=target or not isinstance(auth.get("plan"),str)
+            or evidence.get("request_id")!=rev or evidence.get("outgoing_text")!=preview.get("text")):
+        return
+    with database(scheduler.work,True) as db:
+        db.execute("UPDATE send_grants SET status='submitted' WHERE plan=? AND target=? AND context_revision=? "
+                   "AND status IN ('reserved','unknown')",(auth["plan"],target,rev))
+
+
+def unchanged(work,spec):
+    try:
+        if (spec.get("kind")!="mobile_agent"
+                or not isinstance(spec.get("platforms"),list)
+                or not spec["platforms"] or any(x not in PLATFORMS for x in spec["platforms"])):
+            raise ScopeChanged()
+        found=snapshot(work,spec["config"],spec["device"],spec["platforms"])
+        auto=spec.get("auto")
+        if auto is not None and (not isinstance(auto,dict) or auto.get("mode")!="social_dynamic"
+                or normalize_auto(found,{k:v for k,v in auto.items() if k!="mode"})!=auto):
+            raise ScopeChanged("automatic reply scope changed")
+        if found!=spec["bound"] or found["binding"]["device_id"]!=spec["identity"]:
+            raise ScopeChanged("device, consent or persona changed")
+        return found
+    except (LookupError,ValueError,OSError,KeyError,live.DeviceNotConfigured) as exc:
+        raise ScopeChanged("mobile plan scope changed") from exc
+
+
+def conflicting(work,spec,existing):
+    if "mobile_agent" not in {spec.get("kind"),existing.get("kind")}:
+        return False
+    if {spec.get("kind"),existing.get("kind")}-{"mobile_agent","wechat"}:
+        return False
+    def physical(s):
+        if s.get("kind")=="mobile_agent":return s["bound"]["physical_key"]
+        return live.binding(Path(s["config"]),s["device"])[0]["_lock_key"]
+    try:return physical(spec)==physical(existing)
+    except (KeyError,ValueError,OSError,live.DeviceNotConfigured):
+        # Legacy synthetic or unavailable configuration cannot be treated as
+        # an independent physical device if the same alias is selected.
+        return spec.get("device")==existing.get("device")
+
+
+def application(work,spec):
+    from ..console.access import Access
+    from ..console.device_unlock import DeviceUnlocks
+    alias=spec["device"]
+    access=Access({alias:(Path(spec["config"]),None)},identities={alias:spec["bound"]["binding"]})
+    access.device_unlocks=DeviceUnlocks(work)
+    return SimpleNamespace(work=work,access=access)
+
+
+def drive(scheduler,run,provider,*,app=None):
+    from ..console.access import AccessError
+    spec=run["spec"]
+    frozen=unchanged(scheduler.work,spec)
+    o=agent_cycle.Occurrence(scheduler,run,provider)
+    app=app if app is not None else application(scheduler.work,spec)
+    platforms=spec["platforms"]
+    # Rotate by actually claimed occurrences. A long-running device or missed
+    # wall-clock slot must not repeatedly choose the same first platform.
+    order=scheduler.platform_order(run)
+    processed=0;drafted=0;holds=0;sent=0
+    try:
+        for position,platform in enumerate(order):
+            remaining=min(o.remaining_items,spec['max_items']-processed,social.MAX_CONTACTS)
+            if remaining<=0:break
+            o.check()
+            scheduler.platform_progress(run,platform)
+            if platform=="wechat":
+                from . import wechat_watch
+                wx_run=project_wechat(run)
+                stats={}
+                outcome,reason=wechat_watch.drive(scheduler,wx_run,provider,occurrence=o,limit=remaining,stats=stats)
+                processed+=stats.get("processed",0);drafted+=stats.get("drafted",0)
+                sent+=stats.get("sent",0);holds+=stats.get("review",0)
+                if outcome=="device_wait":return outcome,reason
+                o.check();unchanged(scheduler.work,spec)
+                if len(platforms)>1 and not wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline):
+                    return "partial",reason+("；当前界面未确认空闲，剩余平台留待后续。" if position+1<len(order) else "；本轮结果已保留，当前界面未确认空闲，后续轮次先核对设备。")
+                continue
+            result=social.run(app,platform,spec["device"],send=False,agent_draft=True,limit=remaining,
+                expected_binding=frozen["binding"],occurrence=o,
+                scope_guard=lambda:unchanged(scheduler.work,spec))
+            processed+=len(result["results"])
+            drafted+=sum(x.get("status")=="drafted" for x in result["results"])
+            sent+=sum(x.get("status") in {"confirmed","submitted"} for x in result["results"])
+            holds+=sum(x.get("status") in {"needs_review","media_review","not_visible","submitted"} for x in result["results"])
+            if result["status"] in {"account_changed","no_contacts"}:
+                # The actual native account is outside the frozen scope. Halt
+                # this plan instead of silently looping on the wrong account.
+                raise ScopeChanged("native account or authorization changed")
+            o.check()
+            if len(platforms)>1 and result.get("parked") is False:break
+    except agent_cycle.BudgetExhausted:
+        return "partial","Agent model or event budget exhausted; remaining work retained"
+    except runtime.DeviceMismatch as exc:
+        raise ScopeChanged("physical phone changed") from exc
+    except AccessError as exc:
+        if exc.status=="cancelled":raise Cancelled() from exc
+        if exc.status=="unlock_binding_changed":raise ScopeChanged("physical phone changed") from exc
+        if exc.status in DEVICE_WAIT_REASONS:return "device_wait",DEVICE_WAIT_REASONS[exc.status]
+        raise
+    return "partial",f"本轮处理 {processed} 项，拟稿 {drafted} 项，已提交 {sent} 项，待核实 {holds} 项，模型调用 {o.model_calls} 次。"

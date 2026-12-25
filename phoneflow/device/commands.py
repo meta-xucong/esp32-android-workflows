@@ -22,7 +22,11 @@ class UserActionRequired(Exception):
 
 
 class PhoneOwnerActive(UserActionRequired):
-    """An existing human editor is active. Do not dismiss or read it."""
+    """Human is using the phone; return the foreground device to the owner."""
+
+
+class PhoneOwnerObserve(PhoneOwnerActive):
+    """One transient interaction: wait briefly before attempting recovery."""
 
 
 class PhoneCallActive(UserActionRequired):

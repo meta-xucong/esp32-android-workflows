@@ -16,6 +16,17 @@ class XhsLikeTests(unittest.TestCase):
         self.assertIsNotNone(candidate(view("点赞 19556")))
         for tree in (view("点赞 19556","true"),view("取消点赞"),view("收藏 19556")):
             with self.assertRaises(TargetUnavailable):candidate(tree)
+    def test_like_rechecks_exact_post_and_inactive_state_before_tap(self):
+        from unittest.mock import Mock
+        from phoneflow.adapters.xhs_interactions import Likes
+        app=Mock()
+        target={"platform":"xhs","keyword":"word","ref":"ref","author_name":"person","title":"title","search_screens":1}
+        for changed in (TargetUnavailable(),(view("取消点赞"),None)):
+            app.reset_mock();app.verified_detail.side_effect=[(view("未点赞，点赞 10"),None),changed]
+            dispatch=Likes(app).prepare(None,target=target)
+            with self.assertRaises(TargetUnavailable):dispatch()
+            app.phone.tap.assert_not_called()
+
     def test_hollow_icon_and_red_are_distinct(self):
         w,h=100,100;data=bytearray(bytes((17,17,17,255))*(w*h))
         box=(0,0,85,100);iw=round(85*.55);cx=round(iw*.48);cy=50

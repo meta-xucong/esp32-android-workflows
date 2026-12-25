@@ -2,7 +2,7 @@ import React, { useId } from "react";
 import { useMotionAllowed } from "./BeamSurface";
 
 // Original SVG/CSS interpretation of the Background Beams + Aurora visual ideas.
-// Decorative only: no device telemetry, simulated activity, canvas or WebGL.
+// The daylight traces and dark optical layers are purely decorative.
 const tracks = [
     "M18 230 C270 230 268 78 484 92 S698 8 883 5",
     "M65 260 C310 245 315 117 495 105 S676 55 884 25",
@@ -17,6 +17,9 @@ export function HeroAtmosphere() {
     const key=n=>`hero-${id}-${n}`;
     const fill=n=>`url(#${key(n)})`;
     return <div className="hero-atmosphere" aria-hidden="true" data-motion={motion?"on":"off"}>
+        <div className="chip-scene">
+            <div className="chip-plate"><div className="chip-flux"/><div className="chip-specular"/></div>
+        </div>
         <div className="hero-aurora" />
         <svg className="hero-circuit" viewBox="0 0 880 320" preserveAspectRatio="xMaxYMin meet" focusable="false">
             <defs>

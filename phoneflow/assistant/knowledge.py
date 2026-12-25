@@ -20,6 +20,7 @@ class Query:
     question: str
     scope: str
     at: str
+    audience: str="private"
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS documents(
  version INTEGER NOT NULL, source TEXT NOT NULL, body TEXT NOT NULL,
  facts TEXT NOT NULL, valid_from TEXT, valid_until TEXT,
  state TEXT NOT NULL CHECK(state IN ('pending','confirmed','withdrawn')),
+ public_allowed INTEGER NOT NULL DEFAULT 0 CHECK(public_allowed IN (0,1)),
  UNIQUE(scope,name,version));
 CREATE INDEX IF NOT EXISTS documents_scope ON documents(scope,name,state);
 """
@@ -84,6 +86,11 @@ def database(work,write=False):
     with closing(sqlite3.connect(folder/"knowledge.sqlite3",timeout=3)) as db:
         db.row_factory=sqlite3.Row
         db.executescript(SCHEMA)
+        if "public_allowed" not in {r[1] for r in db.execute("PRAGMA table_info(documents)")}:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if "public_allowed" not in {r[1] for r in db.execute("PRAGMA table_info(documents)")}:
+                    db.execute("ALTER TABLE documents ADD COLUMN public_allowed INTEGER NOT NULL DEFAULT 0 CHECK(public_allowed IN (0,1))")
         with db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
@@ -91,6 +98,7 @@ def database(work,write=False):
 
 def public(row, detail=True):
     out={k:row[k] for k in ("id","scope","name","version","source","valid_from","valid_until","state")}
+    out["public_allowed"]=bool(row["public_allowed"])
     if detail:
         out.update(body=row["body"],facts=json.loads(row["facts"]))
     return out
@@ -130,7 +138,8 @@ def sanitize_facts(items):
     return result
 
 
-def stage(work,scope,name,source,*,body="",facts=None,valid_from=None,valid_until=None):
+def stage(work,scope,name,source,*,body="",facts=None,valid_from=None,valid_until=None,public_allowed=False):
+    if type(public_allowed) is not bool:raise ValueError("公开使用状态无效")
     scope,name,source=short(scope,80),short(name),short(source,1000)
     if not isinstance(body,str) or len(body)>400000:
         raise ValueError("资料正文超过单份上限")
@@ -142,8 +151,8 @@ def stage(work,scope,name,source,*,body="",facts=None,valid_from=None,valid_unti
     ident=uuid4().hex
     with database(work,True) as db:
         version=1+db.execute("SELECT COALESCE(MAX(version),0) FROM documents WHERE scope=? AND name=?",(scope,name)).fetchone()[0]
-        db.execute("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?,?)",(ident,scope,name,version,source,body,
-                   json.dumps(facts,ensure_ascii=False),begin,end,"pending"))
+        db.execute("INSERT INTO documents(id,scope,name,version,source,body,facts,valid_from,valid_until,state,public_allowed) VALUES(?,?,?,?,?,?,?,?,?,?,?)",(ident,scope,name,version,source,body,
+                   json.dumps(facts,ensure_ascii=False),begin,end,"pending",int(public_allowed)))
     return get_document(work,scope,ident)
 
 
@@ -214,7 +223,8 @@ class LocalKnowledge:
 
     def lookup(self,query):
         q=exact(short(query.question,240));scope=short(query.scope,80)
-        at=day(short(query.at,40)[:10]); active=[]; expired=[]; future=[]; pending=False; excerpts=[]
+        if query.audience not in {"public","private"}:raise ValueError("资料使用范围无效")
+        at=day(short(query.at,40)[:10]); active=[]; expired=[]; future=[]; pending=False; excerpts=[]; hidden=[]
         with database(self.work) as db:
             for doc in db.execute("SELECT * FROM documents WHERE scope=? AND state<>'withdrawn' ORDER BY name,version,id",(scope,)):
                 items=[f for f in json.loads(doc["facts"]) if exact(f["key"])==q]
@@ -230,6 +240,9 @@ class LocalKnowledge:
                             hits.append({"key":query.question,"value":text,"locator":f"第{number}行"})
                             if len(hits)>=4:break
                 if not items and not hits:continue
+                if query.audience=="public" and not doc["public_allowed"]:
+                    if doc["state"]=="confirmed" and items and (not doc["valid_from"] or at>=doc["valid_from"]) and (not doc["valid_until"] or at<=doc["valid_until"]):hidden.extend(source_fact(doc,x) for x in items)
+                    continue
                 if doc["state"]!="confirmed":pending=True;continue
                 if doc["valid_from"] and at<doc["valid_from"]:
                     future.extend(source_fact(doc,x,not bool(items)) for x in items or hits)
@@ -239,10 +252,12 @@ class LocalKnowledge:
                     continue
                 if items:active.extend(source_fact(doc,x) for x in items)
                 else:excerpts.extend(source_fact(doc,x,True) for x in hits)
+        if query.audience=="public" and active and hidden and len({(f.value,f.unit,f.conditions) for f in active+hidden})>1:
+            return Answer("conflict")
         if active:
             status="conflict" if len({(f.value,f.unit,f.conditions) for f in active})>1 else "confirmed"
             return Answer(status,tuple(active))
-        if excerpts:return Answer("confirmed",tuple(excerpts))
+        if excerpts and query.audience=="private":return Answer("confirmed",tuple(excerpts))
         if expired:return Answer("expired",tuple(expired))
         if future:return Answer("not_yet_effective",tuple(future))
         return Answer("unconfirmed" if pending else "missing")
@@ -251,6 +266,8 @@ class LocalKnowledge:
 def operation(work,op,body):
     if not isinstance(body,dict):raise ValueError("资料操作格式错误")
     scope=body.get("scope")
+    if op=="scopes":
+        with database(work) as db:return {"scopes":[r[0] for r in db.execute("SELECT DISTINCT scope FROM documents ORDER BY scope")]}
     if op=="list":return list_documents(work,scope)
     if op=="get":return get_document(work,scope,body.get("id"))
     if op=="stage":
@@ -263,25 +280,30 @@ def operation(work,op,body):
             if not isinstance(file["data"],str) or len(file["data"])>8*1024*1024:raise ValueError("资料文件过大")
             content=read_blob(name,base64.b64decode(file["data"],validate=True))
         return stage(work,scope,body.get("name"),body.get("source"),**content,
-                     valid_from=body.get("valid_from"),valid_until=body.get("valid_until"))
+                     valid_from=body.get("valid_from"),valid_until=body.get("valid_until"),public_allowed=body.get("public_allowed",False))
     if op in {"confirm","withdraw"}:
         return change(work,scope,body.get("id"),op,replace=body.get("replace"))
     if op=="lookup":
         question=body.get("question")
-        result=asdict(LocalKnowledge(work).lookup(Query(question,scope,body.get("at") or date.today().isoformat())))
+        result=asdict(LocalKnowledge(work).lookup(Query(question,scope,body.get("at") or date.today().isoformat(),body.get("audience","private"))))
         if result["status"]=="confirmed":
-            result["reference"]={"scope":scope,"question":question,"facts":result["facts"]}
+            # References are persisted as JSON; canonicalize at their origin.
+            # A tuple/list mismatch otherwise rejects an unchanged grounded reply.
+            result["reference"]={"scope":scope,"question":question,"facts":json.loads(json.dumps(result["facts"],ensure_ascii=False))}
+            if "audience" in body:result["reference"]["audience"]=body["audience"]
+        elif body.get("audience")=="public":result["facts"]=[]
         return result
     raise ValueError("未识别的资料操作")
 
 
-def references_valid(work,refs):
+def references_valid(work,refs,*,audience=None,scope=None):
     """Compare the exact cited source/version/value at send time, not a guessed new fact."""
     if not isinstance(refs,list) or len(refs)>20:return False
     for ref in refs:
-        if not isinstance(ref,dict) or set(ref)!={"scope","question","facts"}:return False
+        if not isinstance(ref,dict) or set(ref) not in ({"scope","question","facts"},{"scope","question","facts","audience"}):return False
+        if (audience is not None and ref.get("audience","private")!=audience) or (scope is not None and ref["scope"]!=scope):return False
         try:
-            found=operation(work,"lookup",{"scope":ref["scope"],"question":ref["question"]})
+            found=operation(work,"lookup",{"scope":ref["scope"],"question":ref["question"],**({"audience":ref["audience"]} if "audience" in ref else {})})
             if found["status"]!="confirmed":return False
             # JSON-compatible comparison preserves all citation fields including conditions.
             if json.dumps(found["facts"],sort_keys=True)!=json.dumps(ref["facts"],sort_keys=True):return False

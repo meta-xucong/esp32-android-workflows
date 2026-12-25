@@ -137,6 +137,8 @@ class FleetAcceptance(unittest.TestCase):
         revB=inbox.store_context(self.work,idB,accountB,name,{"messages":[{"speaker":"customer","text":"乙产品数量99"}]})
         bodyA.update(revision=revA,expected_draft=inbox.get_context(self.work,idA,accountA,name)["draft"])
         cfg=model.save_settings(self.work,{"endpoint":"local://harness","provider":"harness","model":"fake","allow_private":True})
+        from phoneflow.assistant import reply_context
+        self.assertEqual(reply_context.for_alias(app,"b")["profile_name"],"B客服")
         provider=Mock()
         def complete(req,deadline):
             self.assertEqual(req["settings"]["persona"],"只处理甲业务")
@@ -151,7 +153,8 @@ class FleetAcceptance(unittest.TestCase):
         self.assertEqual(inbox.get_context(self.work,idB,accountB,name)["draft"],"乙业务独立草稿")
         self.assertEqual(inbox.get_context(self.work,idA,accountA,name)["draft"],bodyA["expected_draft"])
         from phoneflow.console.catalog import RequestError
-        with self.assertRaises(RequestError):console.selected(app,bodyB)
+        self.assertEqual(console.selected(app,bodyB),(idB,accountB,name))
+        self.assertEqual(reply_context.for_alias(app,"b")["profile_name"],"B客服")
         self.assertIsNone(console.submission(app,idA,accountA,name,revA))
         self.assertIsNone(console.submission(app,idB,accountB,name,revB))
     def test_two_plans_same_name_pause_one_preserves_other(self):

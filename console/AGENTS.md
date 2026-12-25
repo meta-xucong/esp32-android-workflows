@@ -13,11 +13,16 @@
 - 任务设置用“每篇最多”和“合计最多”，结果用“这篇采到”“本次共采到”和“平台显示共”。同一页要能看懂总数怎么算，筛选后仍标明整份报告的范围。测试多篇相加、不足目标、暂未读到、跨平台、旧记录、小窗口和断连状态。
 - 手机不可用时阻断界面，保留检测与紧急停止。不能通过关闭提示或旧链接绕过。重连只恢复操作权限。发起任务后才唤醒手机，确认解锁再开始。密码输入框独立于任务表单，不缓存密码。多台设备不得自行换机。
 
+## 遥控器首页（2026-12-24）
+
+首页仅保留手机遥控器必须的信息：已添加/已连接手机、当前选中设备及状态、这台设备正在做什么、停止/看进度、三个平台的常用入口。多机时显式选择并可随时切换；断线、锁屏、换页或服务状态未知都不替换原选设备。平台页和启动任务继承选中设备，历史任务保持原设备。
+授权、联系人、模型、按键、知识库、任务编排、详细历史记录及其他复杂内容统一进默认收起的高级菜单，首页不另造管理后台。沿用已确认的白色科技视觉；桌面和窄屏均保持清楚的文字状态及可点击区域。
+
 ## Visual style and development
 
 - 智能任务的主入口在 Codex。控制台让用户看懂进度、待决定的原因、草稿与发送的区别，支持暂停与处理例外。不复制聊天窗口，不展示模型、分值、内部编号、原始事件和未接入的知识库设置。沿用现有断连阻断与设备范围。
 
-Follow the approved dark two-pane design in ../docs/m17/target.png. Retain the fine background texture, restrained blue highlights, precise Chinese typography and compact button and selection treatments. Serve the built app with the local Python controller. Keep device operations out of the frontend.
+新版默认采用用户已确认的深色 ESP32 Spectrum 科技风，并保留浅色切换。首页用芯片主视觉、电路光流和三种应用各自的发光玻璃图形；保留精确中文排版、清晰状态、紧凑控件及遥控器新导航，而非回到旧双栏布局。装饰不得冒充设备、进度或硬件读数；暂停动效和系统减少动效不得禁用正常操作。Serve the built app with the local Python controller. Keep device operations out of the frontend.
 
 Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.
 

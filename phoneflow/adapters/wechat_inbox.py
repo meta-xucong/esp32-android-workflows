@@ -144,6 +144,7 @@ def ledger(work):
                 db.execute("ALTER TABLE customer_context ADD COLUMN review_reason TEXT NOT NULL DEFAULT ''")
             if "knowledge_refs" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
                 db.execute("ALTER TABLE customer_context ADD COLUMN knowledge_refs TEXT NOT NULL DEFAULT '[]'")
+            if "ai_binding" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:db.execute("ALTER TABLE customer_context ADD COLUMN ai_binding TEXT DEFAULT NULL")
             if "auto_intent" not in {r[1] for r in db.execute("PRAGMA table_info(customer_context)")}:
                 db.execute("ALTER TABLE customer_context ADD COLUMN auto_intent TEXT NOT NULL DEFAULT 'null'")
             yield db
@@ -235,6 +236,33 @@ def save_scope(work, device, account, names):
         db.executemany("INSERT INTO scope VALUES (?,?,?)", [(device, account, n) for n in names])
 
 
+def valid_service_name(name):
+    return isinstance(name,str) and name.strip()==name and 0<len(name)<=80 and not any(ord(c)<32 or ord(c)==127 for c in name)
+
+
+def service_scope(work,device,account,settings):
+    """Explicit local auto-reply authorization, distinct from legacy read scope."""
+    import json
+    with ledger(work) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS service_authorization(device TEXT,account TEXT,names TEXT NOT NULL,PRIMARY KEY(device,account))")
+        row=db.execute("SELECT names FROM service_authorization WHERE device=? AND account=?",(device,account)).fetchone()
+        allowed=json.loads(row[0]) if row else settings.get("allowed_recipients",[])
+        current=[n for (n,) in db.execute("SELECT name FROM scope WHERE device=? AND account=? ORDER BY name",(device,account))]
+        return tuple(n for n in current if n in allowed and valid_service_name(n))
+
+
+def save_service_scope(work,device,account,names):
+    import json
+    if not isinstance(names,list) or len(names)>10 or any(not valid_service_name(n) for n in names):
+        raise ValueError("请输入最多10个准确的微信姓名")
+    names=sorted(set(names))
+    with ledger(work) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS service_authorization(device TEXT,account TEXT,names TEXT NOT NULL,PRIMARY KEY(device,account))")
+        db.execute("INSERT INTO service_authorization VALUES(?,?,?) ON CONFLICT(device,account) DO UPDATE SET names=excluded.names",(device,account,json.dumps(names,ensure_ascii=False)))
+        db.execute("DELETE FROM scope WHERE device=? AND account=?",(device,account))
+        db.executemany("INSERT INTO scope VALUES(?,?,?)",[(device,account,n) for n in names])
+
+
 def known_messages(data):
     """Keep positions across explicit media; media never supplies an anchor."""
     from .wechat_context_visual import text_anchor,message_shape
@@ -300,24 +328,29 @@ def store_context(work,device,account,name,data):
 def get_context(work,device,account,name):
     import json
     with ledger(work) as db:
-        row=db.execute("""SELECT revision,data,draft,draft_revision,refresh_required,knowledge_refs,review_reason,unread.state FROM customer_context
+        row=db.execute("""SELECT revision,data,draft,draft_revision,refresh_required,knowledge_refs,review_reason,unread.state,ai_binding FROM customer_context
             JOIN scope USING(device,account,name) LEFT JOIN unread USING(device,account,name) WHERE device=? AND account=? AND name=?""",
                        (device,account,name)).fetchone()
     if row is None:
         return None
-    revision,data,draft,draft_revision,refresh_required,raw_refs,review_reason,handling_state=row
+    revision,data,draft,draft_revision,refresh_required,raw_refs,review_reason,handling_state,raw_ai=row
+    ai_binding=json.loads(raw_ai) if raw_ai else None
+    from ..assistant.reply_context import token_valid
     refs=json.loads(raw_refs)
     from ..assistant.knowledge import references_valid
     knowledge_stale=bool(refs and not references_valid(work,refs))
     content=json.loads(data)
     return {**content,"current_turn_start":visible_customer_turn(content),"revision":revision,"draft":draft,"refresh_required":bool(refresh_required),
-            "knowledge_refs":refs,"knowledge_stale":knowledge_stale,"review_reason":review_reason,"handling_state":handling_state,
-            "draft_stale": bool(draft and (revision!=draft_revision or refresh_required or knowledge_stale))}
+            "knowledge_refs":refs,"ai_binding":ai_binding,"knowledge_stale":knowledge_stale,"review_reason":review_reason,"handling_state":handling_state,
+            "draft_stale": bool(draft and (revision!=draft_revision or refresh_required or knowledge_stale or not token_valid(work,ai_binding)))}
 
 
-def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expected_draft=None,*,auto_intent=None):
+def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expected_draft=None,*,auto_intent=None,ai_binding=None):
     import json
     from ..assistant.knowledge import references_valid
+    from ..assistant.reply_context import token_valid
+    if not token_valid(work,ai_binding):raise LookupError("手机 AI 设置已变化")
+    if ai_binding is not None and knowledge_refs and (ai_binding["knowledge_scope"] is None or not references_valid(work,knowledge_refs,audience="private",scope=ai_binding["knowledge_scope"])):raise LookupError("业务资料范围已变化")
     if knowledge_refs is not None and not references_valid(work,knowledge_refs):raise LookupError("知识资料已变化")
     with ledger(work) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -332,9 +365,9 @@ def save_draft(work,device,account,name,revision,text,knowledge_refs=None,expect
             old=db.execute("SELECT draft_revision,knowledge_refs FROM customer_context WHERE device=? AND account=? AND name=?",
                            (device,account,name)).fetchone()
             knowledge_refs=json.loads(old[1]) if old and old[0]==revision else []
-        cur=db.execute("""UPDATE customer_context SET draft=?,draft_revision=?,knowledge_refs=?,review_reason='',auto_intent=?
+        cur=db.execute("""UPDATE customer_context SET draft=?,draft_revision=?,knowledge_refs=?,review_reason='',auto_intent=?,ai_binding=?
             WHERE device=? AND account=? AND name=? AND revision=? AND refresh_required=0""",
-            (text,revision,json.dumps(knowledge_refs,ensure_ascii=False),json.dumps(auto_intent,ensure_ascii=False),device,account,name,revision))
+            (text,revision,json.dumps(knowledge_refs,ensure_ascii=False),json.dumps(auto_intent,ensure_ascii=False),json.dumps(ai_binding,ensure_ascii=False) if ai_binding else None,device,account,name,revision))
         if cur.rowcount!=1:
             raise LookupError("Context changed")
 
@@ -353,6 +386,30 @@ def automatic_intent(work,device,account,name,revision,plan,epoch):
     return intent
 
 
+def draft_media_receipts(work,device,account,name,revision):
+    """Internal source receipts only; never expose raw attachment evidence."""
+    import json
+    with ledger(work) as db:
+        row=db.execute("SELECT auto_intent FROM customer_context WHERE device=? AND account=? AND name=? "
+            "AND revision=? AND draft_revision=? AND refresh_required=0",(device,account,name,revision,revision)).fetchone()
+    if not row:return None
+    value=json.loads(row[0])
+    return value.get("media_receipts") if isinstance(value,dict) else None
+
+
+def invalidate_media_receipts(work,device,account,name,revision,receipts):
+    import json
+    with ledger(work) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT auto_intent FROM customer_context WHERE device=? AND account=? AND name=? "
+            "AND revision=? AND draft_revision=?",(device,account,name,revision,revision)).fetchone()
+        value=json.loads(row[0]) if row else None
+        if isinstance(value,dict) and value.get("media_receipts")==receipts:
+            db.execute("UPDATE customer_context SET refresh_required=1,auto_intent='null',review_reason='' "
+                "WHERE device=? AND account=? AND name=? AND revision=? AND auto_intent=?",
+                (device,account,name,revision,row[0]))
+
+
 def review_reason(work,device,account,name,revision,reason):
     with ledger(work) as db:
         result=db.execute("UPDATE customer_context SET review_reason=? WHERE device=? AND account=? AND name=? AND revision=?",
@@ -361,12 +418,12 @@ def review_reason(work,device,account,name,revision,reason):
 
 
 def context_action(phone,launch,settings,device):
-    def run(ctx,*,account,target):
+    def run(ctx,*,account,target,list_only=False):
         if getattr(phone,"keyboard_visible",lambda:None)() is True:
             from .wechat_context_visual import ime_preflight
             ime_preflight(phone,settings,target)
         work=ctx.output_dir.parent.parent
-        if target not in scope(work,device,account) or account!=settings.get("profile","main"):
+        if target not in (service_scope(work,device,account,settings) if list_only else scope(work,device,account)) or account!=settings.get("profile","main"):
             raise ValueError("Missing WeChat scope")
         candidates=pending(work,device,account,{target})
         if not candidates or manual_state(candidates[0]["state"]):
@@ -374,7 +431,9 @@ def context_action(phone,launch,settings,device):
         try:
             if settings.get("search_mode")=="windows_ocr":
                 from .wechat_context_visual import read
-                data=read(phone,ctx,launch,account,target,settings)
+                data=read(phone,ctx,launch,account,target,settings,**({"list_only":True} if list_only else {}))
+            elif list_only:
+                raise LayoutUnavailable
             else:
                 from .wechat_dialog import Handset, locate
                 source=Handset(phone,launch,settings)
@@ -398,8 +457,9 @@ def context_action(phone,launch,settings,device):
 
 def send_action(phone,launch,settings,device,prepare):
     from ..publishing import TargetUnavailable
-    def run(ctx,*,account,target,revision,text):
+    def run(ctx,*,account,target,revision,text,list_only=False):
         work=ctx.output_dir.parent.parent
+        if list_only and (account!=settings.get("profile","main") or target not in service_scope(work,device,account,settings)):raise TargetUnavailable
         current=get_context(work,device,account,target)
         if (current is None or manual_state(current.get("handling_state")) or current["revision"]!=revision or current["draft_stale"] or current["refresh_required"]
                 or current["draft"]!=text or not text.strip()):
@@ -408,17 +468,24 @@ def send_action(phone,launch,settings,device,prepare):
             # The accessibility variant is not yet accepted for the customer-service send flow.
             raise LayoutUnavailable
         from .wechat_context_visual import read
-        latest=read(phone,ctx,launch,account,target,settings,max_screens=1)
+        latest=read(phone,ctx,launch,account,target,settings,max_screens=1,**({"list_only":True} if list_only else {}))
         start=current.get("current_view_start",0)
         if type(start) is not int or not 0<=start<len(current["messages"]):start=0
         from ..assistant.wechat_reply import same_latest_turn
         if ((latest["messages"]!=current["messages"][start:] or latest["unclassified_lines"]!=current["unclassified_lines"])
-                and not same_latest_turn(current,latest)):
+                and not same_latest_turn(current,latest,managed=list_only)):
             store_context(work,device,account,target,latest)
             raise TargetUnavailable
-        dispatch=prepare(ctx,account=account,target=target,text=text,receipt_context=current)
+        receipts=draft_media_receipts(work,device,account,target,revision) if list_only else None
+        if receipts is not None:
+            from ..assistant import wechat_agent_media
+            if not wechat_agent_media.verify_on_phone(phone,ctx,launch,account,target,settings,current,receipts):
+                invalidate_media_receipts(work,device,account,target,revision,receipts)
+                raise TargetUnavailable
+        dispatch=prepare(ctx,account=account,target=target,text=text,receipt_context=current,**({"customer_scope":True} if list_only else {}))
         def submit():
             from ..assistant.knowledge import references_valid
+            if list_only and target not in service_scope(work,device,account,settings):raise TargetUnavailable
             latest=get_context(work,device,account,target)
             if (not latest or manual_state(latest.get("handling_state")) or latest["revision"]!=revision
                     or latest["draft"]!=text or latest["draft_stale"] or latest["refresh_required"]
@@ -526,16 +593,17 @@ def watch_observe(work,device,account,name,key,data):
 
 
 def action(phone, launch, settings, device):
-    def run(ctx, *, account, watch_target=None, watch_key=None):
+    def run(ctx, *, account, watch_target=None, watch_key=None,list_only=False):
         if getattr(phone,"keyboard_visible",lambda:None)() is True:
             from .wechat_context_visual import ime_preflight
             ime_preflight(phone,settings,watch_target)
         work = ctx.output_dir.parent.parent
-        names = scope(work, device, account)
+        names = service_scope(work,device,account,settings) if list_only else scope(work, device, account)
         if not names or account != settings.get("profile", "main"):
             raise ValueError("Missing WeChat customer scope")
         visual = settings.get("search_mode") == "windows_ocr"
         if watch_target is not None:
+            if list_only:raise ValueError("Managed customer service is list-only")
             if not visual or tuple(names)!=(watch_target,) or not isinstance(watch_key,str) or not watch_key:
                 raise ValueError("Missing dedicated watch scope")
             try:
@@ -549,7 +617,7 @@ def action(phone, launch, settings, device):
         try:
             if visual:
                 from .wechat_inbox_visual import scan
-                flags, pages, limited, jumped = scan(phone, ctx, launch, account, names)
+                flags, pages, limited, jumped = scan(phone, ctx, launch, account, names, **({"list_only":True} if list_only else {}))
             else:
                 flags, pages, limited = scan_phone(phone, launch, ctx, account, names)
         except LayoutUnavailable:

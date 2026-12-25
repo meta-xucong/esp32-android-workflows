@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useContext, useEffect, useState } from "react";
+import { Appearance } from "./Appearance";
 import { BorderBeam } from "border-beam";
 
 export const beamPalette = { xhs:"candy", douyin:"ocean", wechat:"forest" };
@@ -12,13 +13,15 @@ export function useMotionAllowed() {
         sync();query.addEventListener("change",sync);document.addEventListener("visibilitychange",sync);
         return()=>{query.removeEventListener("change",sync);document.removeEventListener("visibilitychange",sync);};
     },[]);
-    return motion;
+    const {paused}=useContext(Appearance);
+    return motion&&!paused;
 }
 
 export function BeamSurface({ children, className="", palette="ocean", size="md", strength=.7, duration=7, active=true, radius=16 }) {
     const motion=useMotionAllowed();
-    return <BorderBeam className={`beam-surface ${className}`} size={size} colorVariant={palette} theme="light" strength={strength} duration={duration}
-        active={active&&motion} staticColors={palette!=="colorful"} borderRadius={radius} glowSize={.93} brightness={1.42} saturation={1.15}>
-        {children}
-    </BorderBeam>;
+    const {light}=useContext(Appearance);
+    const settings={className:"beam-surface "+className,size,colorVariant:palette,strength,duration,
+        active:active&&motion,staticColors:palette!=="colorful",borderRadius:radius,glowSize:.93,
+        brightness:light?1.42:1.15,saturation:1.15,children};
+    return light?<BorderBeam theme="light" {...settings}/>:<BorderBeam theme="dark" {...settings}/>;
 }

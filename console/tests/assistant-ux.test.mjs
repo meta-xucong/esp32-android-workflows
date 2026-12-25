@@ -9,13 +9,14 @@ import {readRoute,routeLink} from "../src/navigation.js";
 const server=await createServer({root:fileURLToPath(new URL("../",import.meta.url)),configFile:false,
     server:{middlewareMode:true,hmr:false,watch:null},optimizeDeps:{noDiscovery:true}});
 after(async()=>server.close());
-const {Introduction,Profiles,ReviewItem,TaskSummary,ResultFilters,AllCaughtUp}=await server.ssrLoadModule("/src/Assistant.jsx");
+const {Introduction,Assistant,ReviewItem,TaskSummary,ResultFilters,AllCaughtUp}=await server.ssrLoadModule("/src/Assistant.jsx");
 const render=(c,p)=>renderToStaticMarkup(createElement(c,p));
-test("常用身份与禁忌用日常说法，单次要求不会被误认为永久保存",()=>{
-    const html=render(Profiles,{profiles:[{name:"顾问",default:true,avoid:"不主动推销"}]});
-    assert.match(html,/新任务默认用这套/);
-    assert.match(html,/不要说的内容.*不主动推销/);
-    assert.match(html,/只这次/);
+const {AISettingsPage,DeviceAISettings}=await server.ssrLoadModule("/src/DeviceAISettings.jsx");
+test("唯一 AI 设置页与待处理页面分开，手机与三个平台共用配置",()=>{
+    const html=render(AISettingsPage,{device:"A",devices:[{alias:"A",label:"甲手机",status:"ready"}]});
+    assert.match(html,/AI 设置/);assert.match(html,/人设与偏好/);assert.match(html,/业务资料/);assert.match(html,/模型与计划/);
+    assert.match(html,/甲手机/);assert.doesNotMatch(html,/待我处理|已保存草稿/);
+    assert.doesNotMatch(render(Assistant),/AI 设置|人设与偏好|独立 AI 计划/);
 });
 test("已保留的草稿可复制，原因和原话分开，未知账号绝不按人数展示",()=>{
     const html=render(ReviewItem,{editable:true,item:{state:"kept",platform:"xhs",content:{text:"提问"},
@@ -43,7 +44,7 @@ test("助手可直达，空白页解释去哪里开始",()=>{
     assert.match(render(Introduction),/先告诉 Codex/);
     assert.match(render(Introduction),/用上次搜的/);
     assert.doesNotMatch(render(Introduction),/编号|报告路径|参数|模式/);
-    assert.match(render(Profiles,{profiles:[]}),/还没有保存/);
+    assert.match(render(DeviceAISettings,{devices:[]}),/尚未添加手机/);
 });
 test("最后一条待办处理完，能直接找回自己的草稿",()=>{
     const saved=render(AllCaughtUp,{saved:23});

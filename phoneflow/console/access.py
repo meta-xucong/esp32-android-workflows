@@ -7,7 +7,7 @@ from threading import Lock
 
 from .. import live, runtime
 from ..device import screen
-from ..device.commands import BudgetExpired, CommandError, DeviceOffline, PhoneCallActive, PhoneCallStateUnknown, StopRequested
+from ..device.commands import BudgetExpired, CommandError, DeviceOffline, PhoneCallActive, PhoneCallStateUnknown, PhoneOwnerActive, PhoneOwnerObserve, StopRequested
 from ..device.queue import Foreground
 from .catalog import RequestError
 
@@ -31,6 +31,7 @@ class Access:
         self.reply_profiles=reply_profiles or {}
         self.lock = Lock()
         self.prompts = {}
+        self.device_unlocks = None
 
     def binding(self, alias, *, read_only=False):
         if not isinstance(alias, str) or alias not in self.devices:
@@ -54,6 +55,7 @@ class Access:
     def target(self, alias, *, writing=False, original=None, stop=None, timeout=None):
         config = self.binding(alias)["config"]
         lease = None
+        connected = False
         try:
             settings, serial, service = live.binding(config, alias)
             identity = settings["_binding"]
@@ -65,14 +67,28 @@ class Access:
                 if not lease.try_acquire():
                     raise RequestError("手机正在执行其他任务，请稍后再试。")
             phone = screen.connected_phone(settings, serial, service, timeout=timeout if timeout is not None else (24 if writing else 4), **({"stop":stop} if stop is not None else {}))
-            yield phone, identity
+            connected = True
+            if writing:
+                from ..device.human_priority import observe
+                with observe(phone,settings["_lock_key"]):
+                    yield phone,identity
+            else:
+                yield phone,identity
         except StopRequested:
             raise AccessError("cancelled","本次授权已停止。") from None
+        except PhoneOwnerObserve:
+            raise AccessError("observe","短暂停顿 · 正在观察") from None
+        except PhoneOwnerActive:
+            raise AccessError("human","人工使用 · 已暂停") from None
         except PhoneCallActive:
             raise AccessError("call",CALL) from None
         except PhoneCallStateUnknown:
             raise AccessError("unknown","暂时无法确认手机是否通话，请稍后重试。") from None
-        except (OSError, ValueError, DeviceOffline, live.DeviceNotConfigured):
+        except DeviceOffline:
+            raise AccessError("offline", OFFLINE) from None
+        except (OSError, ValueError, live.DeviceNotConfigured):
+            # Failures in the caller's business logic are not transport failures.
+            if connected:raise
             raise AccessError("offline", OFFLINE) from None
         except (BudgetExpired, CommandError):
             raise AccessError("unknown", UNKNOWN) from None
@@ -106,12 +122,28 @@ class Access:
                 continue
         raise AccessError("offline", OFFLINE)
 
-    def ready(self, alias, original=None, stop=None):
-        with self.target(alias, writing=True, original=original, stop=stop) as (phone, identity):
+    def ready(self, alias, original=None, stop=None, *, background=False):
+        with self.target(alias, writing=True, original=original, stop=stop, timeout=40 if self.device_unlocks else None) as (phone, identity):
+            if background:
+                from ..device.human_priority import State,admission
+                if isinstance(getattr(phone,"owner_state",None),State):
+                    phone.guard_call(force=True)
+                    admission(phone,phone.owner_state,"com.tencent.mm")
             state = screen.prepare(phone)
             if state.status == "ready":
                 return identity
-            if not state.awake or state.obstructed or not identity["stable"] or not screen.recognize_pin_screen(phone, require_empty=True):
+            if not state.awake or state.obstructed or not identity["stable"]:
+                raise AccessError("manual", MANUAL)
+            if self.device_unlocks and self.device_unlocks.configured(alias,identity):
+                # enter_pin itself verifies the actual empty system PIN screen.
+                # A separate UI dump here previously delayed the first entry,
+                # and could let the lock screen expire between the two reads.
+                if self.device_unlocks.attempt(alias,identity,phone,stop):
+                    return identity
+                # Android may have become ready during a pre-entry transition.
+                if screen.read_screen(phone).status=="ready":return identity
+                raise AccessError("manual","系统锁屏界面未准备好；未输入密码，等待自动恢复。")
+            if not screen.recognize_pin_screen(phone, require_empty=True):
                 raise AccessError("manual", MANUAL)
             token = token_urlsafe(24)
             with self.lock:
@@ -132,12 +164,24 @@ class Access:
             if not prompt or prompt[0] != body.get("challenge") or prompt[2] < time.monotonic():
                 raise AccessError("manual", "解锁请求已失效。" + MANUAL)
             del self.prompts[alias]
-        with self.target(alias, writing=True, stop=stop) as (phone, identity):
+        with self.target(alias, writing=True, stop=stop, timeout=40) as (phone, identity):
             if identity != prompt[1]:
                 raise RequestError("手机设置已经改变，请重新选择。")
-            state = screen.prepare(phone, prompted=True)
-            if state.status == "ready":
-                return {"ready": True}
-            if state.awake and state.locked and not state.obstructed and screen.enter_pin(phone, pin, **({"on_attempt":on_attempt} if on_attempt is not None else {})):
-                return {"ready": True}
-            raise AccessError("manual", "未能解锁，任务尚未开始。不会重试密码。" + MANUAL)
+            stage = "wake"
+            def record(value):
+                nonlocal stage
+                stage=value
+            labels={"wake":"未确认手机已唤醒","recognize_pin":"未确认空白系统密码界面",
+                    "credential_input":"密码输入未确认","confirm_pin":"系统确认未完成",
+                    "verify_unlock":"系统未确认解锁成功"}
+            try:
+                state = screen.prepare(phone, prompted=True)
+                if state.status == "ready":
+                    return {"ready": True}
+                if state.awake and state.locked and not state.obstructed and screen.enter_pin(phone, pin, on_stage=record, **({"on_attempt":on_attempt} if on_attempt is not None else {})):
+                    return {"ready": True}
+            except DeviceOffline:
+                raise
+            except (BudgetExpired,CommandError):
+                raise AccessError("unknown", labels[stage]+"（通信或状态读取失败）。不会重试密码。"+MANUAL) from None
+            raise AccessError("manual", labels[stage]+"，任务尚未开始。不会重试密码。"+MANUAL)
