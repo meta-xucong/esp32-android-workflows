@@ -1,0 +1,4 @@
+# 04 Android 输入能力与实机认证
+依据 [Android 触摸设备分类](https://source.android.com/docs/core/interaction/input/touch-devices)、[输入设备配置](https://source.android.com/docs/core/interaction/input/input-device-configuration-files)、[输入法框架](https://developer.android.com/develop/ui/views/touch-and-input/creating-input-method)。Android 外部鼠标通常呈现光标和间接交互，并不保证应用将其等同触摸屏事件；外部触摸设备可能被分类成触屏或触板。BLE HID 物理键码不等于任意 Unicode 字符；中文取决于用户启用的 IME、键盘布局、候选和光标状态。
+认证每个手机的 OS / 屏幕模式/旋转 / 固件 / HID类型。先用本地无业务测试页面，记录实际识别类别与可见行为。检验点击、短长按、滑动、双击和导航键的实际效果；输入映射以可见目标为准，旋转、分辨率、多窗口、软键盘变化时失效，不能靠固定假设；不能等价的动作标记不支持。触控坐标和手势能力仅用于通常可访问的授权 UI，不设计拟人行为或风控规避。输入键盘仅经用户正常启用、正确 layout/IME，验收 ASCII/中文、混合标点、空格、编辑、删除、长内容、候选错误和切换 IME；未验证中文可用性则保留草稿不发送。不得自动把 ADB 中文写入当作硬件。独立辅助 IME 若未来需要，另定义明确用户许可的非纯 HID 模式，而非本次隐性功能。
+屏幕解锁：正常 Android 锁屏/可确认 PIN 框、已授权本机秘密，输入只能经认证键或可见普通系统轨迹。保留 DPAPI 加密、正常失败限次、PIN 不写日志/板闪存/回执/模型、通话优先；不能解锁则等待，不关闭系统安全机制。Home/back、应用启动、双开账号、深链接、附件分享逐项进行；不能支持的应用动作如实限制。全程观察不读取无关前台内容。

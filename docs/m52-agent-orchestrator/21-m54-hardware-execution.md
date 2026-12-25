@@ -50,3 +50,6 @@ A：静态调用图、独立 InputPort，模拟支持/不支持、断开、切�
 - [Android 外部指针/触摸输入配置](https://source.android.com/docs/core/interaction/input/input-device-configuration-files)
 - [Android 触摸设备分类](https://source.android.com/docs/core/interaction/input/touch-devices)
 - [Android 输入法框架](https://developer.android.com/develop/ui/views/touch-and-input/creating-input-method)
+
+
+完整实施细则见 [M54开发文档总目录](../m54-hardware-execution/README.md)。后续实现按完整细则与验收矩阵，不以本页摘要为单独依据。
