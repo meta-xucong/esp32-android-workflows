@@ -132,7 +132,7 @@ def restore_sent_dialog(phone, target, *, go_home=True, expected_user=None, on_r
         png=phone.capture(pkg,activity="LauncherUI")
         w,h,buf=pixels(png,min(4,phone.control.remaining()))
         footer=words(png,(0,.89,1,.11))
-        try:button(footer,w,h)
+        try:button(footer,w,h,lambda region:words(png,region))
         except LayoutUnavailable:
             if not go_home or not embedded_composer(footer,w,h,buf):return False
             if not (title_matches(words(png,(.27,.039,.46,.052),"en-US"),target) or title_matches(words(png,(.12,.02,.76,.105)),target)):return False
@@ -232,8 +232,12 @@ def registry(phone, settings, inbox_device=None):
                 raise TargetUnavailable
         return submit
 
-    def prepare_send(ctx, *, account, target, text, receipt_required=False,receipt_context=None):
-        require_recipient(settings, account, target)
+    def prepare_send(ctx, *, account, target, text, receipt_required=False,receipt_context=None,customer_scope=False):
+        if customer_scope:
+            from .wechat_inbox import service_scope
+            if not inbox_device or account!=settings.get("profile","main") or target not in service_scope(ctx.output_dir.parent.parent,inbox_device,account,settings):
+                raise TargetUnavailable
+        else:require_recipient(settings, account, target)
         if not text.strip():
             raise TargetUnavailable
         return share(target, "-t", "text/plain", "--es", "android.intent.extra.TEXT", text,receipt_required=receipt_required,receipt_context=receipt_context,receipt_text=text)

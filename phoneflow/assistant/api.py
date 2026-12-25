@@ -131,6 +131,10 @@ def read(work, op, obj):
         records.fields(obj, {"id"}, options)
         task = records.job(db, obj["id"])
         result = records.summary(db, task["id"])
+        if op=="next" and task["settings"].get("_ai_binding"):
+            from .reply_context import from_database,token
+            b=from_database(db,task["settings"]["_ai_binding"]["device_id"])
+            if b is None or token(b)!=task["settings"]["_ai_binding"]:raise records.StaleRevision("设备 AI 设置已变化，请重新拟稿")
         if op != "show":
             result.update(page(work, db, task, obj, pending=op == "next"))
             result["settings"] = task["settings"]

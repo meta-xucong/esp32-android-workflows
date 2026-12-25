@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import unicodedata
+import re
 from contextlib import closing, contextmanager
 from uuid import uuid4
 
@@ -13,11 +15,31 @@ PROFILE_FIELDS = {"persona", "style", "rules", "memory", "avoid"}
 BATCH_SIZE = 40
 # A writing preference shared by all personas, separate from the user's profile.
 SHARED_REPLY_STYLE = (
-    "能短就短，省掉套话。停顿优先用一个半角空格代替逗号和句号，句尾通常不加句号。"
-    "中英文双引号换成空格，词前后各一个，合并连续空格，首尾不留空格。"
-    "不管用什么人设，能吐槽就吐槽，顺着原话开玩笑，不端着、不说教、不灌鸡汤。"
-    "对方真难受时别硬逗。本次明确的写法优先。"
+    "能短就短，省去套话。普通聊天尽量一句，通常 5-30 个汉字，用一个半角空格表示停顿，句子标点和中英文双引号用空格代替，合并连续空格，首尾不留空格。"
+    "不管什么人设，能吐槽就吐槽，依据对方原话或帖子细节轻松调侃，别端着，不说教、不灌鸡汤。"
+    "对方真难受时别硬逗，不乱猜人际关系或编造事实。确认的事实、数值和本次明确的写法优先。"
 )
+
+
+def format_casual_reply(value):
+    """Remove sentence punctuation from AI-written casual private replies.
+
+    Keep a decimal separator or an ASCII word's internal connector, where
+    removing it would change the literal fact (e.g. 3.14, GPT-4).
+    Never truncate or paraphrase the model's content in a mechanical formatter.
+    """
+    out=[]
+    protected=set()
+    for match in re.finditer(r"(?:https?://|www\.)[^\s，。！？、；]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",value):
+        protected.update(range(match.start(),match.end()))
+    for index,ch in enumerate(value):
+        if index in protected:
+            out.append(ch);continue
+        left=value[index-1] if index else ''
+        right=value[index+1] if index+1<len(value) else ''
+        internal=(ch in ".-_'/" and left.isascii() and right.isascii() and left.isalnum() and right.isalnum())
+        out.append(' ' if (unicodedata.category(ch).startswith('P') or ch in '~～') and not internal else ch)
+    return ' '.join(''.join(out).split())
 
 
 class StaleRevision(Exception):
@@ -52,7 +74,7 @@ def database(work, *, write=False):
     with closing(sqlite3.connect(folder / "assistant.sqlite3", timeout=3)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 6:
             with db:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA.read_text(encoding="utf-8"))
         with db:
@@ -93,6 +115,7 @@ def preferences(work, op, obj):
         if op == "delete-profile":
             if not old:
                 raise LookupError
+            if db.execute("SELECT 1 FROM device_ai_bindings WHERE profile_name=? LIMIT 1",(name,)).fetchone():raise ValueError("该人设仍有手机绑定，请先重新绑定")
             db.execute("DELETE FROM profiles WHERE name=?", (name,))
             return {"removed": True}
         if not PROFILE_FIELDS.intersection(obj) and not (old and "use_by_default" in obj):
@@ -115,13 +138,19 @@ def preferences(work, op, obj):
         return {"name": name, "revision": revision + 1, "default": default_name(db) == name}
 
 
-def task_settings(db, obj):
+def task_settings(db, obj, *, binding=None):
     # Explicit null means 'do not use my usual profile this time'.
-    name = obj["profile"] if "profile" in obj else default_name(db)
-    settings = profile(db, text(name, 80)) if name is not None else {}
+    if binding is not None:
+        from .reply_context import token
+        if "profile" in obj and obj["profile"]!=binding["profile_name"]:raise ValueError("请在手机 AI 设置中更换人设")
+        settings={**binding["profile"],"_ai_binding":token(binding)}
+    else:
+        name = obj["profile"] if "profile" in obj else default_name(db)
+        settings = profile(db, text(name, 80)) if name is not None else {}
     temporary = obj.get("this_time", {})
     fields(temporary, (), PROFILE_FIELDS - {"memory"})
     for key, value in temporary.items():
+        if binding is not None and key=="persona":raise ValueError("本次可调整写法，不能临时更换手机身份")
         value = text(value)
         if key in ("avoid", "rules") and settings.get(key):
             value = settings[key] + "\n" + value
@@ -202,6 +231,8 @@ def create(work, obj, *, part=None, frozen=None, upstream=None):
         raise ValueError
     cap = number(obj.get("limit", 10), 1000)
     src = upstream["source"] if upstream else sources.describe(work, text(obj["run_id"], 128))
+    from .reply_context import resolve_source
+    resolve_source(work,src)
     if kind != "message" and src["workflow"].startswith("wechat_"):
         raise PermissionError
     platform = text(obj["platform"], 48) if "platform" in obj else None
@@ -226,7 +257,9 @@ def create(work, obj, *, part=None, frozen=None, upstream=None):
 
     task_id, now = uuid4().hex, timestamp()
     with database(work, write=True) as db:
-        settings = task_settings(db, obj) if frozen is None else frozen
+        from .reply_context import from_database
+        b=from_database(db,src.get("device_identity"))
+        settings = task_settings(db,obj,binding=b) if b is not None or frozen is None else frozen
         db.execute(
             """INSERT INTO jobs(id,source,goal,kind,policy,settings,max_targets,phase,created,updated)
                       VALUES(?,?,?,?,?,?,?,?,?,?)""",

@@ -153,9 +153,14 @@ def xhs_confirm(tree,package,name):
         if parent is n or n not in set(parent.iter("node")) or len(bounds(parent))!=4:
             continue
         l,t,r,b=bounds(parent)
-        labels={label(c) for c in parent.iter("node") if c.get("package")==package}
+        labels={label(c) for c in parent.iter("node") if c.get("package")==package and label(c)}
+        headings={"发送给","发送给：","分享给","确认分享"}
         if ((r-l)<width*.97 and (b-t)<height*.55 and label(button)=="发送"
-                and labels & {"发送给","发送给：","分享给","确认分享"}):
+                and labels & headings):
+            # A named modal must prove one recipient, not merely contain the
+            # expected name among several selected contacts. Unknown labels
+            # are deliberately not interpreted as a second safe destination.
+            if labels-({"发送","取消",name}|headings):raise TargetUnavailable
             return centre(ancestor(button,links,package))
     raise TargetUnavailable
 
@@ -185,7 +190,12 @@ class Forward:
             recent=xhs_recent(tree,self.package,recipient)
             if recent is not None:
                 # Selecting may send immediately; reserve before touching.
-                return self.xhs_dispatch(recent,recipient,note,write)
+                def recent_point():
+                    self.phone.require_focus(self.package)
+                    point=xhs_recent(self.phone.layout(),self.package,recipient)
+                    if point is None:raise TargetUnavailable
+                    return point
+                return self.xhs_dispatch(recent_point,recipient,note,write)
             if note is not None:raise TargetUnavailable
         self.phone.tap(*option(tree,self.package,"私信" if self.platform=="douyin" else "私信好友"))
         self.phone.pause(.7)
@@ -204,20 +214,25 @@ class Forward:
             write()
             self.phone.pause(.85)
             tree=self.phone.layout()
-            search_field(tree,self.package)
+            picker(tree,self.package,self.platform)
             row=recipient_row(tree,self.package,self.platform,recipient)
+        def current_row():
+            self.phone.require_focus(self.package)
+            current=self.phone.layout()
+            picker(current,self.package,self.platform)
+            return recipient_row(current,self.package,self.platform,recipient)
         if self.platform=="douyin":
-            point=final_point(row,self.package)
-            return lambda:self.phone.tap(*point)
-        # A selection may itself send on some versions: reserve the request
-        # before the first recipient tap. A missing confirmation is unknown,
-        # not a reason to retry or try a second contact.
-        return self.xhs_dispatch(centre(row),recipient)
+            final_point(row,self.package)
+            return lambda:self.phone.tap(*final_point(current_row(),self.package))
+        # Selection may send immediately, so reserve before tapping. Re-read
+        # the current picker and exact name rather than reuse a stale position.
+        return self.xhs_dispatch(lambda:centre(current_row()),recipient)
 
-    def xhs_dispatch(self,pt,recipient,note=None,write=None):
+    def xhs_dispatch(self,point,recipient,note=None,write=None):
         def dispatch():
-            self.phone.tap(*pt)
+            self.phone.tap(*point())
             self.phone.pause(.65)
+            self.phone.require_focus(self.package)
             tree=self.phone.layout()
             if note is None:
                 self.phone.tap(*xhs_confirm(tree,self.package,recipient))
@@ -231,6 +246,7 @@ class Forward:
                 self.phone.require_focus(self.package)
                 self.phone.key("BACK")
                 self.phone.pause(.35)
-            _,point=xhs_inline_fields(self.phone.layout(),self.package,recipient,note)
-            self.phone.tap(*point)
+            self.phone.require_focus(self.package)
+            _,send=xhs_inline_fields(self.phone.layout(),self.package,recipient,note)
+            self.phone.tap(*send)
         return dispatch

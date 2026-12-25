@@ -3,6 +3,7 @@ import base64
 from collections import Counter
 from math import sqrt
 from ..device.android import LayoutUnavailable
+from ..device.commands import CommandTimeout
 from ..adapters import wechat_context_visual
 
 
@@ -33,7 +34,7 @@ def attachment_indices(current,kind):
     """An explicitly chosen current voice/file may coexist with other gaps."""
     from ..adapters.wechat_message_meta import readable_file
     rows=current.get("messages",[]);start=current.get("current_view_start",0)
-    if (kind not in {"voice","file"} or not isinstance(rows,list) or type(start) is not int
+    if (kind not in {"voice","file","video"} or not isinstance(rows,list) or type(start) is not int
             or not 0<=start<len(rows) or any(not isinstance(r,dict) for r in rows)):return []
     last_operator=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get("speaker")=="operator"),start)
     if rows[-1].get("speaker")!="customer":return []
@@ -55,13 +56,13 @@ def attachment_index(current,kind,selected=None):
     return selected_index(attachment_indices(current,kind),selected)
 
 
-def media_choices(current):
+def media_choices(current,*,include_video=False):
     """Expose explicit positions with human-readable metadata; no image bytes."""
     rows=current.get("messages",[])
     choices=[]
     file_counts=Counter(rows[i].get("filename") for i in attachment_indices(current,"file"))
     for kind,indices in (("image",image_indices(current)),("voice",attachment_indices(current,"voice")),
-                         ("file",attachment_indices(current,"file"))):
+                         ("file",attachment_indices(current,"file")),("video",attachment_indices(current,"video") if include_video else [])):
         for i in indices:
             row=rows[i]
             # A new voice conversion needs a positively distinguishable bubble.
@@ -69,6 +70,9 @@ def media_choices(current):
             if kind=="voice" and len(indices)>1 and not row.get("transcript"):
                 continue
             if kind=="file" and file_counts[row.get("filename")]>1:
+                continue
+            if kind=="video" and not (type(row.get("duration_seconds")) is int and 0<row["duration_seconds"]<=21600
+                    or row.get("duration_seconds") is None and row.get("video_hint")=="play_ring"):
                 continue
             choices.append({"index":i,"kind":kind,**{key:row[key] for key in ("filename","duration_seconds") if key in row}})
     return sorted(choices,key=lambda item:item["index"])
@@ -167,6 +171,19 @@ def opened_image(phone,w,h,data,tile,name):
         W,H,view=pixels(png,min(4,phone.control.remaining()))
         rect=viewer_bounds(W,H,view)
         matched=same_preview(w,data,tile,W,view,rect)
+        if matched:
+            # A native player can initially display its poster. Do not certify
+            # it as a complete still image when a real video clock is present.
+            from .wechat_video import native_position,position
+            try:playing=native_position(phone.layout(timeout=4))
+            except (LayoutUnavailable,CommandTimeout,AttributeError,TypeError,TimeoutError):playing=None
+            if playing is None:
+                try:
+                    playing=next((p for t,(_,y) in locations(png,(0,.76,1,.23),min(4,phone.control.remaining()),"en-US")
+                                  if y>.76*H and (p:=position(t,explicit=False)) is not None),None)
+                except (LayoutUnavailable,ImportError,TimeoutError):playing=None
+            if playing is not None:
+                matched=False;break
         if matched or attempt==2:break
         phone.pause(.85)
     def title(png):
@@ -187,7 +204,7 @@ def opened_image(phone,w,h,data,tile,name):
     return region_jpeg(W,H,view,rect,min(7,phone.control.remaining()),74000,detailed=True) if matched else None
 
 
-def capture(phone,ctx,launch,account,name,settings,current,*,encoder=None,selected=None):
+def capture(phone,ctx,launch,account,name,settings,current,*,encoder=None,selected=None,list_only=False):
     index=image_index(current,selected)
     if index is None:raise LayoutUnavailable
     start=current.get("current_view_start",0)
@@ -214,6 +231,6 @@ def capture(phone,ctx,launch,account,name,settings,current,*,encoder=None,select
         else:jpeg=encoder(w,h,data,rect,min(5,phone.control.remaining()))
         if not isinstance(jpeg,bytes) or not jpeg.startswith(b"\xff\xd8") or len(jpeg)>74000:raise LayoutUnavailable
         images.append(("data:image/jpeg;base64,"+base64.b64encode(jpeg).decode("ascii"),detail))
-    result=wechat_context_visual.read(phone,ctx,launch,account,name,settings,max_screens=1,latest_view=latest)
+    result=wechat_context_visual.read(phone,ctx,launch,account,name,settings,max_screens=1,latest_view=latest,**({"list_only":True} if list_only else {}))
     if len(images)!=1 or result["messages"]!=current["messages"][start:]:raise LayoutUnavailable
     return index,*images[0]

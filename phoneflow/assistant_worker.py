@@ -49,6 +49,9 @@ def run(work,unlock_broker=None):
     while not lock.try_acquire():
         if time.monotonic()>=until:return
         time.sleep(.2)
+    from .device.human_priority import PlanObservers
+    observers=PlanObservers()
+    last_observers=0
     try:
         # The ownership lock proves no other worker can still use these leases.
         if sch.recover_abandoned_worker():
@@ -64,7 +67,10 @@ def run(work,unlock_broker=None):
                     running.remove(future)
                     try:future.result()
                     except sqlite3.Error:pass
-                enabled=sum(bool(p["enabled"]) for p in sch.list())
+                plans=sch.list()
+                if time.monotonic()-last_observers>=3:
+                    observers.sync(sch,plans);last_observers=time.monotonic()
+                enabled=sum(bool(p["enabled"]) for p in plans)
                 if enabled or running:idle=time.monotonic()
                 elif time.monotonic()-idle>12:return
                 for _ in range(max(0,min(MAX_PARALLEL_PLANS,enabled)-len(running))):
@@ -72,6 +78,7 @@ def run(work,unlock_broker=None):
                 time.sleep(.75)
 
     finally:
+        observers.close()
         lock.release()
 
 def main():

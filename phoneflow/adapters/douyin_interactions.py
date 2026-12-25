@@ -129,8 +129,12 @@ class Interactions:
 
     def react(self, ctx, *, kind, target):
         tree, _ = self.detail(target)
-        point = reaction(tree, self.package, kind)
-        return lambda: self.phone.tap(*point)
+        reaction(tree, self.package, kind)
+        def dispatch():
+            self.phone.require_focus(self.package)
+            current,_=verify_detail(self.phone,self.package,target,self.phone.layout())
+            self.phone.tap(*reaction(current,self.package,kind))
+        return dispatch
 
     def comment(self, ctx, *, target, text):
         return self.prepare(target, text, None)

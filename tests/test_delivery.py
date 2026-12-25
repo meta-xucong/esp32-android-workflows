@@ -90,6 +90,9 @@ class DeliveryTests(unittest.TestCase):
         for name in (".local/input/data", "config/local.toml", "outputs/a.json", "X/LOGS/a",
                      ".env", "private.pem", "demo.sqlite3", "project.local.txt", "screenshots/a.png",
                      "docs/extra.jpg", "console/public/screen.png", "new.jpeg", "photo.webp",
+                     "secrets/key.json", "runtime/tokens.json", "artifacts/private.json", "x.local.toml",
+                     "private.p12", "private.har", "capture.mp4", "messages.jsonl", "export.csv",
+                     "assistant.sqlite3-wal", "adbkey-old", "venv/file.py", "node_modules/pkg/index.js",
                      "../a", "D:/sensitive", "dir\\file", "/outside"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 public_path(name)

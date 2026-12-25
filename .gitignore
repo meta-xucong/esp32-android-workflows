@@ -55,6 +55,10 @@ reports/
 !docs/console-ux/after/12-narrow.jpg
 *.jpeg
 *.webp
+!console/public/circuit/book.webp
+!console/public/circuit/chat.webp
+!console/public/circuit/chip.webp
+!console/public/circuit/note.webp
 *.mp4
 *.xlsx
 *.csv

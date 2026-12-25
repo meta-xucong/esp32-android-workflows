@@ -22,11 +22,11 @@ export function SessionUnlockOption({selected=false,busy=false,onChange,inputRef
    {selected&&<label>手机锁屏数字密码<input ref={inputRef} type="password" inputMode="numeric" autoComplete="off" minLength={4} maxLength={16} placeholder="仅保存于本次控制台内存"/><small>密码仅在本机当前运行内存使用；计划暂停、过期、一次解锁失败或控制台重启后失效。来电期间不会解锁。</small></label>}
  </div>
 }
-export function Plans({refreshKey=0}){
- const [state,setState]=useState(null),[error,fail]=useState(""),[busy,wait]=useState(false);
- const [config,setConfig]=useState({endpoint:"local://harness",model:"Dot / Codex 当前会话",provider:"harness",allow_private:false,max_output:1500});
+export function Plans({refreshKey=0,onStateChange=()=>{}}){
+ const [state,setState]=useState(null),[error,fail]=useState(""),[busy,wait]=useState(false),changeRef=useRef(false);
+ const [config,setConfig]=useState({endpoint:"local://harness",model:"Dot / Codex 当前会话",provider:"harness",allow_private:false,allow_social_private:false,max_output:1500});
  const [editing,edit]=useState(false),[adding,add]=useState(false),[kind,setKind]=useState("assistant");
- const [probeBusy,setProbeBusy]=useState(false),[probe,setProbe]=useState(null);
+ const [probeBusy,setProbeBusy]=useState(false),probeRef=useRef(false),[probe,setProbe]=useState(null);
  const keyInput=useRef(null),[keyVersion,setKeyVersion]=useState(0),[clearKey,setClearKey]=useState(false),[useEnv,setUseEnv]=useState(false);
  function resetKey(){if(keyInput.current)keyInput.current.value="";setKeyVersion(v=>v+1);setClearKey(false);setUseEnv(false);setProbe(null);}
  const [windowed,setWindowed]=useState(false);
@@ -34,10 +34,11 @@ export function Plans({refreshKey=0}){
  const [sessionPlan,setSessionPlan]=useState(null),sessionInput=useRef(null);
  const [autoMode,setAutoMode]=useState("draft"),[autoTargets,setAutoTargets]=useState(""),[autoTexts,setAutoTexts]=useState(""),[autoPolicy,setAutoPolicy]=useState(""),[sendLimit,setSendLimit]=useState(3);
  const auto=autoMode!=="draft";
- const [task,setTask]=useState(""),[device,setDevice]=useState(""),[scope,setScope]=useState(""),[form,setForm]=useState(defaults);
- async function load(){const r=await api("plans");setState(r);if(r.model.configured&&!editing)setConfig({endpoint:r.model.endpoint,model:r.model.model,max_output:r.model.max_output,allow_private:r.model.allow_private,provider:r.model.provider||"openai"});}
+ const [task,setTask]=useState(""),[device,setDevice]=useState(""),[form,setForm]=useState(defaults);
+ useEffect(()=>{onStateChange({dirty:editing||adding||!!sessionPlan||!!unlock,busy:busy||probeBusy});return()=>onStateChange({dirty:false,busy:false})},[editing,adding,sessionPlan,unlock,busy,probeBusy,onStateChange]);
+ async function load(){const r=await api("plans");setState(r);if(r.model.configured&&!editing)setConfig({endpoint:r.model.endpoint,model:r.model.model,max_output:r.model.max_output,allow_private:r.model.allow_private,allow_social_private:r.model.allow_social_private===true,provider:r.model.provider||"openai"});}
  useEffect(()=>{let alive=true;let timer;
-   async function poll(){try{const r=await api("plans");if(!alive)return;setState(r);if(!editing&&r.model.configured)setConfig({endpoint:r.model.endpoint,model:r.model.model,max_output:r.model.max_output,allow_private:r.model.allow_private,provider:r.model.provider||"openai"});}
+   async function poll(){try{const r=await api("plans");if(!alive)return;setState(r);if(!editing&&r.model.configured)setConfig({endpoint:r.model.endpoint,model:r.model.model,max_output:r.model.max_output,allow_private:r.model.allow_private,allow_social_private:r.model.allow_social_private===true,provider:r.model.provider||"openai"});}
    catch(e){if(alive)fail(e.message)}finally{if(alive)timer=setTimeout(poll,3000)}}
    poll();return ()=>{alive=false;clearTimeout(timer)}
  },[refreshKey,editing]);
@@ -46,7 +47,7 @@ export function Plans({refreshKey=0}){
    if(sessionInput.current)sessionInput.current.value="";
    setSessionPlan(null);
  }
- async function change(body){wait(true);fail("");const sessionAuth=body.authorize_unlock===true;
+ async function change(body){if(changeRef.current)return false;changeRef.current=true;wait(true);fail("");const sessionAuth=body.authorize_unlock===true;
    if(body.op==="cancel"||body.op==="pause"||body.op==="recovery"&&body.enabled===false)clearSessionSelection(body.id);
    try{
    const pending=api("plans",body);if(sessionAuth)delete body.unlock_pin;if(body.op==="model")delete body.api_key;
@@ -54,7 +55,7 @@ export function Plans({refreshKey=0}){
  }catch(e){
    if(!sessionAuth&&body.device&&["locked","manual","unknown"].includes(e.phone)){askUnlock({name:"plans",body,challenge:e.challenge,message:e.message});return false}
    fail(e.message);return false
- }finally{if(sessionAuth)delete body.unlock_pin;wait(false)}}
+ }finally{if(sessionAuth)delete body.unlock_pin;changeRef.current=false;wait(false)}}
  async function enablePlan(p){
    const body={op:"enable",id:p.id,device:p.device,authorized:true,authorize_auto:!!p.auto};
    if(sessionPlan===p.id&&p.wake_on_due){
@@ -67,36 +68,39 @@ export function Plans({refreshKey=0}){
    return change(body);
  }
  async function testModel(){
-   if(probeBusy||config.provider!=="openai")return;
+   if(probeRef.current||config.provider!=="openai")return;
+   probeRef.current=true;
    const selected={...config},signature=JSON.stringify(selected),keyGeneration=keyVersion;
    const supplied=keyInput.current?.value?.trim();
    setProbeBusy(true);setProbe(null);
    try{setProbe({signature,keyGeneration,result:await api("model-probe",{configuration:selected,authorized:true,...(supplied?{api_key:supplied}:useEnv?{use_environment:true}:{})})});}
    catch(e){setProbe({signature,keyGeneration,result:{ok:false,message:e.message}});}
-   finally{setProbeBusy(false);}
+   finally{probeRef.current=false;setProbeBusy(false);}
  }
  function update(k,v){setForm(f=>({...f,[k]:v}));}
  if(!state)return <section className="helper-summary"><p role="status">正在查看独立 AI 计划…</p>{error&&<p role="alert">{error}</p>}</section>
  const m=state.model;
  return <section className="helper-summary knowledge-panel">
-  <h2>独立 AI 计划</h2><p>电脑可在后台继续处理指定任务。默认仅分析与拟稿。微信可单独选择并授权自动回复指定联系人，超出授权范围时转人工。</p>
-  <div className="helper-row"><h3>模型连接</h3><button className="quiet" disabled={busy} onClick={()=>{if(!editing&&m.configured)setConfig({endpoint:m.endpoint,model:m.model,max_output:m.max_output,allow_private:m.allow_private,provider:m.provider||"openai"});resetKey();edit(!editing);}}>{editing?"关闭设置":"设置模型"}</button></div>
+  <h2>独立 AI 计划</h2><p>独立计划默认仅分析和拟稿；三平台 AI 托管从首页管理。</p>
+  <div className="helper-row"><h3>模型连接</h3><button className="quiet" disabled={busy} onClick={()=>{if(!editing&&m.configured)setConfig({endpoint:m.endpoint,model:m.model,max_output:m.max_output,allow_private:m.allow_private,allow_social_private:m.allow_social_private===true,provider:m.provider||"openai"});resetKey();edit(!editing);}}>{editing?"关闭设置":"设置模型"}</button></div>
   <p>{m.configured?(m.provider==="harness"?"本机助手交接："+m.model+"（需当前助手在线读取决策请求）":m.ready?"已配置："+m.model:"已保存接口，尚缺本机模型密钥"):"尚未配置模型，计划不会向外部发送数据。"}</p>
   {editing&&<div className="knowledge-form">
-    <label>决策方式<select value={config.provider} onChange={e=>{const provider=e.target.value;resetKey();setConfig(c=>({...c,provider,endpoint:provider==="harness"?"local://harness":"",model:provider==="harness"?"Dot / Codex 当前会话":""}));}}><option value="harness">当前 Dot / Codex 会话（本机交接）</option><option value="openai">独立 API 模型</option></select></label>
-    {config.provider==="harness"?<p className="hint">等待当前助手从本机取出决策请求并返回结果，不需要 API Key；助手离线时本轮超时，不会伪造答复。</p>:<label>服务商 API 地址<input value={config.endpoint} placeholder="https://服务商/v1" onChange={e=>{resetKey();setConfig({...config,endpoint:e.target.value});}}/></label>}
-    <label>模型名称<input value={config.model} onChange={e=>setConfig({...config,model:e.target.value})}/></label><details><summary>模型输出上限</summary><label>每次最大输出 tokens<input type="number" min="200" max="4000" value={config.max_output} onChange={e=>setConfig({...config,max_output:num(e.target.value,200,4000)})}/></label></details>
+    <label>决策方式<select value={config.provider} onChange={e=>{const provider=e.target.value;resetKey();setConfig(c=>({...c,provider,allow_private:false,allow_social_private:false,endpoint:provider==="harness"?"local://harness":"",model:provider==="harness"?"Dot / Codex 当前会话":""}));}}><option value="harness">当前 Dot / Codex 会话（本机交接）</option><option value="openai">独立 API 模型</option></select></label>
+    {config.provider==="harness"?<p className="hint">等待当前助手从本机取出决策请求并返回结果，不需要 API Key；助手离线时本轮超时，不会伪造答复。</p>:<label>服务商 API 地址<input value={config.endpoint} placeholder="https://服务商/v1" onChange={e=>{resetKey();setConfig({...config,endpoint:e.target.value,allow_private:false,allow_social_private:false});}}/></label>}
+    <label>模型名称<input value={config.model} onChange={e=>setConfig({...config,model:e.target.value,allow_private:false,allow_social_private:false})}/></label><details><summary>模型输出上限</summary><label>每次最大输出 tokens<input type="number" min="200" max="4000" value={config.max_output} onChange={e=>setConfig({...config,max_output:num(e.target.value,200,4000)})}/></label></details>
     {config.provider==="openai"&&<>
-      {m.key_storage?<><label>API Key（远程模型需要）<input ref={keyInput} type="password" autoComplete="new-password" maxLength={4096} disabled={clearKey||useEnv} placeholder={m.provider==="openai"&&m.endpoint===config.endpoint&&m.key_source==="saved"?"已安全保存，留空沿用":"粘贴服务商提供的密钥"} onChange={()=>{setKeyVersion(v=>v+1);setProbe(null);}}/></label>
+      {m.key_storage?<><label>API Key（远程模型需要）<input ref={keyInput} type="password" autoComplete="new-password" maxLength={4096} disabled={clearKey||useEnv} placeholder={m.provider==="openai"&&m.endpoint===config.endpoint&&m.key_source==="saved"?"已安全保存，留空沿用":"粘贴服务商提供的密钥"} onChange={()=>{setKeyVersion(v=>v+1);setProbe(null);setConfig(c=>({...c,allow_private:false,allow_social_private:false}));}}/></label>
       <small>密钥由当前 Windows 账户加密保护，不显示原文。保存不同接口会移除原密钥，请填写新密钥。本机模型可以不填。</small>
-      {m.provider==="openai"&&m.key_source==="saved"&&m.endpoint===config.endpoint&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={clearKey} onChange={e=>{resetKey();setClearKey(e.target.checked);}}/>删除这个已保存的密钥</label>}</>:<p className="hint">此系统暂不支持界面保存密钥，可使用本机 PHONEFLOW_MODEL_API_KEY 环境变量；本机模型可以无需密钥。</p>}
-      {m.environment_available&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useEnv} onChange={e=>{resetKey();setUseEnv(e.target.checked);}}/>明确使用本机环境变量中的密钥连接此接口</label>}
+      {m.provider==="openai"&&m.key_source==="saved"&&m.endpoint===config.endpoint&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={clearKey} onChange={e=>{resetKey();setClearKey(e.target.checked);setConfig(c=>({...c,allow_private:false,allow_social_private:false}));}}/>删除这个已保存的密钥</label>}</>:<p className="hint">此系统暂不支持界面保存密钥，可使用本机 PHONEFLOW_MODEL_API_KEY 环境变量；本机模型可以无需密钥。</p>}
+      {m.environment_available&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={useEnv} onChange={e=>{resetKey();setUseEnv(e.target.checked);setConfig(c=>({...c,allow_private:false,allow_social_private:false}));}}/>明确使用本机环境变量中的密钥连接此接口</label>}
       {m.provider==="openai"&&m.endpoint===config.endpoint&&m.key_source==="environment"&&<small>当前使用本机环境变量中的密钥，留空沿用；新接口须重新选择密钥方式。</small>}
       <button className="quiet" disabled={probeBusy||clearKey||!config.endpoint.trim()||!config.model.trim()} onClick={testModel}>{probeBusy?"正在测试…":"测试连接（1次）"}</button>
       <small>仅发送一条虚构测试请求，可能消耗少量接口额度，不读取微信或修改已保存设置。</small>
       {probe?.signature===JSON.stringify(config)&&probe.keyGeneration===keyVersion&&<ModelProbeResult result={probe.result}/>}
     </>}
-    <label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={config.allow_private} onChange={e=>setConfig({...config,allow_private:e.target.checked})}/>允许所选决策方式接收已指定的微信文字会话，用于客服回复的拟稿</label>
+    <label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={config.allow_private} onChange={e=>setConfig({...config,allow_private:e.target.checked})}/>{config.provider==="harness"?"允许当前本机助手读取已授权的微信、抖音、小红书会话，用于客服拟稿":"允许所选模型接收已授权微信会话及本次选定附件内容，用于客服拟稿"}</label>
+    {config.provider==="openai"&&<label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={config.allow_social_private===true} onChange={e=>setConfig({...config,allow_social_private:e.target.checked})}/>明确允许将已授权抖音、小红书私信和本次选定的媒体内容发送给当前外部模型 API 用于拟稿</label>}
+    {config.provider==="openai"&&<small>此选项默认关闭，与微信授权独立。开启会向所选服务商传输必要内容，可能产生接口费用；更换接口、模型或密钥后需重新授权。</small>}
     <button className="primary" disabled={busy||!config.endpoint.trim()||!config.model.trim()} onClick={async()=>{const key=keyInput.current?.value?.trim();const body={op:"model",configuration:config,...(config.provider==="openai"&&key?{api_key:key}:{}),...(config.provider==="openai"&&clearKey?{clear_key:true}:{}),...(config.provider==="openai"&&useEnv?{use_environment:true}:{})};if(await change(body)){resetKey();edit(false);}}}>保存模型设置</button><small>保存不自动发请求；若改变模型、接口或密钥，相关已启用计划需重新确认。</small>
   </div>}
   <div className="helper-row"><h3>我的计划</h3><button className="primary" disabled={busy} onClick={()=>add(!adding)}>{adding?"关闭":"新建计划"}</button></div>
@@ -104,7 +108,7 @@ export function Plans({refreshKey=0}){
    <label>处理内容<select value={kind} onChange={e=>{setKind(e.target.value);if(e.target.value==="wechat")setForm(f=>({...f,seconds:240,max_items:5}));else setForm(f=>({...f,seconds:90,max_items:20}));}}><option value="assistant">已有的公开内容助手任务</option><option value="wechat">微信客服未读</option></select></label>
    {kind==="assistant"?<label>选择待处理的助手任务<select value={task} onChange={e=>setTask(e.target.value)}><option value="">请选择</option>{state.tasks.map(t=><option key={t.id} value={t.id}>{t.goal} · {t.device}</option>)}</select></label>:<>
    <label>选择已配置客服范围的手机<select value={device} onChange={e=>setDevice(e.target.value)}><option value="">请选择</option>{state.wechat.map(d=><option key={d.alias} value={d.alias}>{d.label||d.alias} · 已指定 {d.count} 个会话</option>)}</select></label>
-   <label>使用哪个业务资料范围（可选）<input value={scope} onChange={e=>setScope(e.target.value)} placeholder="例如：默认业务"/></label>
+   <p className="hint">自动使用当前手机 AI 设置中的人设和业务资料。</p>
    <p className="hint">只读已保存的客服范围，需明确授权所选模型接收会话原文。</p>
    <label><input type="checkbox" style={{display:"inline",width:"auto",marginRight:8}} checked={wake} onChange={e=>setWake(e.target.checked)}/>锁屏恢复：有任务时尝试唤醒手机</label>
    <small>无需密码即可恢复时自动继续；安全锁屏默认等待一次性解锁。在启用计划时可选本次内存授权，不写入密码文件，不消耗模型或运行次数。</small>
@@ -123,14 +127,15 @@ export function Plans({refreshKey=0}){
     <div className="knowledge-scope"><label>最多运行轮数<input type="number" min="1" max="100" value={form.max_runs} onChange={e=>update("max_runs",e.target.value)}/></label><label>每轮最多条数<input type="number" min="1" max="100" value={form.max_items} onChange={e=>update("max_items",e.target.value)}/></label></div>
     <div className="knowledge-scope"><label>每轮最多模型调用次数<input type="number" min="1" max="10" value={form.max_calls} onChange={e=>update("max_calls",e.target.value)}/></label><label>每轮最长（秒）<input type="number" min="10" max="300" value={form.seconds} onChange={e=>update("seconds",e.target.value)}/></label></div>
    </details>
-   <button className="primary" disabled={busy||(kind==="assistant"?!task:!device||auto&&(!autoTargets.trim()||(autoMode==="dynamic"?!autoPolicy.trim():!autoTexts.trim())))} onClick={async()=>{const details={...form,interval_minutes:num(form.interval_minutes,1,1440),days:num(form.days,1,31),max_runs:num(form.max_runs,1,100),max_items:num(form.max_items,1,100),max_calls:num(form.max_calls,1,10),seconds:num(form.seconds,10,300)}; if(await change({op:kind==="wechat"?"create-wechat":"create",task,device,knowledge_scope:scope.trim()||null,...(kind==="wechat"?{wake_on_due:wake}:{}),...(kind==="wechat"&&auto?{auto:{targets:autoTargets.split("\n").map(v=>v.trim()).filter(Boolean),...(autoMode==="dynamic"?{mode:"dynamic",policy:autoPolicy.trim()}:{texts:autoTexts.split("\n").map(v=>v.trim()).filter(Boolean)}),max_sends:num(sendLimit,1,20)}}:{}),...details}))add(false)}}>创建暂停的计划</button>
+   <button className="primary" disabled={busy||(kind==="assistant"?!task:!device||auto&&(!autoTargets.trim()||(autoMode==="dynamic"?!autoPolicy.trim():!autoTexts.trim())))} onClick={async()=>{const details={...form,interval_minutes:num(form.interval_minutes,1,1440),days:num(form.days,1,31),max_runs:num(form.max_runs,1,100),max_items:num(form.max_items,1,100),max_calls:num(form.max_calls,1,10),seconds:num(form.seconds,10,300)}; if(await change({op:kind==="wechat"?"create-wechat":"create",task,device,...(kind==="wechat"?{wake_on_due:wake}:{}),...(kind==="wechat"&&auto?{auto:{targets:autoTargets.split("\n").map(v=>v.trim()).filter(Boolean),...(autoMode==="dynamic"?{mode:"dynamic",policy:autoPolicy.trim()}:{texts:autoTexts.split("\n").map(v=>v.trim()).filter(Boolean)}),max_sends:num(sendLimit,1,20)}}:{}),...details}))add(false)}}>创建暂停的计划</button>
   </div>}
   {!state.plans.length&&!adding&&<p className="hint">暂无独立 AI 计划。先设置模型，再选择待处理的内容。</p>}
   {state.plans.map(p=><article key={p.id} className="knowledge-detail">
     <div className="helper-row"><h3>{p.name}</h3><span>{labels[p.state]||p.state}</span></div>
     <p>手机：{p.device_label||p.device}　每 {p.interval_seconds/60} 分钟　最多 {p.max_runs} 轮 · {hhmm(p.window_start)}–{hhmm(p.window_end)}</p>
     <p>下次：{fmt(p.next)}　截止：{fmt(p.end)}　已运行：{p.runs} 轮</p>
-    {p.auto&&<div className="knowledge-detail"><b>授权对象：{p.auto.targets.join("、")}</b>{p.auto.mode==="dynamic"?<><p>智能回复授权范围：</p><p style={{whiteSpace:"pre-wrap"}}>{p.auto.policy}</p></>:<><p>已批准的原文：</p><ul>{p.auto.texts.map(t=><li key={t}>{t}</li>)}</ul></>}<p>整个计划最多自动提交 {p.auto.max_sends} 次（已占用 {p.sent_attempts} 次；已提交 {p.send_status?.submitted||0} 次，未知 {p.send_status?.unknown||0} 次，未提交 {p.send_status?.not_submitted||0} 次）</p></div>}
+    {p.auto&&p.kind==="mobile_agent"&&<div className="knowledge-detail"><b>托管平台：{(p.platforms||[]).map(k=>({wechat:"微信",xhs:"小红书",douyin:"抖音"}[k]||k)).join("、")}</b><p>已授权对象 {p.auto.targets.length} 位 · 已提交 {p.send_status?.submitted||0} 条 · 未确认 {p.send_status?.unknown||0} 条</p></div>}
+    {p.auto&&p.kind!=="mobile_agent"&&<div className="knowledge-detail"><b>授权对象：{p.auto.targets.join("、")}</b>{p.auto.mode==="dynamic"?<><p>智能回复授权范围：</p><p style={{whiteSpace:"pre-wrap"}}>{p.auto.policy}</p></>:<><p>已批准的原文：</p><ul>{p.auto.texts.map(t=><li key={t}>{t}</li>)}</ul></>}<p>整个计划最多自动提交 {p.auto.max_sends} 次（已占用 {p.sent_attempts} 次；已提交 {p.send_status?.submitted||0} 次，未知 {p.send_status?.unknown||0} 次，未提交 {p.send_status?.not_submitted||0} 次）</p></div>}
     {p.last&&<p>{results[p.last.status]||p.last.status} · {p.last.reason}（模型 {p.last.used_calls} 次，条目 {p.last.used_items}）</p>}
     <RecentPlanRuns recent={p.recent}/>
     {p.kind==="wechat"&&<div className="knowledge-detail">
@@ -140,7 +145,7 @@ export function Plans({refreshKey=0}){
           onChange={checked=>{if(sessionInput.current)sessionInput.current.value="";setSessionPlan(checked?p.id:null);}}/>}
       {p.enabled&&p.wake_on_due&&p.last?.status==="device_wait"&&!p.last.reason?.includes("通话中")&&<button className="quiet" disabled={busy} onClick={()=>change({op:"recover",id:p.id,device:p.device})}>现在解锁手机</button>}
     </div>}
-    {p.enabled?<button className="quiet" disabled={busy} onClick={()=>change({op:"pause",id:p.id})}>暂停计划</button>:p.state!=="completed"&&p.state!=="expired"&&p.state!=="cancelled"&&<><p className="hint">启用后，{p.kind==="wechat"?"已指定微信会话文字":"原公开内容、本次任务要求与人设"}会交给当前配置的 {m.model||"（未配置）"} {m.provider==="harness"?"本机交接队列":""}，{p.auto?(p.auto.mode==="dynamic"?"仅在上述指定联系人及业务授权范围内智能回复，必要时留给人工。":"只有上述指定对象及完全相同的已批准原文才可自动发送。"):"仅分析或拟稿，不对外发消息。"}</p><button className="primary" disabled={busy||!m.ready||(p.kind==="wechat"&&!m.allow_private)} onClick={()=>enablePlan(p)}>{p.auto?"确认授权并启用":"确认启用"}</button></>}
+    {p.enabled?<button className="quiet" disabled={busy} onClick={()=>change({op:"pause",id:p.id})}>暂停计划</button>:!p.service_plan&&p.state!=="completed"&&p.state!=="expired"&&p.state!=="cancelled"&&<><p className="hint">启用后，{p.kind==="wechat"?"已指定微信会话文字":"原公开内容、本次任务要求与人设"}会交给当前配置的 {m.model||"（未配置）"} {m.provider==="harness"?"本机交接队列":""}，{p.auto?(p.auto.mode==="dynamic"?"仅在上述指定联系人及业务授权范围内智能回复，必要时留给人工。":"只有上述指定对象及完全相同的已批准原文才可自动发送。"):"仅分析或拟稿，不对外发消息。"}</p><button className="primary" disabled={busy||!m.ready||(p.kind==="wechat"&&!m.allow_private)} onClick={()=>enablePlan(p)}>{p.auto?"确认授权并启用":"确认启用"}</button></>}
     {!["completed","expired","cancelled"].includes(p.state)&&<button className="quiet" disabled={busy} onClick={()=>change({op:"cancel",id:p.id})}>取消计划（保留历史）</button>}
   </article>)}
   {error&&<p role="alert">{error}</p>}

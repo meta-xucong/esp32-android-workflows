@@ -9,6 +9,7 @@ from threading import Event,Thread
 from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid5, NAMESPACE_URL
 from urllib.parse import parse_qs, urlsplit
 
 from .access import AccessError
@@ -24,6 +25,22 @@ def default_configs(directory):
     primary = directory / "local.toml"
     extras = sorted(p for p in directory.glob("local.*.toml") if not p.name.endswith(".example.toml"))
     return ([primary] if primary.is_file() else []) + extras
+
+
+def instance_id(work, configs):
+    """Identify exactly the same local installation, state and config set."""
+    paths = [ROOT, work, *configs]
+    scope = json.dumps([os.path.normcase(str(Path(p).resolve())) for p in paths])
+    return str(uuid5(NAMESPACE_URL, "phoneflow-console:" + scope))
+
+
+def existing_instance(base, expected):
+    try:
+        request = Request(base + "api/instance", headers={"X-PhoneFlow": "console"})
+        with urlopen(request, timeout=2) as response:
+            return json.load(response).get("instance") == expected
+    except (OSError, AttributeError, TypeError, ValueError):
+        return False
 
 
 class LocalHandler(BaseHTTPRequestHandler):
@@ -94,12 +111,32 @@ class LocalHandler(BaseHTTPRequestHandler):
         if self.headers.get("X-PhoneFlow") != "console":
             return self.reject("请通过本机控制台操作。",403)
         if get:
+            if action=="device-unlock":
+                return self.result(app.access.device_unlocks.view(app.access,qs.get("device")))
+            if action=="ai-settings":
+                from .ai_settings import view
+                return self.result(view(app,qs))
+            if action=="social-private":
+                from .social_private import view
+                return self.result(view(app,qs))
+            if action=="mobile-service":
+                from .mobile_service import view
+                return self.result(view(app,qs.get("device")))
+            if action=="wechat-service":
+                from .wechat_service import view
+                return self.result(view(app,qs.get("device")))
+            if action=="remote-status":
+                from .remote_status import view
+                return self.result(view(app))
             if action=="plans-status":
                 from ..assistant.scheduler import Scheduler
                 return self.result({"enabled":sum(p["enabled"] for p in Scheduler(app.work).list())})
             if action=="plans":
                 from .plans import view
                 return self.result(view(app))
+            if action in {"douyin-comment-inbox","xhs-comment-inbox"}:
+                from .social_comments import listing
+                return self.result(listing(app,qs,action.split("-")[0]))
             if action in {"public-interaction","public-interaction-status"}:
                 from . import public_interaction as interaction
                 return self.result(interaction.get(app,qs) if action=="public-interaction" else interaction.status(app,qs))
@@ -114,6 +151,8 @@ class LocalHandler(BaseHTTPRequestHandler):
                 states = app.keepalive_states()
                 return self.result({"phones": [{**phone, **app.device_info(phone["alias"]), "keepalive": states[phone["alias"]]}
                                                for phone in app.access.phones()]})
+            if action == "instance":
+                return self.result({"instance": self.server.instance})
             if action == "config":
                 return self.result(app.options())
             if action == "boards":
@@ -121,7 +160,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             if action == "knowledge":
                 from ..assistant import knowledge
                 op=qs.get("op","list")
-                if op not in {"list","get","lookup"}:raise RequestError("只读资料操作。")
+                if op not in {"list","get","lookup","scopes"}:raise RequestError("只读资料操作。")
                 return self.result(knowledge.operation(app.work,op,qs))
             if action == "assistant":
                 from .assistant import panel
@@ -137,28 +176,59 @@ class LocalHandler(BaseHTTPRequestHandler):
                 return self.result(app.detail(qs["id"]))
         else:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= (9*1024*1024 if action=="knowledge" else MAX_BODY) or self.headers.get_content_type() != "application/json":
+            # Human-reviewed Chinese excerpts may use three UTF-8 bytes per
+            # character. Only the three explicit, bounded text forms need a
+            # larger request envelope; their own schema/length checks apply.
+            body_limit=9*1024*1024 if action=="knowledge" else 64*1024 if action in {"social-private-preview","social-notification-associate","social-notification-draft"} else MAX_BODY
+            if not 0 < length <= body_limit or self.headers.get_content_type() != "application/json":
                 return self.reject("请求过大或格式不正确。",400)
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise RequestError("请填写任务表单。")
+            if action in {"social-private-bind","social-private-once","social-private-revoke","social-private-hold","social-private-resolve","social-private-notice","social-private-preview"}:
+                from . import social_private
+                if action=="social-private-revoke":return self.result(social_private.revoke(app,body))
+                if action=="social-private-hold":return self.result(social_private.hold(app,body))
+                if action=="social-private-resolve":return self.result(social_private.resolve(app,body))
+                return self.result(social_private.start(app,body,action.rsplit("-",1)[-1]))
+            if action in {"social-notification-associate","social-notification-draft"}:
+                from . import social_private
+                return self.result(social_private.link_notice(app,body,draft=action.endswith("-draft")))
+            if action=="remote-stop":
+                from .remote_status import stop
+                return self.result(stop(app,body))
             if action=="plans-stop":
                 from ..assistant.scheduler import Scheduler
                 paused=Scheduler(app.work).pause_all()
                 app.session_unlocks.clear()
                 return self.result({"paused":paused})
+            if action=="device-unlock":
+                return self.result(app.access.device_unlocks.change(app.access,body))
             if action=="runtime-unlock":
                 from ..assistant.scheduler import Scheduler
                 if set(body)!={"plan","run","epoch"}:raise RequestError("无效的本机计划授权请求")
                 sch=Scheduler(app.work)
                 run=sch.active_run(body["plan"],body["run"],body["epoch"])
-                return self.result({"status":app.session_unlocks.perform(sch,app.access,run) if run else "authorization_required"})
+                from .session_unlock import perform_managed
+                if run and run["spec"].get("kind")=="mobile_agent" and "wechat" in run["spec"].get("platforms",[]):
+                    from ..assistant.mobile_agent import project_wechat
+                    run=project_wechat(run)
+                return self.result({"status":perform_managed(sch,app.access,run) if run and run["spec"].get("customer_service") else app.session_unlocks.perform(sch,app.access,run) if run else "authorization_required"})
             if action in {"public-ai-draft","wechat-ai-draft"}:
                 from .one_shot import generate
                 return self.result(generate(app,body,private=action=="wechat-ai-draft"))
+            if action=="ai-settings":
+                from .ai_settings import change
+                return self.result(change(app,body))
             if action=="model-probe":
                 from .plans import probe
                 return self.result(probe(app,body))
+            if action=="mobile-service":
+                from .mobile_service import change
+                return self.result(change(app,body))
+            if action=="wechat-service":
+                from .wechat_service import change
+                return self.result(change(app,body))
             if action=="plans":
                 from .plans import change
                 return self.result(change(app,body))
@@ -166,6 +236,10 @@ class LocalHandler(BaseHTTPRequestHandler):
                 from ..assistant import knowledge
                 if body.get("op") not in {"stage","confirm","withdraw"}:raise RequestError("未识别的资料操作。")
                 return self.result(knowledge.operation(app.work,body["op"],body))
+            if action in {"douyin-comment-disposition","xhs-comment-disposition"}:
+                from .social_comments import disposition
+                with app.access.target(body.get("device")):
+                    return self.result(disposition(app,body,action.split("-")[0]))
             if action in {"public-draft","public-send"}:
                 from . import public_interaction as interaction
                 return self.result(interaction.save(app,body) if action=="public-draft" else interaction.start(app,body))
@@ -223,6 +297,8 @@ class Desktop(ThreadingHTTPServer):
 
     def __init__(self, work, configs, port):
         super().__init__(("127.0.0.1", port), LocalHandler)
+        configs = tuple(configs)
+        self.instance = instance_id(work, configs)
         self.local = Console(work, configs)
         self.local.unlock_broker_url=f"http://127.0.0.1:{self.server_port}"
         self.local.keepalive_states()
@@ -252,20 +328,16 @@ def main():
     args = parser.parse_args()
     if not (CLIENT / "index.html").is_file():
         parser.error("请先在 console 目录执行 npm run build。")
+    configs = args.config or default_configs(args.work_dir / "config")
     try:
-        server = Desktop(args.work_dir, args.config or default_configs(ROOT / "config"), args.port)
+        server = Desktop(args.work_dir, configs, args.port)
     except OSError as exc:
         # Reopening the shortcut should focus the existing console, never start a second runner.
-        if args.open and not args.config:
+        if args.open:
             base = f"http://127.0.0.1:{args.port}/"
-            try:
-                request = Request(base + "api/config", headers={"X-PhoneFlow": "console"})
-                with urlopen(request, timeout=2) as response:
-                    if "cross_platform_review" in json.load(response)["names"]:
-                        webbrowser.open(base)
-                        return
-            except (OSError, KeyError, TypeError, ValueError):
-                pass
+            if existing_instance(base, instance_id(args.work_dir, configs)):
+                webbrowser.open(base)
+                return
         parser.error(f"无法启动本地控制台（{type(exc).__name__}），请检查端口或工作目录。")
     url = f"http://127.0.0.1:{server.server_port}/"
     print("PhoneFlow  " + url, flush=True)

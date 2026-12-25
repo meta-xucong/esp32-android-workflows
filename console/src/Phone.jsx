@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowClockwise, Plug, CheckCircle, DeviceMobile, LockKey, WifiSlash, WifiHigh } from "@phosphor-icons/react";
 import { api, Modal } from "./common";
+import { DeviceUnlock } from "./DeviceUnlock";
 
 export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
 export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知", changed:"配置已变化"};
@@ -11,6 +12,35 @@ export function initialDevice(devices,explicit="") {
     if(explicit)return explicit;
     const ready=devices.filter(online);
     return ready.length===1?ready[0].alias:devices.length===1?devices[0].alias:"";
+}
+
+// The active remote is an explicit choice, not a fallback to another online phone.
+export function remoteSelection(devices=[],selected="") {
+    return selected||initialDevice(devices);
+}
+export function remoteRuns(runs=[],alias="") {
+    return alias?runs.filter(row=>row.device===alias):[];
+}
+export function RemoteDevicePicker({devices=[],selected="",onSelect=()=>{},active=[],checking=false,failed=false,refresh=()=>{},connect=()=>{}}){
+    const alias=remoteSelection(devices,selected);
+    const current=devices.find(d=>d.alias===alias);
+    const connected=devices.filter(online).length;
+    const status=d=>failed?"状态未知":phoneLabel[d?.status]||"未连接";
+    const running=d=>active.some(r=>r.device===d.alias);
+    return <section className="remote-device-picker" aria-label="切换手机遥控器">
+        <div className="remote-device-heading"><div><h2>控制哪台手机</h2><small>{failed?"连接状态暂不可确认":devices.length?`${connected} 台已连接 · 共 ${devices.length} 台`:"还没有添加手机"}</small></div>
+            <button type="button" className="quiet remote-refresh" disabled={checking} onClick={refresh}><ArrowClockwise aria-hidden="true"/>{checking?"检测中":"重新检测"}</button></div>
+        <div className="remote-device-options" role="group" aria-label="已添加手机">
+            {devices.map(d=><div className="remote-device-row" key={d.alias}><button type="button" className="remote-device-option" aria-pressed={d.alias===alias} onClick={()=>onSelect(d.alias)}>
+                <DeviceMobile aria-hidden="true" weight="duotone"/><span><strong>{phoneName(d)}</strong>
+                <small><i className={"connection-dot "+(!failed&&online(d)?"connected":"")} aria-hidden="true"/>{status(d)}{running(d)?" · 有任务":""}{d.alias===alias?" · 人设："+(d.ai_binding_state==="unconfigured"?"待设置":d.reply_profile||"通用默认"):""}</small></span>
+                {d.alias===alias&&<span className="remote-selected">当前</span>}
+            </button><DeviceUnlock device={d.alias} label={phoneName(d)}/></div>)}
+        </div>
+        {!current&&<p className="remote-device-note" role="status">{alias?"原选手机当前不在设备列表，请重新选择。":devices.length?"先选择一台手机，再开始操作。":"首次使用请先连接手机。"}</p>}
+        {current&&!online(current)&&<p className="remote-device-note" role="status">{phoneName(current)}{failed||current.status==="unknown"?"状态暂不可确认":"未连接"}，不会自动改用其他手机。{connected?"可切换另一台，或等待原手机恢复。":"连接后再开始任务。"}</p>}
+        {!connected&&!failed&&<button type="button" className="quiet remote-connect" onClick={connect}>连接手机 · 查看方法</button>}
+    </section>;
 }
 
 export function usePhones() {
@@ -34,7 +64,7 @@ export function usePhones() {
                 }
             } catch {
                 if (!disposed) {
-                    setPhones([]);
+                    setPhones(previous => previous || []);
                     fail(true);
                 }
             } finally {

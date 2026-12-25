@@ -76,4 +76,11 @@ CREATE TABLE IF NOT EXISTS sequence_parts (
     paused_here INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(list_id,position)
 );
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS device_ai_bindings (
+    device_id TEXT PRIMARY KEY,
+    profile_name TEXT REFERENCES profiles(name) ON DELETE RESTRICT,
+    knowledge_scope TEXT,
+    revision INTEGER NOT NULL CHECK(revision>0),
+    updated TEXT NOT NULL
+);
+PRAGMA user_version=6;

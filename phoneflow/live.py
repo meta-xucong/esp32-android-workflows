@@ -96,7 +96,7 @@ def recovery_seconds(settings, *, default=15):
 
 
 def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None,
-            expected_binding=None, reserved_id=None, reference_check=None,expected_profiles=None):
+            expected_binding=None, reserved_id=None, reference_check=None,expected_profiles=None,owner_background=False,screen_recovery_factory=None):
     settings, serial, service = binding(config, alias)
     if expected_binding is not None and expected_binding != settings["_binding"]:
         raise runtime.DeviceMismatch
@@ -107,7 +107,7 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
               for key,default in (("wechat","main"),("xhs","current"),("douyin","current"))}
     if expected_profiles is not None and expected_profiles!=profiles:raise runtime.DeviceMismatch
     if snapshot is not None and run_id is None and permit is None:
-        snapshot={**snapshot,"source_profiles":profiles}
+        snapshot={**snapshot,"source_profiles":profiles,"source_reply_profile":settings.get("device",{}).get("reply_profile")}
     limits = settings.get("execution", {})
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
@@ -144,11 +144,13 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
 
     from .assistant.screen_recovery import ScreenRecovery
     foreground=Foreground(settings["_lock_key"])
-    return runtime.execute(
-        work_dir, snapshot=snapshot, run_id=run_id, reserved_id=reserved_id, mode="adb", alias=alias,
-        recover_screen=ScreenRecovery(phone,work_dir,foreground=foreground),
-        build_actions=actions,
-        control=control, foreground=foreground, permit=permit, part=part,
-        binding=settings["_binding"], profiles=profiles,
-        recover_device=(lambda: phone.reconnect_once(wait)) if wait and not permit and (service or isinstance(getattr(phone,"transport",None),SerialBoundTcp)) else None,
-    )
+    from .device.human_priority import observe
+    with observe(phone,settings["_lock_key"],package="com.tencent.mm",background=owner_background):
+        return runtime.execute(
+            work_dir, snapshot=snapshot, run_id=run_id, reserved_id=reserved_id, mode="adb", alias=alias,
+            recover_screen=(ScreenRecovery(phone,work_dir,foreground=foreground) if screen_recovery_factory is None else screen_recovery_factory(phone,foreground)),
+            build_actions=actions,
+            control=control, foreground=foreground, permit=permit, part=part,
+            binding=settings["_binding"], profiles=profiles,
+            recover_device=(lambda: phone.reconnect_once(wait)) if wait and not permit and (service or isinstance(getattr(phone,"transport",None),SerialBoundTcp)) else None,
+        )

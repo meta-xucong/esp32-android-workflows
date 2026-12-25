@@ -56,23 +56,35 @@ class Console:
         self.devices,self.device_metadata,self.device_errors=device_catalog(configs)
         self.device_labels={alias:info["label"] for alias,info in self.device_metadata.items()}
         self.access=Access(self.devices, identities={alias:info["identity"] for alias,info in self.device_metadata.items()},
-                           profiles={alias:info["profiles"] for alias,info in self.device_metadata.items()},
-                           reply_profiles={alias:info["reply_profile"] for alias,info in self.device_metadata.items()})
+                           profiles={alias:info["profiles"] for alias,info in self.device_metadata.items()})
         from .session_unlock import SessionUnlocks
         self.session_unlocks=SessionUnlocks()
+        from .device_unlock import DeviceUnlocks
+        self.access.device_unlocks=DeviceUnlocks(self.work)
         self.unlock_broker_url=None
         self.keepalive = Resident(self.work)
         self.board_panel = Boards(self.work, [path for path,_ in self.devices.values()])
         self.templates = Templates(self.work)
         self.lock = Lock()
         self.busy = {}
+        self.social_jobs = {}
+        self.social_last = {}
         self.failures = {}
         self.files = {}
         with open_store(self.work):
             pass
+        from ..assistant.reply_context import pause_legacy_plans
+        pause_legacy_plans(self.work)
 
     def device_info(self, alias, *, include_defaults=False):
-        return {k:v for k,v in self.device_metadata[alias].items() if k!="identity" and (include_defaults or k!="defaults")}
+        out={k:v for k,v in self.device_metadata[alias].items() if k!="identity" and (include_defaults or k!="defaults")}
+        from ..assistant import reply_context
+        try:
+            b=reply_context.for_alias(self,alias)
+            out.update(reply_profile=b["profile_name"],ai_binding_state="ready",knowledge_scope=b["knowledge_scope"])
+        except (LookupError,ValueError,OSError,RequestError):
+            out.update(reply_profile=None,ai_binding_state="unconfigured",knowledge_scope=None)
+        return out
 
     def keepalive_states(self):
         return {alias: self.keepalive.status(config, alias) for alias, (config, _) in self.devices.items()}

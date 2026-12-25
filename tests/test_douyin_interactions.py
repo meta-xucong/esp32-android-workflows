@@ -125,6 +125,13 @@ class InteractionTests(unittest.TestCase):
             self.assertEqual(self.run_permit(name, grant)["errors"], {"request_used": 1})
             self.phone.tap.assert_called_once_with(890, 460)
 
+    def test_reaction_revalidates_post_and_state_at_dispatch(self):
+        for changed in (detail(title="另一条"),detail("已点赞，喜欢2万，按钮")):
+            self.phone.reset_mock();self.phone.layout.side_effect=[detail(),changed]
+            dispatch=Interactions(self.app,PACKAGE).react(None,kind="like",target=TARGET)
+            with self.assertRaises(TargetUnavailable):dispatch()
+            self.phone.tap.assert_not_called()
+
     def test_collapsed_caption_verifies_full_author_and_text_before_reaction(self):
         expected="这是一段长度足够的完整公开作品标题以及唯一尾部"
         target={**TARGET,"title":expected}

@@ -38,6 +38,10 @@ def send(app,body):
     if (body.get("confirm") is not True or not current or wechat_inbox.manual_state(current.get("handling_state")) or current["revision"]!=revision or
             current["draft_stale"] or current["refresh_required"] or current["draft"]!=text or not isinstance(text,str) or not text.strip()):
         raise RequestError("请先核对当前原话、保存草稿，并确认发送。")
+    if current.get("knowledge_refs"):
+        from ..assistant import knowledge,reply_context
+        cfg=reply_context.for_alias(app,alias)
+        if cfg["knowledge_scope"] is None or not knowledge.references_valid(app.work,current["knowledge_refs"],audience="private",scope=cfg["knowledge_scope"]):raise RequestError("业务资料范围或版本已变化，请重新拟稿。")
     if submission(app,device,account,name,revision):
         raise RequestError("这份回复已经提交或结果不确定，不能重复发送。")
     request=request_id(device,account,name,revision)
@@ -154,7 +158,8 @@ def context(app, body):
         data["file_preview_available"]=visual and attachment_index(data,"file") is not None
         data["media_choices"]=media_choices(data) if visual else []
     from .one_shot import model_view
-    return {"context":data,"profiles":records.preferences(app.work,"profiles",{}),"draft_model":model_view(app.work)}
+    from ..assistant import reply_context
+    return {"context":data,**reply_context.display(app,body.get("device")),"draft_model":model_view(app.work)}
 
 
 @contextmanager
@@ -235,7 +240,11 @@ def draft(app, body):
     if submission(app,device,account,name,revision):
         raise RequestError("该回复已提交或提交结果不确定，不能覆盖原草稿。")
     try:
-        wechat_inbox.save_draft(app.work,device,account,name,revision,text,body.get("knowledge_refs"),body.get("expected_draft"))
+        from ..assistant import reply_context
+        ai_binding=body.get("ai_binding")
+        if ai_binding is None and body.get("knowledge_refs"):ai_binding=reply_context.token(reply_context.for_alias(app,body.get("device")))
+        if ai_binding is not None and not reply_context.validate_for_alias(app,body.get("device"),ai_binding):raise LookupError("手机 AI 设置已变化")
+        wechat_inbox.save_draft(app.work,device,account,name,revision,text,body.get("knowledge_refs"),body.get("expected_draft"),ai_binding=ai_binding)
     except LookupError:
         raise RequestError("会话或引用资料已更新，请重新查看并拟稿。") from None
     return context(app,body)

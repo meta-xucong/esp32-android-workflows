@@ -2,7 +2,7 @@
 from pathlib import Path
 from datetime import datetime,UTC
 import json,time
-from . import model,records,knowledge,wechat_reply
+from . import model,records,knowledge,wechat_reply,reply_context,reply_engine
 
 class Stop:
     def __init__(self,current,deadline):self.current=current;self.deadline=deadline
@@ -23,23 +23,30 @@ def binding(work,config,alias):
     names=wx.scope(work,device,account)
     return settings,serial,service,device,account,names
 
-def make_spec(work,config,alias,scope,auto=None):
+def make_spec(work,config,alias,scope,auto=None,*,customer_service=False,agent_mode=False):
+    if type(agent_mode) is not bool or agent_mode and (not customer_service or auto is not None and (not isinstance(auto,dict) or auto.get("mode")!="dynamic")):
+        raise ValueError("Agent mode requires a managed draft or dynamic plan")
     settings,_,_,device,account,names=binding(work,config,alias)
+    if customer_service:
+        from ..adapters import wechat_inbox as wx
+        names=wx.service_scope(work,device,account,settings.get("apps",{}).get("wechat",{}))
     if not settings["_binding"]["stable"] or not names:
         raise ValueError("请先配置手机并保存微信客服范围")
-    if scope is not None:
-        scope=records.text(scope,80)
+    snapshot=reply_context.resolve(work,settings)
+    scope=reply_context.scope_for(snapshot,scope)
     spec={"kind":"wechat","task":None,"name":"微信客服值守（仅拟稿）","mode":"adb","device":alias,
           "identity":device,"account":account,"names":list(names),"config":str(Path(config).resolve()),
-          "knowledge_scope":scope,"reply_profile":settings.get("device",{}).get("reply_profile")}
-    spec["resolved_reply_profile"]=wechat_reply.select_profile(work,spec["reply_profile"]).get("name")
+          "knowledge_scope":scope,"reply_profile":snapshot["profile_name"],"reply_binding":snapshot}
+    spec["resolved_reply_profile"]=snapshot["profile_name"]
+    if customer_service:spec["customer_service"]=True
+    if agent_mode:spec["agent_mode"]=True
     if auto is not None:
         if not isinstance(auto,dict):raise ValueError("自动发送范围不完整")
         dynamic=auto.get("mode")=="dynamic"
         if set(auto)!=({"mode","targets","policy","max_sends"} if dynamic else {"targets","texts","max_sends"}):
             raise ValueError("自动发送范围不完整")
         targets,limit=auto["targets"],auto["max_sends"]
-        allowed=settings.get("apps",{}).get("wechat",{}).get("allowed_recipients",[])
+        allowed=names if customer_service else settings.get("apps",{}).get("wechat",{}).get("allowed_recipients",[])
         if (not isinstance(targets,list) or not targets or len(targets)>10 or any(not isinstance(n,str) or n not in names or n not in allowed for n in targets)
                 or type(limit) is not int or not 1<=limit<=20):
             raise ValueError("自动发送仅支持已配置允许的客服对象和最多 20 次")
@@ -60,18 +67,19 @@ def make_spec(work,config,alias,scope,auto=None):
 
 def unchanged(work,spec):
     settings,serial,service,device,account,names=binding(work,spec["config"],spec["device"])
-    allowed=settings.get("apps",{}).get("wechat",{}).get("allowed_recipients",[])
-    if device!=spec["identity"] or account!=spec["account"] or list(names)!=spec["names"] or settings.get("device",{}).get("reply_profile")!=spec.get("reply_profile") or any(n not in allowed for n in spec.get("auto",{}).get("targets",[])):
+    if spec.get("customer_service"):
+        from ..adapters import wechat_inbox as wx
+        names=wx.service_scope(work,device,account,settings.get("apps",{}).get("wechat",{}))
+        allowed=names
+    else:allowed=settings.get("apps",{}).get("wechat",{}).get("allowed_recipients",[])
+    if device!=spec["identity"] or account!=spec["account"] or list(names)!=spec["names"] or any(n not in allowed for n in spec.get("auto",{}).get("targets",[])):
         from .scheduler import ScopeChanged
         raise ScopeChanged("客服范围、账号或设备已变化，请暂停并重建计划")
-    if "resolved_reply_profile" in spec:
-        try:resolved=wechat_reply.select_profile(work,spec.get("reply_profile")).get("name")
-        except LookupError:
-            from .scheduler import ScopeChanged
-            raise ScopeChanged("客服人设已变化，请重新选择")
-        if resolved!=spec["resolved_reply_profile"]:
-            from .scheduler import ScopeChanged
-            raise ScopeChanged("客服人设已变化，请重新选择")
+    from .scheduler import ScopeChanged
+    try:active=reply_context.resolve(work,settings)
+    except (LookupError,ValueError) as exc:raise ScopeChanged("客服人设或资料设置已变化，请重新选择") from exc
+    if spec.get("reply_binding")!=active:
+        raise ScopeChanged("客服人设或资料设置已变化，请暂停并重建计划")
     return settings,serial,service
 
 def make_resume_spec(sch,previous_id,target):
@@ -126,7 +134,7 @@ def check_ready(work,spec):
 def recover_ready(work,spec,stop):
     """One bounded wake/dismiss attempt for an opted-in due plan. Never store or guess a PIN."""
     from ..device import screen
-    from ..device.commands import DeviceOffline,StopRequested,PhoneCallActive,PhoneCallStateUnknown
+    from ..device.commands import DeviceOffline,StopRequested,PhoneCallActive,PhoneCallStateUnknown,PhoneOwnerActive,PhoneOwnerObserve
     from ..device.queue import Foreground
     settings,serial,service=unchanged(work,spec)
     if stop.is_set():return "cancelled"
@@ -137,14 +145,19 @@ def recover_ready(work,spec,stop):
         remaining=stop.deadline-time.monotonic()
         if remaining<=1:return "cancelled"
         phone=screen.connected_phone(settings,serial,service,timeout=min(8,remaining),stop=stop)
-        phone.guard_call(force=True)
-        state=screen.read_screen(phone)
-        if state.status=="ready":return "ready"
-        if stop.is_set():return "cancelled"
-        # A known secure or obstructed system screen is not a license to enter digits.
-        if state.obstructed:return "locked"
-        state=screen.prepare(phone)
-        return "cancelled" if stop.is_set() else state.status
+        from ..device.human_priority import observe,admission
+        from contextlib import nullcontext
+        with (observe(phone,settings["_lock_key"]) if spec.get("customer_service") else nullcontext(None)) as owner:
+            phone.guard_call(force=True)
+            state=admission(phone,owner,"com.tencent.mm") if owner is not None else screen.read_screen(phone)
+            if state.status=="ready":return "ready"
+            if stop.is_set():return "cancelled"
+            # A known secure or obstructed system screen is not a license to enter digits.
+            if state.obstructed:return "locked"
+            state=screen.prepare(phone)
+            return "cancelled" if stop.is_set() else state.status
+    except PhoneOwnerObserve:return "observe"
+    except PhoneOwnerActive:return "human"
     except PhoneCallActive:return "call"
     except PhoneCallStateUnknown:return "unknown"
     except DeviceOffline:return "offline"
@@ -163,19 +176,24 @@ def action_ready(work,spec,stop,recovery=None):
             elif spec.get("wake_on_due"):state=recover_ready(work,spec,stop)
             else:state="ready" if check_ready(work,spec) else "unknown"
         except PhoneCallActive:state="call"
+        if state in {"human","observe"}:
+            from ..device.commands import PhoneOwnerActive,PhoneOwnerObserve
+            raise PhoneOwnerObserve if state=="observe" else PhoneOwnerActive
         if state!="call":return state=="ready"
         if stop.wait(5):break
     raise PhoneCallActive
 
 
 def session_recover(sch,run,stop):
-    if not run["spec"].get("session_unlock"):return "locked"
+    if not (run["spec"].get("session_unlock") or run["spec"].get("customer_service")):return "locked"
     if stop.is_set():return "cancelled"
     if sch.unlock_broker is None:return "authorization_required"
     return sch.unlock_broker(run,stop)
 
 def recovery_for_plan(sch,run,stop):
     spec=run["spec"]
+    if spec.get("customer_service") and sch.unlock_broker is not None:
+        return session_recover(sch,run,stop)
     if spec.get("session_unlock"):
         # The console owns normal screen preparation and credential entry as
         # one path. Do not prepare/dismiss keyguard twice across processes.
@@ -191,27 +209,30 @@ def action_ready_for_plan(sch,run,stop):
     return action_ready(sch.work,run["spec"],stop,recovery=recover)
 
 
-def do_phone(work,spec,stop,seconds,*,target=None):
+def do_phone(work,spec,stop,seconds,*,target=None,recovery=None):
     from .. import live
     from ..storage import open_store
     if stop.is_set():return False
     settings,_,_=unchanged(work,spec)
     args={"account":spec["account"]}
+    if spec.get("customer_service"):args["list_only"]=True
     if target is not None:args["target"]=target
-    elif (len(spec["names"])==1 and spec.get("auto") and settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"):
+    elif (not spec.get("customer_service") and len(spec["names"])==1 and spec.get("auto") and settings.get("apps",{}).get("wechat",{}).get("search_mode")=="windows_ocr"):
         args.update(watch_target=spec["names"][0],watch_key=str(spec.get("activated_at") or spec["start"]))
     step={"id":"read","action":"wechat.inbox_context" if target is not None else "wechat.inbox_scan","args":args}
     snap={"wechat_inbox_identity":spec["identity"],"flow":{"version":1,
           "name":"wechat_inbox_context" if target is not None else "wechat_inbox_scan",
           "params":{},"budget":{"seconds":max(1,int(seconds))},"steps":[step]}}
     result=live.execute(work,alias=spec["device"],config=Path(spec["config"]),snapshot=snap,
-                        expected_binding=settings["_binding"],stop=stop)
+                        expected_binding=settings["_binding"],stop=stop,**({"owner_background":True} if spec.get("customer_service") else {}),
+                        **({"screen_recovery_factory":recovery.factory if recovery is not None else lambda *_:None} if spec.get("agent_mode") else {}))
+    if recovery is not None:recovery.guard()
     if result.get("reason")=="PhoneCallActive":
         from ..device.commands import PhoneCallActive
         raise PhoneCallActive
-    if result.get("reason")=="PhoneOwnerActive":
-        from ..device.commands import PhoneOwnerActive
-        raise PhoneOwnerActive
+    if result.get("reason") in {"PhoneOwnerActive","PhoneOwnerObserve"}:
+        from ..device.commands import PhoneOwnerActive,PhoneOwnerObserve
+        raise PhoneOwnerObserve if result["reason"]=="PhoneOwnerObserve" else PhoneOwnerActive
     rid=result.get("run_id")
     with open_store(work) as db:
         row=db.db.execute("SELECT status,output FROM steps WHERE run_id=? AND step_id='read'",(rid,)).fetchone()
@@ -237,12 +258,16 @@ def send_approved(sch,run,name,revision,text,stop,seconds):
     from ..publishing import Permit
     from ..storage import open_store
     spec=run["spec"]
-    if not action_ready_for_plan(sch,run,stop):return "not_submitted"
+    from ..device.commands import PhoneOwnerActive
+    try:
+        if not action_ready_for_plan(sch,run,stop):return "not_submitted"
+    except PhoneOwnerActive:
+        return "not_submitted"
     settings,_,_=unchanged(sch.work,spec)
     req=request_id(spec["identity"],spec["account"],name,revision)
     with open_store(sch.work) as db:
         if db.dispatched("adb",req):return "unknown"
-    permit=Permit(req,"wechat.inbox_send",{"account":spec["account"],"target":name,"revision":revision,"text":text},
+    permit=Permit(req,"wechat.inbox_send",{"account":spec["account"],"target":name,"revision":revision,"text":text,**({"list_only":True} if spec.get("customer_service") else {})},
                   scope=ownership.enroll(sch.work,settings["_binding"]))
     snap={"wechat_inbox_identity":spec["identity"],"flow":{"version":1,"name":"wechat_inbox_send","params":{},
           "budget":{"seconds":max(1,int(seconds))},"steps":[{"id":"submit","action":permit.action,
@@ -258,7 +283,8 @@ def send_approved(sch,run,name,revision,text,stop,seconds):
         if not check():break
         snap["flow"]["budget"]["seconds"]=max(1,int(min(seconds,stop.deadline-time.monotonic())))
         result=live.execute(sch.work,alias=spec["device"],config=Path(spec["config"]),snapshot=snap,
-                            expected_binding=settings["_binding"],permit=permit,stop=stop,reference_check=check)
+                            expected_binding=settings["_binding"],permit=permit,stop=stop,reference_check=check,**({"owner_background":True} if spec.get("customer_service") else {}),
+                            **({"screen_recovery_factory":lambda *_:None} if spec.get("agent_mode") else {}))
         with open_store(sch.work) as db:
             row=db.db.execute("SELECT status,error_code FROM steps WHERE run_id=? AND step_id='submit'",(result.get("run_id"),)).fetchone()
             claimed=db.dispatched("adb",req)
@@ -270,22 +296,108 @@ def send_approved(sch,run,name,revision,text,stop,seconds):
     if state in {"submitted","unknown"}:wx.finish(sch.work,spec["identity"],spec["account"],name,revision,state)
     return state
 
-def drive(sch,run,provider):
+def ready_review_facts(work,scope,reason):
+    prefix="待核实事实："
+    if not scope or not isinstance(reason,str) or not reason.startswith(prefix):return False
+    question=reason[len(prefix):]
+    if not question:return False
+    def confirmed(key):
+        found=knowledge.operation(work,"lookup",{"scope":scope,"question":key,"audience":"private"})
+        return found["status"]=="confirmed" and not any(f.get("excerpt") for f in found.get("facts",[]))
+    if confirmed(question):return True
+    keys=question.split("、")
+    return len(keys)>1 and all(key and confirmed(key) for key in keys)
+
+
+def agent_context(request):
+    """Bound optional older history while retaining the verified newest turn."""
+    item=dict(request["items"][0]);messages=list(item.get("messages",[]))
+    removed=0
+    while len(messages)>1 and len(json.dumps(messages,ensure_ascii=False).encode("utf-8"))>30000:
+        messages.pop(0);removed+=1
+    item["messages"]=messages
+    if removed:
+        item["history_coherent"]=False
+        item["history_gap"]=True
+        for key in ("current_turn_start","new_visible_start","latest_visible_index"):
+            if type(item.get(key)) is int:
+                item[key]=max(0,item[key]-removed)
+        if isinstance(item.get("truncated_text_indices"),list):
+            item["truncated_text_indices"]=[n-removed for n in item["truncated_text_indices"] if type(n) is int and n>=removed]
+    return {"verified_context":item,"reply_rules":request["reply_rules"]}
+
+
+def drive(sch,run,provider,*,occurrence=None,limit=None,stats=None):
     from ..adapters import wechat_inbox as wx
     from .scheduler import Cancelled
     spec=run["spec"];deadline=time.monotonic()+min(spec["seconds"],max(0,spec["end"]-sch.clock()))
+    if occurrence is not None:
+        from .scheduler import ScopeChanged
+        if not spec.get("agent_mode") or "parent_spec" not in run or not sch.current(run):raise Cancelled()
+        expected_parent={"id":run["id"],"plan":run["plan"],"epoch":run["epoch"],"spec":run["parent_spec"]}
+        if occurrence.scheduler is not sch or occurrence.run!=expected_parent:raise ScopeChanged()
+        deadline=min(deadline,occurrence.deadline)
+    elif spec.get("agent_mode"):
+        from . import agent_cycle
+        occurrence=agent_cycle.Occurrence(sch,run,provider)
+        deadline=min(deadline,occurrence.deadline)
     stop=Stop(lambda:sch.current(run),deadline)
+    recovery=ReadRecovery(sch,run,occurrence) if occurrence is not None else None
+    try:return _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery)
+    finally:
+        if recovery is not None:recovery.close()
+
+
+class ReadRecovery:
+    """Lazily meter exception-only visual decisions against this same occurrence."""
+    def __init__(self,sch,run,occurrence):
+        self.sch,self.run,self.occurrence=sch,run,occurrence
+        self.scoped=None;self.attempted=set();self.closed=False
+    def guard(self):
+        from .scheduler import Cancelled
+        if self.closed or not self.sch.current(self.run):raise Cancelled()
+        self.occurrence.check()
+        unchanged(self.sch.work,self.run["spec"])
+        if "parent_spec" in self.run:
+            from .mobile_agent import unchanged as parent_unchanged
+            parent_unchanged(self.sch.work,self.run["parent_spec"])
+    def complete(self,request,deadline):
+        self.guard()
+        if self.scoped is None:self.scoped=self.occurrence.for_scan("wechat")
+        return self.scoped.complete(request,min(deadline,self.occurrence.deadline))
+    def factory(self,phone,foreground):
+        from .screen_recovery import ScreenRecovery
+        recovery=ScreenRecovery(phone,self.sch.work,provider=self,agent=True,foreground=foreground,private_dialog=True,guard=self.guard)
+        def attempt(action,error):
+            if action not in {"wechat.inbox_scan","wechat.inbox_context"} or action in self.attempted or len(self.attempted)>=2:return False
+            self.attempted.add(action)
+            return recovery(action,error)
+        return attempt
+    def close(self):
+        self.closed=True
+        if self.scoped is not None:self.scoped.close()
+
+
+def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
+    from ..adapters import wechat_inbox as wx
+    from .scheduler import Cancelled
+    spec=run["spec"]
     if stop.is_set():raise Cancelled()
     if spec.get("wake_on_due"):
         state=recovery_for_plan(sch,run,stop)
         if state=="cancelled":raise Cancelled()
+        if state=="unlock_binding_changed" and spec.get("agent_mode"):
+            from .scheduler import ScopeChanged
+            raise ScopeChanged("managed unlock physical identity or authorization changed")
         if state!="ready":
             reason={"locked":"手机需要解锁，等待处理；尚未读取消息。",
                     "sleeping":"手机仍在熄屏，等待恢复；尚未读取消息。",
                     "offline":"手机未连接，等待重连；尚未读取消息。",
                     "busy":"手机正忙，等待空闲；尚未读取消息。",
+                    "human":"人工使用 · 已暂停，等待空闲；保留待办。",
+                    "observe":"短暂停顿 · 正在观察；保留待办。",
                     "call":"手机通话中，等待电话结束；尚未读取消息。",
-                    "authorization_required":"当前后台锁屏授权不存在或已失效；尚未读取消息。",
+                    "authorization_required":"尚未配置本机自动解锁密码或授权已失效；请在上方手机选项旁设置。",
                       "lock_screen_unavailable":"系统锁屏界面暂无法确认；未输入密码，保留本次授权等待恢复。",
                       "unlock_binding_changed":"手机身份已变化，后台解锁授权已撤销；未读取消息。",
                       "unlock_failed":"正常解锁未成功确认；本次授权已撤销，不会再次输入密码。",
@@ -304,7 +416,7 @@ def drive(sch,run,provider):
         scan_started=datetime.now(UTC).isoformat(timespec="seconds")
         since=sch.call_wait_since(run)
         seen_since=min(scan_started,datetime.fromtimestamp(since,UTC).isoformat(timespec="seconds")) if since is not None else scan_started
-        scan_found=do_phone(sch.work,spec,stop,deadline-time.monotonic())
+        scan_found=do_phone(sch.work,spec,stop,deadline-time.monotonic(),**({"recovery":recovery} if recovery is not None else {}))
         # The current plan's discoveries survive reading the unread badge,
         # model timeout and process restart. Do not adopt pre-plan history.
         activated=datetime.fromtimestamp(spec.get("activated_at") or spec["start"],UTC).isoformat(timespec="seconds")
@@ -314,7 +426,9 @@ def drive(sch,run,provider):
             if item["seen"]<seen_since:
                 prior=wx.get_context(sch.work,spec["identity"],spec["account"],item["name"])
                 if prior and prior.get("draft") and not prior.get("draft_stale") and not prior.get("refresh_required"):
-                    if not wx.automatic_intent(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],run["plan"],run["epoch"]):continue
+                    intent=wx.automatic_intent(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],run["plan"],run["epoch"])
+                    fact_retry=bool(occurrence is not None and ready_review_facts(sch.work,spec.get("knowledge_scope"),prior.get("review_reason")))
+                    if not intent and not fact_retry and not (spec.get("customer_service") and prior.get("ai_binding") and not prior.get("review_reason") and not wechat_reply.customer_text_ready(prior) and wechat_reply.customer_auto_ready(prior,managed=True,reply_kind="clarification")):continue
                     retry_state=sch.retry_state(run,item["name"],prior["revision"])
                     if retry_state in {"submitted","unknown"}:
                         wx.finish(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],retry_state)
@@ -323,9 +437,7 @@ def drive(sch,run,provider):
                         wx.review_reason(sch.work,spec["identity"],spec["account"],item["name"],prior["revision"],"自动补发次数或本次发送总量已达上限，请核对后处理")
                         continue
                 if prior and prior.get("review_reason"):
-                    reason=prior["review_reason"];prefix="待核实事实："
-                    if not (reason.startswith(prefix) and spec.get("knowledge_scope") and knowledge.operation(
-                            sch.work,"lookup",{"scope":spec["knowledge_scope"],"question":reason[len(prefix):]})["status"]=="confirmed"):continue
+                    if not ready_review_facts(sch.work,spec.get("knowledge_scope"),prior["review_reason"]):continue
             candidates.append(item)
         # Oldest admitted unfinished items go first; fresh flags are still
         # re-read in the original verified conversation.
@@ -338,11 +450,11 @@ def drive(sch,run,provider):
             if isinstance(scan_found,dict) and scan_found.get("partial"):
                 return "partial","已完成有限范围扫描，未发现指定会话的新未读；未扫区域不作判断。"
             return "partial","本轮扫描已完成，没有新增待处理会话。"
-    profile=wechat_reply.select_profile(sch.work,spec.get("reply_profile"))
-    used=0; drafted=0; resumed=0; review=0; commits={"submitted":0,"unknown":0,"not_submitted":0}
+    profile=spec["reply_binding"]["profile"] if "reply_binding" in spec else wechat_reply.select_profile(sch.work,spec.get("reply_profile"))
+    used=occurrence.model_calls if occurrence is not None else 0; drafted=0; resumed=0; review=0; commits={"submitted":0,"unknown":0,"not_submitted":0}
     def submit_candidate(name,current,answer,refs,*,retry=False):
         if stop.is_set():return False
-        if spec.get("wake_on_due") and not action_ready_for_plan(sch,run,stop):return False
+        if (spec.get("wake_on_due") or occurrence is not None) and not action_ready_for_plan(sch,run,stop):return False
         grant=sch.reserve_send(run,name,current["revision"],answer["text"],reply_kind=answer.get("reply_kind"),refs=refs,
                                auto_eligible=answer.get("auto_eligible") is True,**({"retry":True} if retry else {}))
         if not grant:return False
@@ -353,7 +465,9 @@ def drive(sch,run,provider):
             if state=="unknown":wx.finish(sch.work,spec["identity"],spec["account"],name,current["revision"],state)
             commits[state]+=1
         return True
-    for item in candidates[:spec["max_items"]]:
+    processed=0
+    for item in candidates[:min(spec["max_items"],limit) if limit is not None else spec["max_items"]]:
+        processed+=1
         if stop.is_set():raise Cancelled()
         if item["state"] in {"send_unknown","handoff","reopened"}:continue
         # Visual unread candidates are always provisional. The context reader
@@ -361,37 +475,72 @@ def drive(sch,run,provider):
         name=item["name"]
         if not action_ready_for_plan(sch,run,stop):break
         before=wx.get_context(sch.work,spec["identity"],spec["account"],name)
-        if not do_phone(sch.work,spec,stop,deadline-time.monotonic(),target=name):continue
+        if not do_phone(sch.work,spec,stop,deadline-time.monotonic(),target=name,**({"recovery":recovery} if recovery is not None else {})):continue
         current=wx.get_context(sch.work,spec["identity"],spec["account"],name)
         if resume and (not current or current["revision"]!=resume["revision"] or current["draft"]!=resume["draft"]
                        or current["draft_stale"] or current["refresh_required"]):
             return "partial","复核后原上下文已变化，不能自动提交旧稿。"
         if not current or current.get("handling_state") in {"send_unknown","handoff","no_reply","handled","reopened"} or current.get("refresh_required"):continue
+        if spec.get("customer_service"):sch.record_service_read(run,name,current)
         if current.get("messages") and current["messages"][-1].get("speaker")=="operator":
             wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],"末条是己方发言，未发现新的客户发言")
             continue
+        reconsider=False
         if not resume and current.get("draft") and not current.get("draft_stale"):
             intent=wx.automatic_intent(sch.work,spec["identity"],spec["account"],name,current["revision"],run["plan"],run["epoch"])
-            if intent and wechat_reply.customer_text_ready(current):
+            if intent and wechat_reply.customer_auto_ready(current,managed=bool(spec.get("customer_service")),reply_kind=intent.get("reply_kind"),media_receipts=intent.get("media_receipts")):
                 answer={"text":current["draft"],"reply_kind":intent.get("reply_kind"),"auto_eligible":True}
                 if submit_candidate(name,current,answer,current["knowledge_refs"],retry=True):resumed+=1
-            continue
+                continue
+            # A generated but previously non-eligible draft can be reconsidered
+            # only for a read admitted by this very managed plan, with no prior
+            # native dispatch or model-edited/manual draft substitution.
+            fact_retry=bool(occurrence is not None and ready_review_facts(sch.work,spec.get("knowledge_scope"),current.get("review_reason")))
+            clarification_retry=(not current.get("review_reason") and not wechat_reply.customer_text_ready(current)
+                and wechat_reply.customer_auto_ready(current,managed=True,reply_kind="clarification"))
+            if spec.get("customer_service") and current.get("ai_binding") and not intent and (fact_retry or clarification_retry) and sch.unclaimed_context(run,name,current["revision"]):
+                from .scheduler import database
+                from ..storage import open_store
+                from ..console.wechat_inbox import request_id
+                with database(sch.work) as db:
+                    admitted=db.execute("SELECT 1 FROM wechat_service_events WHERE plan=? AND target=? AND revision=? AND kind='read'",(run["plan"],name,current["revision"])).fetchone()
+                with open_store(sch.work) as db:
+                    reconsider=bool(admitted and not db.dispatched("adb",request_id(spec["identity"],spec["account"],name,current["revision"])))
+            if not reconsider:continue
         if used>=spec["max_calls"]:continue
         reason=current.get("review_reason","")
-        if reason:
-            prefix="待核实事实："
-            if not reason.startswith(prefix) or not spec.get("knowledge_scope") or knowledge.operation(
-                    sch.work,"lookup",{"scope":spec["knowledge_scope"],"question":reason[len(prefix):]})["status"]!="confirmed":
-                continue
+        if reason and not ready_review_facts(sch.work,spec.get("knowledge_scope"),reason):continue
         auto=spec.get("auto") if name in (spec.get("auto") or {}).get("targets",[]) else None
         approved=auto.get("texts") if auto else None
         policy=auto.get("policy") if auto and auto.get("mode")=="dynamic" else None
         request,messages=wechat_reply.build_request(current,profile,approved,policy)
+        if "reply_binding" in spec:request=reply_engine.prepare(request,profile)
+        if spec.get("customer_service"):request=wechat_reply.prepare_managed_request(request,current)
         def charge(items):
             nonlocal used
             sch.reserve_call(run,items);used+=1
-        answer,refs=wechat_reply.decide(sch.work,request,provider,deadline,spec.get("knowledge_scope"),
-                                         lambda:used<spec["max_calls"],charge,lambda:not stop.is_set())
+        if occurrence is not None:
+            from . import agent_reply,agent_cycle,wechat_agent_media
+            occurrence.check()
+            try:
+                scoped=occurrence.for_event(agent_cycle.Event(name+":"+current["revision"],"wechat"))
+                if scoped is None:continue
+                try:
+                    answer,refs,_=agent_reply.draft(sch.work,task_id=current["revision"],epoch=run["epoch"],platform="wechat",
+                        context=agent_context(request),
+                        profile=profile,inspect=None,provider=scoped,active=scoped.active,deadline=deadline,
+                        scope=spec.get("knowledge_scope"),automatic_policy=request.get("automatic_reply_policy") if policy else None,
+                        allow_clarification=True,attachments=wechat_agent_media.options(current),
+                        inspect_attachment=lambda index:wechat_agent_media.inspect(sch,run,stop,name,current,index,scoped,deadline))
+                finally:scoped.close()
+            except agent_cycle.BudgetExhausted:break
+            used=occurrence.model_calls
+            if "text" in answer and answer.get("reply_kind")!="grounded" and not request.get("settings",{}).get("instruction"):
+                text=records.format_casual_reply(answer["text"])
+                answer={**answer,"text":text} if text else {"number":1,"question":"Review the reply"}
+        else:
+            answer,refs=wechat_reply.decide(sch.work,request,provider,deadline,spec.get("knowledge_scope"),
+                                         lambda:used<spec["max_calls"],charge,lambda:not stop.is_set(),**({"audience":"private"} if "reply_binding" in spec else {}))
         if stop.is_set():raise Cancelled()
         if "text" not in answer:
             why=next((answer[k] for k in ("fact","question","skip") if k in answer),"请核对会话")
@@ -399,31 +548,35 @@ def drive(sch,run,provider):
             sch.commit(run,lambda:wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],why))
             review+=1
             continue
-        fresh=bool(resume) or not before or before["revision"]!=current["revision"]
-        if not fresh and not resume and (since is not None or (before and not before.get("draft") and activated<=item["seen"]<scan_started)) and sch.unclaimed_context(run,name,current["revision"]):
+        fresh=bool(resume or reconsider) or not before or before["revision"]!=current["revision"]
+        pending_new_revision=(occurrence is not None and before and before.get("draft_stale") and activated<=item["seen"])
+        if not fresh and not resume and (since is not None or pending_new_revision or (before and not before.get("draft") and activated<=item["seen"]<scan_started)) and sch.unclaimed_context(run,name,current["revision"]):
             from ..storage import open_store
             from ..console.wechat_inbox import request_id
             with open_store(sch.work) as db:
                 fresh=not db.dispatched("adb",request_id(spec["identity"],spec["account"],name,current["revision"]))
-        eligible=bool(auto and fresh and wechat_reply.customer_text_ready(current) and not answer.get("unconfirmed_facts")
+        eligible=bool(auto and fresh and wechat_reply.customer_auto_ready(current,managed=bool(spec.get("customer_service")),reply_kind=answer.get("reply_kind"),media_receipts=answer.get("media_receipts")) and not answer.get("unconfirmed_facts")
                       and ((auto.get("mode")=="dynamic" and answer.get("auto_eligible") is True and answer.get("reply_kind") in wechat_reply.REPLY_KINDS)
                            or (auto.get("mode")!="dynamic" and answer["text"] in auto.get("texts",[]))))
         # Persist authorization intent *with* the original AI draft. A temporary
         # lock, device disconnect or pre-dispatch failure must not turn it into
         # an ordinary forever-pending draft. Manual edits clear this intent.
-        intent={"plan":run["plan"],"epoch":run["epoch"],"reply_kind":answer.get("reply_kind")} if eligible else None
+        intent={"plan":run["plan"],"epoch":run["epoch"],"reply_kind":answer.get("reply_kind"),**({"media_receipts":answer["media_receipts"]} if answer.get("media_receipts") else {})} if eligible else None
         def save():
             unchanged(sch.work,spec)
             latest=wx.get_context(sch.work,spec["identity"],spec["account"],name)
             if not latest or latest["revision"]!=current["revision"] or latest.get("draft")!=current.get("draft"):
                 raise records.StaleRevision
-            wx.save_draft(sch.work,spec["identity"],spec["account"],name,current["revision"],answer["text"],refs,expected_draft=current["draft"],auto_intent=intent)
+            wx.save_draft(sch.work,spec["identity"],spec["account"],name,current["revision"],answer["text"],refs,expected_draft=current["draft"],auto_intent=intent,**({"ai_binding":reply_context.token(spec["reply_binding"])} if "reply_binding" in spec and not approved else {}))
+            if reconsider and not eligible and not answer.get("unconfirmed_facts"):
+                wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],"AI判断本条不适合直接自动回复")
             if answer.get("unconfirmed_facts"):
                 keys=answer["unconfirmed_facts"]
                 wx.review_reason(sch.work,spec["identity"],spec["account"],name,current["revision"],"待核实事实："+ "、".join(keys))
         sch.commit(run,save)
         drafted+=1
         if eligible:submit_candidate(name,current,answer,refs)
+    if stats is not None:stats.update(processed=processed,drafted=drafted,sent=commits["submitted"],review=review+commits["unknown"])
     remaining=max(0,drafted+resumed-sum(commits.values()))
     reason=f"本轮拟稿 {drafted} 条，需补充或核对 {review} 条"
     if resumed:reason+=f"，接续未提交草稿 {resumed} 条"
@@ -431,3 +584,59 @@ def drive(sch,run,provider):
         reason+=f"；已提交 {commits['submitted']} 条，结果未知 {commits['unknown']} 条，未提交 {commits['not_submitted']} 条，未自动提交的草稿 {remaining} 条。"
     else:reason+="；草稿留待人工查看，不自动发送。"
     return "partial",reason
+
+
+def park_for_other_platform(sch,run,deadline):
+    """Release WeChat only when the original account is on an idle safe list."""
+    from ..device import screen
+    from ..device.commands import PhoneOwnerObserve,PhoneOwnerActive,PhoneCallActive,PhoneCallStateUnknown,CommandError,BudgetExpired,StopRequested
+    from ..device.android import LayoutUnavailable
+    from ..device.queue import Foreground
+    from ..device.human_priority import observe,admission
+    from ..adapters import wechat_inbox as wx,wechat_inbox_visual as visual
+    from ..device.windows_ocr import locations,pixels
+    stop=Stop(lambda:sch.current(run),deadline)
+    if stop.is_set():return False
+    settings,serial,service=unchanged(sch.work,run["spec"])
+    lease=Foreground(settings["_lock_key"])
+    if not lease.try_acquire():return False
+    try:
+        remaining=deadline-time.monotonic()
+        if remaining<2:return False
+        phone=screen.connected_phone(settings,serial,service,timeout=min(8,remaining),stop=stop)
+        # Transport discovery and the subsequent verified parking are distinct
+        # bounded stages. Native layout can fail and require visual fallback;
+        # do not inherit the discovery timer for the second focus proof.
+        # Never extend beyond the occurrence's original absolute deadline.
+        phone.control.deadline=min(deadline,time.monotonic()+20)
+        with observe(phone,settings["_lock_key"],package=visual.PKG,background=True) as owner:
+            if owner is None:raise PhoneOwnerObserve()
+            if admission(phone,owner,visual.PKG).status!="ready":return False
+            phone.guard_call(force=True)
+            phone.require_focus(visual.PKG,activity="LauncherUI")
+            from ..adapters.wechat import expected_android_user
+            expected=expected_android_user(settings.get("apps",{}).get("wechat",{}))
+            component=(expected,b"com.tencent.mm.ui.LauncherUI")
+            if expected is None or phone.focused_component(visual.PKG)!=component:return False
+            if phone.keyboard_visible() is not False:return False
+            # Tabs alone appear on other WeChat sections too. Confirm a native
+            # conversation container, list heading, or distinct active list tab.
+            try:
+                tree=phone.layout();wx.scan_page(tree,set())
+                if not any(wx.rid(n) in wx.LIST for n in tree.iter("node")):raise LayoutUnavailable
+            except LayoutUnavailable:
+                png=phone.capture(visual.PKG,activity="LauncherUI")
+                budget=phone.control.remaining()
+                w,h,data=pixels(png,min(4,budget))
+                # The same selected-list proof drives message scanning and
+                # parking. A positive other tab defeats even noisy heading OCR.
+                visual.verified_list_point(w,h,data,
+                    lambda region:locations(png,region,min(4,phone.control.remaining())))
+            if stop.is_set():return False
+            phone.require_focus(visual.PKG,activity="LauncherUI")
+            if phone.focused_component(visual.PKG)!=component or phone.keyboard_visible() is not False:return False
+            phone.key("HOME")
+            return True
+    except (PhoneOwnerObserve,PhoneOwnerActive,PhoneCallActive,PhoneCallStateUnknown):raise
+    except (LayoutUnavailable,CommandError,BudgetExpired,StopRequested,OSError,ValueError,TimeoutError,ImportError):return False
+    finally:lease.release()

@@ -8,6 +8,31 @@ import time
 from .access import AccessError
 from ..assistant import wechat_watch
 
+def perform_managed(sch,access,run):
+    """Customer-service switch uses the shared device enrollment, not a plan PIN."""
+    from ..assistant import mobile_agent
+    from ..assistant.scheduler import ScopeChanged
+    from ..runtime import DeviceMismatch
+    if not sch.current(run):return "cancelled"
+    stop=wechat_watch.Stop(lambda:sch.current(run),time.monotonic()+50)
+    def verify_parent():
+        if "parent_spec" in run:mobile_agent.unchanged(sch.work,run["parent_spec"])
+    try:
+        verify_parent()
+        settings,_,_=wechat_watch.unchanged(sch.work,run["spec"])
+        access.ready(run["spec"]["device"],original={"mode":"adb","binding":settings["_binding"]},stop=stop,background=True)
+        if stop.is_set():return "cancelled"
+        verify_parent()
+        return "ready"
+    except (ScopeChanged,DeviceMismatch):
+        return "unlock_binding_changed"
+    except AccessError as exc:
+        if exc.status=="locked":return "authorization_required"
+        if exc.status=="manual":return "lock_screen_unavailable"
+        return exc.status if exc.status in {"call","offline","unknown","cancelled","unlock_failed","human","observe"} else "unlock_internal_error"
+    except Exception:
+        return "unlock_internal_error"
+
 def valid_pin(pin):
     return isinstance(pin,str) and pin.isascii() and pin.isdigit() and 4<=len(pin)<=16
 

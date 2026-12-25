@@ -73,6 +73,8 @@ def describe(work, run_id):
             "account": spec["flow"].get("params", {}).get("account"),
             "profiles": spec.get("source_profiles"),
             "origin": fingerprint(mode, device, spec.get("binding")),
+            **({"device_identity":spec["binding"]["device_id"],
+                **({"source_reply_profile":spec["source_reply_profile"]} if "source_reply_profile" in spec else {})} if mode=="adb" and isinstance(spec.get("binding"),dict) and spec["binding"].get("stable") is True and spec["binding"].get("device_id") else {}),
         }
 
 

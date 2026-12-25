@@ -39,13 +39,13 @@ class ComposerTests(unittest.TestCase):
                          keyword="demo", search_screens=2)
 
     def test_does_not_press_until_runner_dispatches(self):
-        self.phone.layout.side_effect = [editor("说点什么..."), editor("1")]
+        self.phone.layout.side_effect = [editor("说点什么..."), editor("1"),editor("1")]
         submit = self.composer.comment(None, target=self.post, text="1")
         self.phone.tap.assert_called_once_with(100, 200)
         self.phone.text.assert_called_once_with("1")
         submit()
         self.phone.tap.assert_called_with(850, 1100)
-        self.assertEqual(self.phone.layout.call_count, 2)
+        self.assertEqual(self.phone.layout.call_count, 3)
 
     def test_existing_draft_wrong_thread_and_wrong_app_are_not_modified(self):
         for form in (editor("old draft"), editor("回复other"), editor("说点什么...", "different")):
@@ -60,6 +60,14 @@ class ComposerTests(unittest.TestCase):
             self.composer.comment(None, target=self.post, text="1")
         self.phone.tap.assert_called_once_with(100, 200)
 
+    def test_editor_changed_after_prepare_never_uses_old_send_point(self):
+        for changed in (editor("new human draft"),editor("1","other")):
+            self.phone.reset_mock()
+            self.phone.layout.side_effect=[editor("说点什么..."),editor("1"),changed]
+            dispatch=self.composer.comment(None,target=self.post,text="1")
+            with self.assertRaises(TargetUnavailable):dispatch()
+            self.phone.tap.assert_called_once_with(100,200)
+
     def test_rotating_prompts_require_an_initially_disabled_send_control(self):
         composer = Composer(self.app, "douyin", "demo", None)
         self.post["platform"] = "douyin"
@@ -69,7 +77,7 @@ class ComposerTests(unittest.TestCase):
         self.phone.text.assert_not_called()
         blank = editor("a fresh hint")
         blank.find(".//node[@text='发送']").set("enabled", "false")
-        self.phone.layout.side_effect = [blank, editor("1")]
+        self.phone.layout.side_effect = [blank, editor("1"),editor("1")]
         composer.comment(None, target=self.post, text="1")()
         self.phone.tap.assert_called_with(850, 1100)
 
@@ -84,7 +92,7 @@ class ComposerTests(unittest.TestCase):
             with self.assertRaises(TargetUnavailable):
                 self.composer.reply(None, target=self.post, text="1", comment_ref=ref)
         self.phone.text.assert_not_called()
-        self.phone.layout.side_effect = [editor("回复 @demo："), editor("1")]
+        self.phone.layout.side_effect = [editor("回复 @demo："), editor("1"),editor("1")]
         dispatch = self.composer.reply(None, target=self.post, text="1", comment_ref=ref)
         dispatch()
         self.phone.tap.assert_called_with(850, 1100)
@@ -157,6 +165,7 @@ class ChineseWorkflowTests(unittest.TestCase):
         form.find(".//node[@text='发送']").set("enabled", "false")
         filled = editor("其他文字" if changed else text, package)
         fake = Scripted(b"", ElementTree.tostring(form, encoding="utf-8"), ack,
+                        ElementTree.tostring(filled, encoding="utf-8"), (f"mCurrentFocus=Window{{abc u0 {package}/.Activity}}").encode(),
                         ElementTree.tostring(filled, encoding="utf-8"), b"")
         phone = Android(fake, Control())
         app = cls(phone, {})
@@ -183,7 +192,7 @@ class ChineseWorkflowTests(unittest.TestCase):
                 with self.subTest(platform=platform, operation=op):
                     result, fake, package = self.exercise(platform, op)
                     self.assertEqual(result["status"], "completed")
-                    self.assertEqual(len(fake.calls), 5)
+                    self.assertEqual(len(fake.calls), 7)
                     self.assertEqual(fake.calls[2][:2], ("shell", "-T"))
                     self.assertNotIn("-e local", fake.calls[2][-1])
                     self.assertEqual(fake.inputs[2].decode().splitlines()[1:], [package, "骑行，真好！ ESP32"])

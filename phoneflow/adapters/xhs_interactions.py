@@ -77,12 +77,19 @@ class Likes:
             raise TargetUnavailable
         self.app.address_post(target)
         tree,_=self.app.verified_detail(target)
-        node=candidate(tree)
-        if not label(node).startswith("未点赞"):
-            from ..device.windows_ocr import pixels
-            png=self.phone.capture(PACKAGE)
-            w,h,data=pixels(png,min(4,ctx.control.remaining()))
-            if not hollow(w,h,data,bounds(node)):
-                raise TargetUnavailable
-        p=centre(node)
-        return lambda:self.phone.tap(*p)
+        def verify(tree):
+            node=candidate(tree)
+            if not label(node).startswith("未点赞"):
+                from ..device.windows_ocr import pixels
+                png=self.phone.capture(PACKAGE)
+                w,h,data=pixels(png,min(4,ctx.control.remaining()))
+                if not hollow(w,h,data,bounds(node)):
+                    raise TargetUnavailable
+            return centre(node)
+        verify(tree)
+        def dispatch():
+            self.phone.require_focus(PACKAGE)
+            # Re-check the original post and positive-only state at commit.
+            current,_=self.app.verified_detail(target)
+            self.phone.tap(*verify(current))
+        return dispatch

@@ -25,7 +25,7 @@ def draft(db, task, item):
     # A model can supply text, ask for help or decline. It cannot choose a recipient,
     # attach a grant or assert that a missing company fact was verified.
     if "text" in item:
-        records.fields(item, {"number", "text"})
+        records.fields(item, {"number", "text"}, {"knowledge_refs"})
         state, body, question = "drafted", records.text(item["text"]), None
     elif "skip" in item:
         records.fields(item, {"number", "skip"})
@@ -38,12 +38,17 @@ def draft(db, task, item):
             query = knowledge.Query(question, task["source"]["origin"], timestamp())
             if knowledge.Disconnected().lookup(query).status == "unavailable":
                 question = "缺少已确认的资料。" + question
-    return db.execute(
+    updated=db.execute(
         """UPDATE items SET state=CASE WHEN ?='declined' AND draft IS NOT NULL THEN 'drafted' ELSE ? END,
                          draft=coalesce(?,draft),question=?
                          WHERE job=? AND number=? AND state='selected'""",
         (state, state, body, question, task["id"], item["number"]),
     ).rowcount
+    if updated and "knowledge_refs" in item:
+        # Preserve actual approved references alongside the draft; this remains a local, non-publishing job.
+        data=records.pack([{"knowledge_refs":item["knowledge_refs"]}])
+        db.execute("INSERT INTO draft_edits(job,number,details) VALUES(?,?,?) ON CONFLICT(job,number) DO UPDATE SET details=json_insert(details,'$[#]',json_extract(excluded.details,'$[0]'))",(task["id"],item["number"],data))
+    return updated
 
 
 def advance(db, task):
@@ -90,6 +95,14 @@ def apply(work, operation, payload):
         task = current(db, payload)
         if task["paused"] or phase != task["phase"]:
             raise records.StaleRevision
+        binding=task["settings"].get("_ai_binding")
+        if binding:
+            from .reply_context import from_database,token
+            current_binding=from_database(db,binding["device_id"])
+            if current_binding is None or token(current_binding)!=binding:raise records.StaleRevision("设备 AI 设置变化")
+        for item in items:
+            if isinstance(item,dict) and "knowledge_refs" in item:
+                if not binding or not binding.get("knowledge_scope") or not knowledge.references_valid(work,item["knowledge_refs"],audience="public",scope=binding["knowledge_scope"]):raise records.StaleRevision("业务资料已变化")
         for index, item in enumerate(items):
             try:
                 if not isinstance(item, dict):

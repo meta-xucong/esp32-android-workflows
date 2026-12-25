@@ -6,7 +6,7 @@ import time
 from copy import copy
 from xml.etree import ElementTree
 
-from .commands import CommandError, Control, DeviceOffline, Process, Transport, PhoneCallActive, PhoneCallStateUnknown
+from .commands import CommandError, CommandTimeout, Control, DeviceOffline, Process, Transport, PhoneCallActive, PhoneCallStateUnknown
 
 
 class LayoutUnavailable(CommandError):
@@ -111,6 +111,10 @@ class Android:
         self.guard_calls=guard_calls
         self._call_checked=0.0
         self._call_state=None
+        self.owner_state=None
+        self.owner_package=None
+        self.owner_first=False
+        self.owner_stamp=None
 
     @classmethod
     def adb(cls, path, serial, control, *, wireless_service=None, usb_serial=None):
@@ -216,18 +220,41 @@ class Android:
     def _send(self, args, *, timeout=None, stdin=None):
         self.reconnect_once()
         try:
-            if self._interactive(args,stdin):
+            interactive=self._interactive(args,stdin)
+            read_only=False
+            if interactive:
                 # Never reuse a cached idle result for a blind tap or credential entry.
                 read_only=args[0]=="exec-out" or args[-1].startswith("uiautomator dump")
                 self.guard_call(force=stdin is not None or not read_only)
+                if self.owner_state is not None:
+                    self.owner_state.guard(self.owner_stamp)
+                    if self.owner_first:
+                        from .human_priority import initial_touch_guard
+                        initial_touch_guard(self,self.owner_state)
+                        self.owner_first=False
+                    if self.owner_package and not read_only:
+                        from .human_priority import foreground_guard
+                        foreground_guard(self,self.owner_state,self.owner_package)
+                    self.owner_state.guard(self.owner_stamp)
             control = self.control
-            if timeout is not None:
+            if timeout is not None or interactive and self.owner_state is not None:
                 control = copy(control)
-                control.call_timeout = min(timeout, control.call_timeout)
+                if timeout is not None:control.call_timeout=min(timeout,control.call_timeout)
+            if interactive and self.owner_state is not None:
+                # Process polls remaining() while its child runs. Revoke a
+                # pending action promptly when a new physical contact arrives;
+                # killing ADB is not evidence that an already dispatched action
+                # did not happen, so native send ledgers stay authoritative.
+                remaining=control.remaining
+                owner=self.owner_state
+                def guarded_remaining():
+                    owner.guard(self.owner_stamp)
+                    return remaining()
+                control.remaining=guarded_remaining
             control.metrics["device_calls"] += 1
-            if stdin is None:
-                return self.transport.run(args, control).output
-            return self.transport.run(args, control, stdin=stdin).output
+            result=(self.transport.run(args,control) if stdin is None else self.transport.run(args,control,stdin=stdin)).output
+            if interactive and self.owner_state is not None:self.owner_state.guard(self.owner_stamp)
+            return result
         except DeviceOffline:
             # Only reconnect if the runner grants a recovery attempt.
             self.disconnected = True
@@ -278,11 +305,8 @@ class Android:
     def pause(self, seconds):
         self.control.pause(seconds)
 
-    def layout(self, *, timeout=None):
-        """Read one screen for content extraction. Never persist a raw view tree."""
-        # /dev/tty needs an explicit pseudo-terminal even when adb has no stdin.
-        self.control.metrics["layout_reads"] += 1
-        data = self._send(("shell", "-tt", "uiautomator dump /dev/tty"), timeout=timeout)
+    @staticmethod
+    def _layout_tree(data):
         start = data.find(b"<hierarchy")
         end = data.rfind(b"</hierarchy>")
         if start < 0 or end < start:
@@ -292,10 +316,75 @@ class Android:
         except ElementTree.ParseError as exc:
             raise LayoutUnavailable from exc
 
+    def social_layout(self, package):
+        """Read the current native app tree without waiting for animated UI idle."""
+        from . import screen
+        from .text_input import SNAPSHOT_COMMAND, helper_input
+        if package not in {"com.ss.android.ugc.aweme", "com.xingin.xhs"}:
+            raise LayoutUnavailable
+        self.guard_call(force=True)
+        if screen.read_screen(self).status != "ready":
+            raise LayoutUnavailable
+        before = self.focused_component(package)
+        try:
+            data = self._send(("shell", "-T", SNAPSHOT_COMMAND),
+                              stdin=helper_input(package))
+        except DeviceOffline:
+            raise
+        except CommandError as exc:
+            raise LayoutUnavailable from exc
+        if b'OK (1 test)' not in data.splitlines():
+            raise LayoutUnavailable
+        t = self._layout_tree(data)
+        root=t.find("node")
+        if root is None or root.get("package") != package or len(t.findall(".//node")) < 2:
+            raise LayoutUnavailable
+        if self.focused_component(package) != before or screen.read_screen(self).status != "ready":
+            raise LayoutUnavailable
+        return t
+
+    def layout(self, *, timeout=None):
+        """Read one screen; use a native read-only snapshot for animated social UI."""
+        self.control.metrics["layout_reads"] += 1
+        package=getattr(self, "_social_snapshot_package", None)
+        if package and getattr(self, "_social_snapshot_fast", False):
+            return self.social_layout(package)
+        try:
+            return self._layout_tree(self._send(("shell", "-tt", "uiautomator dump /dev/tty"), timeout=timeout))
+        except (CommandTimeout, LayoutUnavailable):
+            if not package:
+                raise
+            tree=self.social_layout(package)
+            self._social_snapshot_fast=True
+            return tree
+
     def require_focus(self, package, *, activity=None):
         windows = self.shell("dumpsys", "window")
         focus = next((line for line in windows.splitlines() if b"mCurrentFocus=" in line), b"")
-        if package.encode() + b"/" not in focus:
+        if self.owner_state is not None and self.owner_package:
+            # Reuse the existing foreground read instead of a second ADB dump.
+            from .human_priority import classify,focus as parse_focus
+            from .commands import PhoneOwnerActive
+            self.owner_state.guard(self.owner_stamp)
+            component=parse_focus(windows)
+            state=classify(component,self.owner_package,during=True)
+            if state=="unknown":
+                self.owner_state.observe_foreground();self.owner_state.guard(self.owner_stamp)
+            if state=="human":
+                self.owner_state.pause_foreground();raise PhoneOwnerActive
+            if not component or component[0]!=package:
+                raise LayoutUnavailable
+        elif self.owner_state is not None:
+            from .human_priority import APPS,classify,focus as parse_focus
+            if package in APPS.values():
+                self.owner_state.guard(self.owner_stamp)
+                component=parse_focus(windows)
+                if component and component[0]==package and classify(component,package,during=True)=="human":
+                    self.owner_state.pause_foreground()
+                    from .commands import PhoneOwnerActive
+                    raise PhoneOwnerActive
+            if package.encode()+b"/" not in focus:raise LayoutUnavailable
+        elif package.encode() + b"/" not in focus:
             raise LayoutUnavailable
         if activity and activity.encode() not in focus:
             raise LayoutUnavailable

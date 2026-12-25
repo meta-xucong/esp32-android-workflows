@@ -1,6 +1,6 @@
 /* M35 · daylight technology system, clarity-first CJK typography.
    The existing layout/behavior CSS is retained; this isolated final stylesheet owns color and type. */
-:root{
+:root[data-theme="light"]{
   color-scheme:light;
   --ink:#17283b;--soft:#34495f;--muted:#52677d;--blue:#125fa7;
   --line:#d9e3ed;--edge:#c2d2e3;--bg:#f3f7fb;--surface:#fff;
@@ -12,6 +12,7 @@
   font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
   color:var(--ink);background:var(--bg);
 }
+@scope (:root[data-theme="light"]) {
 *{scrollbar-color:#b5c6d8 transparent}
 ::selection{background:#dbeeff;color:#173751}
 .app{background:radial-gradient(ellipse at 95% 0%,#dcecff75,transparent 50%),linear-gradient(160deg,#f8fbff,#f1f5fa);color:var(--ink)}
@@ -125,3 +126,164 @@ dialog::backdrop,.connection-gate::backdrop{background:#38536c66;backdrop-filter
 @media(max-width:700px){.simple-console .simple-app{min-height:5.3rem}.simple-app-copy>span{font-size:.91rem}.simple-home .hero-copy h1,.simple-home .welcome h1{font-size:clamp(1.84rem,4vw,2.2rem)}}
 @media(max-width:450px){.simple-app-copy>span{font-size:max(13px,.91rem)}.simple-app-copy strong{font-size:1.15rem}.start-label{font-size:max(12px,.85rem)}.simple-console .connection-chip,.simple-console .settings-button{font-size:12px}.simple-console .top nav button{font-size:14px}.simple-home .recents small{font-size:max(12px,.85rem)}.simple-home .hero-copy p{font-size:.91rem}}
 @media(prefers-reduced-motion:reduce){.simple-home .hero-copy h1{animation:none!important;filter:none}}
+}
+
+/* M44: the remote always scopes one explicitly selected phone. */
+.remote-device-picker{
+  width:100%; min-width:0; padding:1rem; margin:0 0 .9rem;
+  background:linear-gradient(135deg,#fff,#f7fbff); border:1px solid #c9dbea;
+  border-radius:.85rem; box-shadow:0 4px 16px #244a710b;
+}
+.remote-device-heading{display:flex;justify-content:space-between;align-items:center;gap:.6rem;margin-bottom:.72rem}
+.remote-device-heading>div{min-width:0}
+.remote-device-heading h2{font-size:1.05rem;line-height:1.4;margin:0;color:#244768;font-weight:650}
+.remote-device-heading small{display:block;color:#526b83;font-size:.85rem;margin-top:.2rem;line-height:1.45}
+.remote-refresh{flex:none;white-space:nowrap;min-height:2.65rem;display:inline-flex;align-items:center;gap:.35rem;padding:.45rem .6rem}
+.remote-device-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem}
+.remote-device-option{width:100%;min-width:0;display:flex;align-items:center;gap:.55rem;text-align:left;padding:.62rem .72rem;min-height:3.7rem;background:#fff;border:1px solid #d0deeb;border-radius:.65rem;color:#26455f;}
+.remote-device-option>svg{font-size:1.35rem;flex:none;color:#467ca7}
+.remote-device-option>span:nth-child(2){min-width:0;flex:1;display:flex;flex-direction:column;gap:.12rem}
+.remote-device-option strong{font-weight:620;overflow-wrap:anywhere;white-space:normal;line-height:1.4}
+.remote-device-option small{font-size:.8rem;color:#52677d;display:flex;align-items:center;gap:.32rem;line-height:1.45;white-space:normal}
+.remote-device-option:hover{background:#eef6ff;border-color:#81add4}
+.remote-device-option[aria-pressed=true]{background:linear-gradient(135deg,#e7f3ff,#f4f9ff);border-color:#267bc4;box-shadow:inset 0 0 0 1px #267bc4}
+.remote-selected{color:#145d9d;font-size:.76rem;font-weight:650;white-space:nowrap;flex:none}
+.remote-device-note,.remote-status-note{color:#79531b;font-size:.86rem;margin:.65rem 0;overflow-wrap:anywhere}
+.remote-connect{margin:.65rem 0 0;min-height:2.65rem}
+.simple-home .remote-actions-title{margin:.85rem 0 .65rem;color:#244768;font-size:1.08rem;font-weight:650}
+.simple-home .remote-device-picker + .simple-running,.simple-home .remote-device-picker + .beam-running{margin-top:.65rem}
+.remote-task-copy{min-width:0;flex:1 1 14rem}
+.remote-task-copy h3,.remote-task-copy p{overflow-wrap:anywhere}
+.simple-console .simple-app:disabled{cursor:not-allowed;background:#f0f4f8;box-shadow:none;border-color:#d2dce5;color:#5a6b7d;opacity:.8}
+.simple-console .simple-app:disabled .simple-app-copy strong,.simple-console .simple-app:disabled .simple-app-copy>span,.simple-console .simple-app:disabled .start-label{color:#5a6f84}
+.simple-console .remote-advanced{margin-top:.9rem;border:1px solid #cfdeea;border-radius:.8rem;padding:.8rem 1rem;background:#ffffffb0}
+.remote-advanced>summary{min-height:1.8rem;font-weight:650;cursor:pointer}
+.remote-advanced .setting-link{min-height:2.75rem}
+.simple-console .connection-chip{min-width:0;max-width:min(12rem,40vw)}
+.simple-console .connection-chip-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+@media(max-width:700px){
+ .remote-device-picker{padding:.8rem}
+ .remote-device-options{grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
+}
+@media(max-width:450px){
+ .remote-device-heading{align-items:flex-start}
+ .remote-device-heading h2{font-size:1rem}
+ .remote-device-heading small,.remote-device-option small{font-size:12px}
+ .remote-device-options{grid-template-columns:minmax(0,1fr)}
+ .remote-device-option{min-height:3.3rem;padding:.55rem .6rem}
+ .remote-refresh{min-height:2.75rem;font-size:.78rem}
+ .simple-console .remote-advanced{padding:.7rem .8rem}
+ .simple-console .connection-chip{max-width:34vw}
+ .simple-console .settings-button{white-space:nowrap;padding-inline:.25rem}
+}
+
+.remote-app-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin:.8rem 0 1rem}
+.remote-app-actions.single{grid-template-columns:minmax(0,1fr)}
+.remote-app-actions>button{min-width:0;min-height:3rem;justify-content:center;text-align:center;font-weight:600}
+@media(max-width:450px){.remote-app-actions{gap:.45rem}.remote-app-actions>button{padding:.5rem .35rem;min-height:2.9rem}}
+/* A desktop remote keeps all three primary destinations above the menu. */
+@media(min-width:1000px){
+ .simple-home .simple-choices{grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-bottom:.75rem}
+ .simple-home .simple-app{height:100%;min-height:8.6rem;display:grid;grid-template-columns:2.7rem minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;gap:.5rem .65rem;align-items:start;padding:1rem}
+ .simple-home .simple-app-icon{width:2.7rem;height:2.7rem;font-size:1.5rem}
+ .simple-home .simple-app-copy{gap:.25rem}
+ .simple-home .simple-app-copy strong{font-size:1.12rem}
+ .simple-home .simple-app-copy>span{font-size:.87rem}
+ .simple-home .start-label{grid-column:2;justify-self:start;align-self:end}
+}
+@media(max-width:700px){
+ .simple-console .top:not(:has(.settings-button)){display:flex;flex-wrap:nowrap;height:3rem;min-height:3rem;gap:.5rem;padding:.1rem .65rem}
+ .simple-console .top:not(:has(.settings-button)) nav{width:auto;order:0;margin:0 auto 0 0;min-width:0;height:auto;align-items:center}
+ .simple-console .top:not(:has(.settings-button)) nav button{min-height:2.75rem}
+ .simple-console .top:not(:has(.settings-button)) .connection-chip{order:2;margin-left:auto;max-width:45vw}
+ .simple-console .simple-home{padding:1rem}
+ .simple-home .hero-copy{min-height:0;margin-bottom:.75rem;padding:.35rem 0;justify-content:flex-start}
+ .simple-home .hero-copy h1{font-size:1.65rem}
+ .simple-home .hero-copy p{margin-top:.25rem;line-height:1.4}
+ .simple-home .remote-device-picker{padding:.62rem .7rem}
+ .simple-home .remote-device-options{gap:.35rem}
+ .simple-home .remote-device-option{min-height:3rem;padding:.35rem .6rem}
+ .simple-home .simple-running{padding:.7rem .8rem}
+ .simple-home .remote-actions-title{margin:.65rem 0 .4rem}
+ .simple-home .simple-choices{gap:.5rem;margin-bottom:.5rem}
+ .simple-console .simple-home .simple-app{min-height:4.4rem;padding:.65rem .7rem;gap:.55rem}
+ .simple-home .simple-app-copy{gap:.15rem}
+ .simple-home .simple-app-copy>span{line-height:1.4}
+ .simple-home .remote-advanced{margin-top:.6rem}
+}
+/* M47 · unified AI settings. One purpose per view, no native inline controls. */
+.ai-settings-page .helper-shell{max-width:48rem;padding:1.2rem clamp(.9rem,4vw,2rem) 2.5rem}
+.ai-page-heading{margin:.85rem 0 1rem}
+.ai-page-heading p{margin:.3rem 0;color:var(--muted)}
+.ai-settings-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.3rem;padding:.28rem;border:1px solid var(--line);border-radius:.8rem;background:var(--surface);margin-bottom:1rem}
+.ai-settings-tabs button{min-height:44px;min-width:0;padding:.45rem .2rem;border-radius:.55rem;white-space:normal;font-size:.9rem;color:var(--soft)}
+.ai-settings-tabs button[aria-pressed=true]{background:var(--selected);color:var(--blue);font-weight:650;box-shadow:inset 0 0 0 1px #b7d2eb}
+.device-ai-settings{display:flex;flex-direction:column;gap:.8rem;min-width:0;padding:1.1rem}
+.device-ai-settings h2,.device-ai-settings p{margin:0}
+.device-ai-settings .ai-field{display:flex;flex-direction:column;align-items:stretch;gap:.35rem;min-width:0;font-weight:550;color:var(--soft)}
+.device-ai-settings .ai-field :is(select,input,textarea){display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;font:inherit;font-weight:400;color:var(--ink);background:var(--surface);border:1px solid var(--edge);border-radius:.55rem;padding:.65rem .72rem;min-height:44px}
+.device-ai-settings .ai-field textarea{resize:vertical;line-height:1.5;min-height:5rem}
+.ai-binding-status{display:grid;gap:.1rem;padding:.65rem .8rem;background:var(--subtle);border:1px solid var(--line);border-radius:.65rem;overflow-wrap:anywhere}
+.ai-binding-status span{font-size:.8rem;color:var(--muted)}
+.ai-binding-status strong{font-size:1rem;color:var(--ink)}
+.device-ai-settings .actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.device-ai-settings .actions button,.device-ai-settings .quiet{min-height:44px}
+.device-ai-settings .primary{max-width:100%}
+.ai-profile-library{margin-top:.2rem}
+.ai-profile-library summary{padding:.7rem 0}
+.ai-profile-library>p{margin:.65rem 0}
+.ai-profile-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.55rem;padding:.7rem 0;border-bottom:1px solid var(--line);min-width:0}
+.ai-profile-row>div:first-child{flex:1 1 10rem;min-width:0}
+.ai-profile-row strong,.ai-profile-row small{display:block;overflow-wrap:anywhere}
+.ai-profile-row .actions{flex-wrap:wrap;gap:.4rem}
+.ai-profile-editor{display:grid;gap:.8rem;padding-top:.85rem;margin-top:.7rem;border-top:1px solid var(--line)}
+.ai-inline-confirm,.ai-error,.ai-notice{overflow-wrap:anywhere;border:1px solid var(--edge);border-radius:.65rem;background:var(--subtle);padding:.65rem .8rem;display:grid;gap:.5rem}
+.ai-error{border-color:#e6bac2;color:var(--bad)}
+.ai-notice{color:var(--good)}
+@media(max-width:420px){.device-ai-settings{padding:.85rem}.ai-settings-tabs button{font-size:.85rem}.ai-profile-row .actions{width:100%}.device-ai-settings>.actions>.primary{flex:1 1 100%}}
+
+/* Device and optional credential: one compact row, never use the generic vertical form layout. */
+.remote-device-picker{container-type:inline-size}
+.remote-device-options{grid-template-columns:minmax(0,1fr);gap:.55rem}
+.remote-device-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(14.6rem,31%);gap:.7rem;align-items:center;min-width:0;padding:.35rem;border:1px solid var(--line);border-radius:.8rem;background:var(--subtle)}
+.remote-device-row .remote-device-option{min-height:3.45rem;padding:.58rem .66rem}
+.remote-device-row:has(.remote-device-option[aria-pressed=true]){border-color:var(--edge)}
+.device-unlock-inline{min-width:0;padding-right:.3rem}
+.device-unlock-inline form{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row;align-items:center;justify-items:stretch;gap:.4rem;min-width:0;width:100%;margin:0;padding:0}
+.device-unlock-inline form input{display:block;width:100%;min-width:0;height:2.6rem;min-height:2.6rem;margin:0;font-size:.83rem;padding:.48rem .62rem;border-radius:.55rem}
+.device-unlock-inline form .device-unlock-save{display:inline-flex;align-items:center;justify-content:center;width:auto;min-width:3.25rem;height:2.6rem;min-height:2.6rem;margin:0;padding:.4rem .68rem;font-size:.84rem;white-space:nowrap;align-self:center;border-radius:.55rem}
+.device-unlock-inline form input::placeholder{font-size:.8rem;letter-spacing:0}
+.device-unlock-field{position:relative;min-width:0;width:100%}
+.device-unlock-field.configured input{padding-right:1.85rem}
+.device-unlock-clear{position:absolute;right:.25rem;top:50%;transform:translateY(-50%);display:grid;place-items:center;min-width:1.4rem;min-height:1.4rem;width:1.4rem;height:1.4rem;padding:0;border:0;border-radius:.35rem;background:transparent;color:var(--muted);font-size:1.05rem;line-height:1}
+.device-unlock-clear:hover:not(:disabled){color:var(--bad);background:var(--subtle)}
+.device-unlock-inline>small{display:block;overflow-wrap:anywhere;font-size:.76rem;line-height:1.35}
+.settings-extra>summary{font-weight:650;cursor:pointer}
+@container (max-width:510px){
+ .remote-device-row{grid-template-columns:minmax(0,1fr);gap:.35rem;padding:.38rem}
+ .remote-device-row .remote-device-option{min-height:3rem;padding:.48rem .62rem}
+ .device-unlock-inline{padding:0 .15rem .12rem}
+ .device-unlock-inline form{grid-template-columns:minmax(0,1fr) auto}
+ .device-unlock-inline form input,.device-unlock-inline form .device-unlock-save{height:2.4rem;min-height:2.4rem}
+}
+
+.wx-scope-editor{margin:.55rem 0;padding:.65rem .75rem;border:1px solid var(--line);border-radius:.65rem;background:var(--subtle)}
+.wx-scope-summary{display:flex;align-items:center;justify-content:space-between;gap:.65rem;min-width:0;line-height:1.5}
+.wx-scope-title{display:flex;align-items:center;gap:.55rem;min-width:0}
+.wx-scope-title strong{white-space:nowrap;color:var(--ink)}
+.wx-scope-title small{color:var(--muted);font-size:.76rem;white-space:nowrap}
+.wx-scope-summary button{flex:none;white-space:nowrap;padding:.2rem .4rem}
+.wx-scope-cards{display:flex;flex-wrap:wrap;gap:.42rem;list-style:none;margin:.55rem 0 .15rem;padding:0;min-width:0}
+.wx-scope-contact{display:inline-flex;align-items:center;gap:.46rem;max-width:100%;min-height:2.2rem;padding:.25rem .57rem .25rem .3rem;border:1px solid var(--edge);border-radius:.58rem;background:var(--panel);color:var(--ink);font-size:.88rem;font-weight:540;line-height:1.3;box-shadow:0 1px 4px #00000009}
+.wx-scope-contact-name{min-width:0;overflow-wrap:anywhere}
+.wx-scope-contact-icon{display:grid;place-items:center;flex:none;width:1.5rem;height:1.5rem;border-radius:.4rem;background:var(--selected);color:var(--blue);font-size:.75rem;font-weight:700}
+.wx-scope-empty{padding:.6rem 0 .15rem;color:var(--muted);font-size:.85rem}
+
+.wx-scope-remove{flex:none;display:grid;place-items:center;width:1.6rem;height:1.6rem;min-height:1.6rem;min-width:1.6rem;border:0;background:transparent;color:var(--muted);font-size:1.1rem;line-height:1;border-radius:.32rem;padding:0;margin-left:.1rem}
+.wx-scope-remove:hover:not(:disabled){color:var(--bad);background:var(--subtle)}
+.wx-scope-remove:disabled{opacity:.35;cursor:not-allowed}
+.wx-scope-add{color:var(--blue)}
+.wx-scope-form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:.4rem;margin-top:.65rem}
+.wx-scope-form input{width:100%;min-width:0;min-height:2.5rem}
+.wx-scope-form button{min-height:2.5rem;padding:.4rem .65rem;white-space:nowrap}
+@media(max-width:380px){.wx-scope-form{gap:.25rem}.wx-scope-form button{padding:.35rem .4rem}}

@@ -91,7 +91,7 @@ class Continuity(TaskCase):
             db.execute("PRAGMA user_version=4")
         self.assertEqual(self.read("items")["items"][0]["draft"], "本机草稿1")
         with records.database(self.work) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertTrue(db.execute("SELECT name FROM sqlite_master WHERE name='old_authors'").fetchone())
 
     def test_real_report_without_platform_account_is_local_to_its_run(self):

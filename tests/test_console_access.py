@@ -23,6 +23,7 @@ AWAKE = b"  mWakefulness=Awake\n   showing=false\n   occluded=false\n"
 LOCK = AWAKE.replace(b"showing=false", b"showing=true")
 ASLEEP = LOCK.replace(b"Awake", b"Dozing")
 PIN = b'<hierarchy><node package="com.android.systemui" resource-id="com.android.systemui:id/pinEntry"/></hierarchy>'
+FILLED = PIN.replace(b'pinEntry"', b'pinEntry" text="masked"')
 OTHER = PIN.replace(b"com.android.systemui", b"com.example.app")
 
 
@@ -89,6 +90,35 @@ class ScreenTests(unittest.TestCase):
         with self.assertRaises(CommandTimeout):screen.enter_pin(d,digits())
         self.assertFalse(any(d.transport.inputs))
 
+    def test_pin_screen_sleeps_before_input_recovers_once(self):
+        d=phone(PIN,ASLEEP,ASLEEP,b"",LOCK,b"",LOCK,PIN,LOCK,b"",b"",AWAKE)
+        marks=[]
+        self.assertTrue(screen.enter_pin(d,digits(),on_attempt=lambda:marks.append("started")))
+        self.assertEqual(marks,["started"])
+        self.assertEqual(sum(bool(x) for x in d.transport.inputs),1)
+        self.assertEqual(repr(d.transport.calls).count("KEYCODE_WAKEUP"),1)
+
+    def test_second_sleep_never_repeats_recovery_or_enters_digits(self):
+        d=phone(PIN,ASLEEP,ASLEEP,b"",LOCK,b"",LOCK,PIN,ASLEEP)
+        self.assertFalse(screen.enter_pin(d,digits()))
+        self.assertFalse(any(d.transport.inputs))
+        self.assertEqual(repr(d.transport.calls).count("KEYCODE_WAKEUP"),1)
+
+    def test_delayed_auto_confirm_does_not_press_enter_or_resend(self):
+        d=phone(PIN,LOCK,b"",b"",LOCK,PIN,LOCK,AWAKE)
+        stages=[]
+        self.assertTrue(screen.enter_pin(d,digits(),on_stage=stages.append))
+        self.assertEqual(stages,["recognize_pin","credential_input","verify_unlock"])
+        self.assertNotIn("KEYCODE_ENTER",repr(d.transport.calls))
+        self.assertEqual(sum(bool(x) for x in d.transport.inputs),1)
+
+    def test_filled_draft_never_reveals_wallpaper_or_overwrites(self):
+        tree=FILLED.replace(b"</hierarchy>",b'<node package="com.android.systemui" resource-id="com.android.systemui:id/keyguard_root_view"/></hierarchy>')
+        d=phone(tree)
+        self.assertFalse(screen.enter_pin(d,digits()))
+        self.assertFalse(any(d.transport.inputs))
+        self.assertNotIn("dismiss-keyguard",repr(d.transport.calls))
+
     def test_no_enter_after_auto_confirmation_and_nothing_in_host_arguments(self):
         pin = digits()
         d = phone(PIN, LOCK, b"", b"", AWAKE)
@@ -99,11 +129,11 @@ class ScreenTests(unittest.TestCase):
 
     def test_confirmation_only_while_still_on_original_system_screen(self):
         for final, result in ((AWAKE, True), (LOCK, False)):
-            d = phone(PIN, LOCK, b"", b"", LOCK, PIN, LOCK, b"", b"", final)
+            d = phone(PIN, LOCK, b"", b"", LOCK, FILLED, LOCK, b"", b"", final, final, final)
             self.assertEqual(screen.enter_pin(d, digits()), result)
             self.assertEqual(repr(d.transport.calls).count("KEYCODE_ENTER"), 1)
             self.assertEqual(sum(bool(p) for p in d.transport.inputs), 1)
-        d = phone(PIN, LOCK, b"", b"", LOCK, OTHER)
+        d = phone(PIN, LOCK, b"", b"", LOCK, OTHER, LOCK, LOCK)
         self.assertFalse(screen.enter_pin(d, digits()))
         self.assertNotIn("KEYCODE_ENTER", repr(d.transport.calls))
 
@@ -113,7 +143,7 @@ class ScreenTests(unittest.TestCase):
             self.skipTest("POSIX test shell unavailable")
         # Shell functions stand in for Android commands. No device, no network.
         setup = ("count=0; input() { count=$((count+1)); echo sent; }; "
-                 "dumpsys() { if [ \"$1\" = telephony.registry ]; then echo 'mCallState=0'; return; fi; "
+                 "dumpsys() { if [ \"$1\" = power ]; then echo 'mWakefulness=Awake'; return; fi; if [ \"$1\" = telephony.registry ]; then echo 'mCallState=0'; return; fi; "
                  "if [ \"$1\" = audio ]; then printf 'Audio mode:\nMODE_NORMAL\n'; return; fi; "
                  "if [ $count -lt $limit ]; then echo 'mCurrentFocus=Window{abc u0 NotificationShade}'; "
                  "else echo 'mCurrentFocus=Window{abc u0 com.other/App}'; fi; }; ")
@@ -163,6 +193,16 @@ class AccessTests(unittest.TestCase):
         self.assertFalse(self.app.busy)
         return exc.exception.token
 
+    def test_business_errors_are_not_misreported_as_offline(self):
+        for error in (PermissionError, ValueError):
+            with self.assertRaises(error):
+                with self.app.access.target("A"):
+                    raise error
+        with self.assertRaises(AccessError) as exc:
+            with self.app.access.target("A"):
+                raise DeviceOffline
+        self.assertEqual(exc.exception.status, "offline")
+
     def test_legacy_fallbacks_or_pin_in_task_rejected(self):
         for job in ({"preset":"douyin_feed"}, dict(self.job, device="mock"), dict(self.job, pin=digits()),
                     dict(self.job, mode="mock"), dict(self.job, params={}), dict(self.job, device=None)):
@@ -205,7 +245,7 @@ class AccessTests(unittest.TestCase):
 
     def test_one_use_code_wrong_pin_manual_only(self):
         token = self.challenge()
-        d = phone(LOCK, PIN, LOCK, b"", b"", LOCK, PIN, LOCK, b"", b"", LOCK)
+        d = phone(LOCK, PIN, LOCK, b"", b"", LOCK, PIN, LOCK, LOCK)
         self.device.return_value = d
         pin = digits()
         for _ in range(2):

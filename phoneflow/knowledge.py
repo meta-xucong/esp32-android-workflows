@@ -10,6 +10,8 @@ def main():
     p.add_argument("action",choices=("list","get","import","confirm","withdraw","lookup"))
     p.add_argument("--work-dir",type=Path,default=Path.cwd())
     p.add_argument("--scope",required=True)
+    p.add_argument("--audience",choices=("private","public"),default="private")
+    p.add_argument("--public-allowed",action="store_true",help="导入明确能公开的整份资料，默认否")
     p.add_argument("--id")
     p.add_argument("--file",type=Path)
     p.add_argument("--name")
@@ -22,7 +24,7 @@ def main():
     if a.action=="import":
         if not a.file:p.error("导入必须指定本机文件")
         result=knowledge.stage(a.work_dir,a.scope,a.name or a.file.stem,str(a.file.resolve()),
-                              **knowledge.read_file(a.file),valid_from=a.valid_from,valid_until=a.valid_until)
+                              **knowledge.read_file(a.file),valid_from=a.valid_from,valid_until=a.valid_until,public_allowed=a.public_allowed)
     else:
         result=knowledge.operation(a.work_dir,a.action,vars(a))
     print(json.dumps(result,ensure_ascii=False))

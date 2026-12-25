@@ -66,10 +66,14 @@ def enroll(work_dir, binding):
         return scope(db, work_dir, binding)
 
 
+class OwnershipConflict(PermissionError):
+    """The publishing ledger belongs to a different work directory."""
+
+
 def scope(db, work_dir, binding):
     row = db.execute("SELECT root,epoch FROM owner WHERE id=1").fetchone()
     if not row or row[0] != directory(work_dir) or not binding["stable"]:
-        raise PermissionError
+        raise OwnershipConflict
     return digest(row[1], row[0], binding)
 
 

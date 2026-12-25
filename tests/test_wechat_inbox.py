@@ -408,6 +408,31 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(phone.tap.call_count,0)
 
     @patch.dict("sys.modules",{"phoneflow.device.windows_ocr":Mock()})
+    def test_managed_scan_ignores_unrelated_and_duplicate_rows_without_unread_cue(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from phoneflow.adapters import wechat_inbox_visual as visual
+        w,h=640,1280
+        labels=[("微信",(80,1250)),("通讯录",(240,1250)),("发现",(400,1250))]
+        phone=Mock();phone.capture.return_value=b"screen"
+        ctx=SimpleNamespace(control=SimpleNamespace(remaining=lambda:30))
+        with patch("phoneflow.device.windows_ocr.locations",return_value=labels),patch("phoneflow.device.windows_ocr.pixels",return_value=(w,h,b"pixels")),patch.object(visual,"recover_list",return_value=(b"screen",w,h,b"pixels")),patch.object(visual,"button",return_value=(80,1250)),patch.object(visual,"verified_list_point",return_value=(80,1250)),patch.object(visual,"red_boxes",side_effect=lambda w,h,data,region:[(60,130,70,140)] if region[1]==.08 else []),patch.object(visual,"page_matches",return_value={"A":[(True,None,False),(False,None,False)]}):
+            result=visual.scan(phone,ctx,Mock(),"main",{"A","B"},list_only=True)
+        self.assertEqual(result,({},1,True,False))
+        phone.swipe.assert_not_called();phone.tap.assert_not_called();phone.shell.assert_not_called()
+
+    def test_dark_theme_active_footer_recovered_from_exact_cell_ocr(self):
+        from phoneflow.adapters.wechat_inbox_visual import button
+        w,h=1216,2688
+        initial=[("通讯录",(459,2649)),("发现",(762,2640))]
+        cells=[[("微信",(152,2644))],[("通讯录",(459,2649))],[("发现",(762,2640))],[]]
+        from unittest.mock import Mock
+        refine=Mock(side_effect=cells)
+        self.assertEqual(button(initial,w,h,refine),(152,2644))
+        self.assertEqual(refine.call_count,1)
+        with self.assertRaises(LayoutUnavailable):button(initial,w,h)
+
+    @patch.dict("sys.modules",{"phoneflow.device.windows_ocr":Mock()})
     def test_mini_program_recovery_only_on_known_menu(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -421,6 +446,9 @@ class InboxTests(unittest.TestCase):
                 pass
             def key(self,k):
                 self.keys.append(k)
+            def guard_call(self,**kw):pass
+            def keyboard_visible(self):return False
+            def focused_component(self,_):return b"0",b"com.tencent.mm.ui.LauncherUI"
             def pause(self,_):
                 pass
             def capture(self,*args,**kw):

@@ -3,12 +3,14 @@ from contextlib import contextmanager,closing
 from pathlib import Path
 from uuid import uuid4
 import json,sqlite3,time
-from .model import ModelUnavailable,ModelInvalid,ModelTimeout,ModelCancelled,MAX_INPUT,MAX_REPLY,validate
+from .model import ModelUnavailable,ModelInvalid,ModelTimeout,ModelCancelled,MAX_INPUT,MAX_REPLY,validate,authorize_request
 
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS requests(
  id TEXT PRIMARY KEY,created REAL NOT NULL,expires REAL NOT NULL,
  state TEXT NOT NULL,payload TEXT NOT NULL,response TEXT);
+CREATE TABLE IF NOT EXISTS agent_wake_receipts(
+ request_id TEXT PRIMARY KEY,adapter TEXT NOT NULL,claimed REAL NOT NULL);
 """
 
 @contextmanager
@@ -23,6 +25,8 @@ def database(work,write=False):
 
 def expire(db,now):
     db.execute("UPDATE requests SET state='expired',payload='{}',response=NULL WHERE state='pending' AND expires<=?",(now,))
+    # The mailbox remains authoritative. No duplicate queue or retained private payload.
+    db.execute("DELETE FROM agent_wake_receipts WHERE request_id IN (SELECT id FROM requests WHERE state NOT IN ('pending','answered'))")
 
 def abandon_worker_requests(work):
     """The exclusive prior worker is gone; its unfinished local model requests are invalid."""
@@ -52,18 +56,41 @@ def respond(work,ident,response):
         row=db.execute("SELECT payload FROM requests WHERE id=? AND state='pending'",(ident,)).fetchone()
         if not row:raise LookupError("请求已结束或不存在")
         request=json.loads(row["payload"])
-        validate(response,request["phase"],{r["number"] for r in request["items"]})
+        if request.get("phase")=="agent":
+            from .orchestrator import validate_decision,Invalid
+            try:validate_decision(response,request)
+            except Invalid as exc:raise ModelInvalid(str(exc)) from exc
+        else:
+            validate(response,"reply" if request.get("reply_contract")=="unified" else request["phase"],{r["number"] for r in request["items"]})
         changed=db.execute("UPDATE requests SET response=?,state='answered' WHERE id=? AND state='pending'",(raw,ident)).rowcount
         if changed!=1:raise LookupError("请求已结束")
     return {"accepted":True}
+
+def claim_agent_wake(work,ident,adapter):
+    """Claim one exact live agent request for an explicitly selected host adapter.
+
+    The receipt is reserved BEFORE a wake can be attempted; an uncertain or
+    interrupted wake is never automatically submitted again. The caller must
+    independently establish authorization and the selected destination.
+    This grants no phone access, publishes nothing, and is not a wake adapter.
+    """
+    if not isinstance(adapter,str) or not adapter.strip() or len(adapter)>80:
+        raise ValueError("invalid wake adapter")
+    with database(work,True) as db:
+        expire(db,time.time())
+        row=db.execute("SELECT payload FROM requests WHERE id=? AND state='pending'",(ident,)).fetchone()
+        if row is None or json.loads(row["payload"]).get("phase")!="agent":
+            return False
+        return db.execute("INSERT OR IGNORE INTO agent_wake_receipts VALUES(?,?,?)",(ident,adapter,time.time())).rowcount==1
+
 
 class HarnessModel:
     def __init__(self,work,config,active=lambda:True):
         self.work=Path(work);self.config=config;self.active=active
 
     def complete(self,request,deadline):
-        if request.get("private") and not self.config.allow_private:
-            raise ModelUnavailable("未授权本机助手处理该微信测试内容")
+        authorize_request(self.config,request)
+        if not self.active():raise ModelCancelled()
         raw=json.dumps(request,ensure_ascii=False)
         if len(raw.encode())>MAX_INPUT:raise ModelInvalid("请求超过本机交接上限")
         left=deadline-time.monotonic()

@@ -1,6 +1,6 @@
 """An explicit, one-shot draft using the configured model; no scheduler or phone actions."""
 import time
-from ..assistant import model,records,wechat_reply,knowledge
+from ..assistant import model,records,wechat_reply,knowledge,reply_context,reply_engine
 from .catalog import RequestError
 
 
@@ -16,8 +16,8 @@ def profile(work,name=None):
 
 
 def device_profile(app,body):
-    name=getattr(app,"device_metadata",{}).get(body.get("device"),{}).get("reply_profile")
-    return profile(app.work,name)
+    try:return reply_context.for_alias(app,body.get('device'))['profile']
+    except (ValueError,LookupError) as exc:raise RequestError(str(exc)) from None
 
 
 def draft_budget(config):
@@ -37,9 +37,10 @@ def generate(app,body,*,private=False):
     media_index=body.get("media_index")
     if "media_index" in body and (type(media_index) is not int or media_index<0 or sum(flags)!=1 or not private):
         raise RequestError("请选择当前会话的一条媒体消息。")
-    scope=body.get("knowledge_scope")
-    if scope is not None and (not private or not isinstance(scope,str) or not scope.strip() or len(scope)>80):
-        raise RequestError("请选择有效的业务资料范围。")
+    try:
+        snapshot=reply_context.for_alias(app,body.get("device"))
+        scope=reply_context.scope_for(snapshot,body.get("knowledge_scope"))
+    except (ValueError,LookupError) as exc:raise RequestError(str(exc)) from None
     if private:
         from . import wechat_inbox as wx
         from ..adapters import wechat_inbox as store
@@ -48,7 +49,7 @@ def generate(app,body,*,private=False):
         if (not before or store.manual_state(before.get("handling_state")) or before["refresh_required"] or before["revision"]!=body.get("revision")
             or before["draft"]!=body.get("expected_draft") or wx.submission(app,ident,account,name,before["revision"])):
             raise RequestError("请重新读取并核对当前会话。")
-        request,_=wechat_reply.build_request(before,device_profile(app,body))
+        request,_=reply_engine.build_request(before,snapshot['profile'])
         if media_index is not None:
             from ..assistant.wechat_media import media_choices
             selected_kind="image" if inspect_image else "file" if inspect_file else "voice"
@@ -66,7 +67,7 @@ def generate(app,body,*,private=False):
         from . import public_interaction as pub
         _,_,_,key,_,kind,args=pub.source(app,body)
         if kind not in {"comment","reply"}:raise RequestError("此操作不需要文字草稿。")
-        before=pub.current(app,key,kind)
+        before=pub.current(app,key,kind,args)
         if before["state"] in {"unknown","submitted"} or before["revision"]!=body.get("revision"):
             raise RequestError("原草稿已变化或已经提交，请重新查看。")
         item={"number":1,"work":{"title":args["target"]["title"],"author":args["target"]["author_name"]}}
@@ -83,20 +84,20 @@ def generate(app,body,*,private=False):
             item["discussion"]=discussion.context(row,parents) if row else {"context_issue":"ambiguous"}
         request={"phase":"draft","private":False,"goal":"仅为指定公开作品拟一条简短单行评论" if kind=="comment" else
                  "仅回应指定原评论，作品标题是背景；没有依据不猜测前文或产品事实。拟一条简短单行回复。",
-                 "settings":{**device_profile(app,body),"shared_reply_style":records.SHARED_REPLY_STYLE},"items":[item]}
+                 "settings":{**snapshot['profile'],"shared_reply_style":records.SHARED_REPLY_STYLE},"items":[item]}
         def unchanged():
             try:
-                _,_,_,latest,_,_,_=pub.source(app,body)
-                now=pub.current(app,key,kind)
-                return latest==key and now["revision"]==before["revision"] and now["state"]==before["state"]
+                _,_,_,latest,_,_,latest_args=pub.source(app,body)
+                now=pub.current(app,key,kind,latest_args)
+                return latest==key and pub.source_context(latest_args)==pub.source_context(args) and now["revision"]==before["revision"] and now["state"]==before["state"]
             except (ValueError,LookupError,RequestError):return False
         phase="draft"
     try:
         config=model.load_settings(app.work)
         if private and not config.allow_private:raise RequestError("请先在模型设置中允许指定微信文字用于拟稿。")
         def active():
-            try:return model.load_settings(app.work)==config
-            except (ValueError,OSError,model.ModelUnavailable):return False
+            try:return model.load_settings(app.work)==config and reply_context.for_alias(app,body.get('device'))==snapshot
+            except (ValueError,OSError,LookupError,RequestError,model.ModelUnavailable):return False
         if not active() or not unchanged():raise RequestError("原内容或模型配置已经变化，请重新查看。")
         if inspect_image:
             from ..assistant.wechat_media import image_index
@@ -120,9 +121,7 @@ def generate(app,body,*,private=False):
         adapter=model.create_provider(app.work,config,active)
         deadline=time.monotonic()+draft_budget(config)
         refs=[]
-        if private:
-            decision,refs=wechat_reply.decide(app.work,request,adapter,deadline,scope,lambda:bool(scope) and time.monotonic()<deadline,lambda _:None,active)
-        else:decision=model.validate(adapter.complete(request,deadline),phase,{1})[0]
+        decision,refs=reply_engine.decide(app.work,reply_engine.prepare(request,snapshot['profile'],audience='private' if private else 'public'),adapter,deadline,scope,lambda:bool(scope) and time.monotonic()<deadline,lambda _:None,active,audience='private' if private else 'public')
         if not active() or not unchanged():raise RequestError("等待期间原内容或模型已变化，未覆盖草稿。")
         preview={"image_preview":detail} if inspect_image else {}
         if inspect_file:preview["file_preview"]={k:evidence[k] for k in ("total_pages","coverage","missing_pages","truncated_text_pages","excerpt_truncated") if k in evidence}|{"read_pages":len(evidence.get("pages",[]))}
@@ -133,7 +132,7 @@ def generate(app,body,*,private=False):
         text=decision["text"] if private else " ".join(decision["text"].splitlines())
         if not private and len(text)>1000:raise model.ModelInvalid("生成的公开草稿过长")
         if refs and not knowledge.references_valid(app.work,refs):raise RequestError("引用资料已经变化，请重新拟稿。")
-        return {"text":text,"reason":None,"knowledge_refs":refs,**({"unconfirmed_facts":decision["unconfirmed_facts"]} if private and decision.get("unconfirmed_facts") else {}),**preview}
+        return {"text":text,"reason":None,"knowledge_refs":refs,"ai_binding":reply_context.token(snapshot),**({"unconfirmed_facts":decision["unconfirmed_facts"]} if private and decision.get("unconfirmed_facts") else {}),**preview}
     except model.ModelConnectionError as e:raise RequestError(model.CONNECTION_MESSAGES[e.code]) from None
     except model.ModelTimeout:raise RequestError("模型拟稿超时，原有草稿未修改。") from None
     except model.ModelCancelled:raise RequestError("原内容或模型已变化，未修改草稿。") from None

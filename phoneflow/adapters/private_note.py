@@ -10,11 +10,13 @@ from ..runner import Action
 from .forward import valid_recipient
 
 
-def prepare(phone,package,*,recipient,text):
+def _validate(recipient,text):
     if not valid_recipient(recipient) or not isinstance(text,str) or not text.strip() or len(text)>500 or not text.isprintable():
         raise TargetUnavailable
-    phone.require_focus(package)
-    tree=phone.layout()
+
+
+def send_point(tree,package,*,recipient,text):
+    _validate(recipient,text)
     w,h=size(tree)
     unique(n for n in tree.iter("node") if n.get("package")==package and label(n)==recipient
            and n.get("class","").endswith("TextView") and len(bounds(n))==4
@@ -25,7 +27,17 @@ def prepare(phone,package,*,recipient,text):
     button=unique(n for n in tree.iter("node") if n.get("package")==package and label(n)=="发送"
                   and n.get("clickable")=="true" and n.get("enabled")=="true" and len(bounds(n))==4
                   and centre(n)[0]>w*.65 and abs(centre(n)[1]-centre(editor)[1])<w*.40)
-    return lambda:phone.tap(*centre(button))
+    return centre(button)
+
+
+def prepare(phone,package,*,recipient,text):
+    _validate(recipient,text)
+    phone.require_focus(package)
+    send_point(phone.layout(),package,recipient=recipient,text=text)
+    def dispatch():
+        phone.require_focus(package)
+        phone.tap(*send_point(phone.layout(),package,recipient=recipient,text=text))
+    return dispatch
 
 
 def registry(phone,platform,package):

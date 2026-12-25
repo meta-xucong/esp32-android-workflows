@@ -6,10 +6,13 @@ import "./boards.css";
 import "./easy.css";
 import "./phone.css";
 import "./assistant.css";
+import "./circuit.css";
 import "./light-tech.css";
+import "./remote-spectrum.css";
+import { AppearanceProvider } from "./Appearance";
 
 createRoot(document.getElementById("root")).render(
     <React.StrictMode>
-        <App />
+        <AppearanceProvider><App /></AppearanceProvider>
     </React.StrictMode>,
 );

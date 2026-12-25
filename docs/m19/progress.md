@@ -386,3 +386,40 @@ M21.5/6 继续开发而非等待真机：视觉上下文在确需前文时才向
 - 有限授权单机真实验收：5 条新来信合并为 4 个客户轮次，4 次确认提交，0 重复、0 未知、0 未提交；后续无新来信时继续扫描，验收结束计划关闭。只证实指定测试会话，不是多客户、商业模型、多机或长期无人值守能力证明。
 - GitHub 主分支基线 [e3fefb6](https://github.com/meta-xucong/esp32-android-workflows/commit/e3fefb69f988bb22138c72b8b64cc669e59c71e8)：[PR #3](https://github.com/meta-xucong/esp32-android-workflows/pull/3)（M23–M26）、[PR #4](https://github.com/meta-xucong/esp32-android-workflows/pull/4)（M27–M38）已合并。发布树后端 935 项（933 通过、2 既有跳过）、前端 72 项、打包 4 项、Vite 生产构建、材料检查、四项 Windows/Ubuntu PR CI 均无失败。
 - 后续按 [当前开发蓝图](../roadmap.md) 实施 M39 抖音、M40 小红书、M41 双平台稳定性、M42 多设备、M43 商业 AI、M44 微信客服。此前的未测项按对应阶段保留，长期无人值守暂缓。
+
+### M39/M40 双平台独立遥控器与运营开发候选（2026-12-23）
+
+- 遥控器首屏只显示设备、实时任务状态与进度、开始和停止；历史、导出、手动核对均折叠，折叠历史不发周期查询。状态不可确认保留上次状态并标示时间；停止按原活动任务及设备登记。
+- 抖音和小红书各自独立工作页，公共评论待办复用原搜索报告、精确原评论定位、已配置人设、AI 拟稿、人工处置和单次提交账本。旧稿与原内容/讨论关系不一致必须重新核对；已提交或未知不重发。增加 Codex 本地 backlog/dispose 命令，不以模型回复授权外发。
+- 私信仅完成不同平台读取诊断、稳定身份/已授权范围内的上下文与草稿存储、撤权、过期稿与人工编辑保护、精确空编辑器准备回复候选。尚无对应新原生布局的真实验证；未注册发送或后台值守入口。原分享与公开互动保留。
+- 云端最终 957 后端（954 通过、3 个环境带来的既有可选跳过、无失败），再对最后调整的只读解析与准备动作 8 项定向测试通过；77 前端、4 打包、Vite 构建、材料检查通过。用实际构建与合成设备数据在浏览器独立走查抖音/小红书页面、原报告选择、处置恢复及草稿保存、返回遥控器；无实际手机操作与发送。未完成真机未读通知、私信 UI 和实发验收。未发布；详见 [M39/M40 设计及边界](../douyin-m39-design.md)。
+
+
+### M39.2/M40.2 和 M39.3/M40.3 候选（2026-12-23）
+
+- 已保存的 fe9136d 候选在 Windows 回归 970 项（968 通过、2 跳过、0 失败），双平台指定测试联系人原视频理解后各一条授权回复均读回，测试消息不重发。基线已推候选分支，main 不变。
+- 最后一轮新增原生账号/联系人 ID 确认、已授权联系人有监督单次处理、模型等待释放设备锁、重新进入并验证原会话、未知结果只读核对、撤权及实时停止。小红书和抖音各自独立遥控器卡，授权设置折叠，处理一次最多 3 位联系人。
+- 云电脑全量回归 982 项（979 通过、3 环境跳过），78 项前端、4 项打包、材料与生产构建通过。最后一轮原生资料页身份绑定及单次自动执行入口仍需要实体设备验证，不把前次手工授权真实回复作为该入口的验收。不开放长时无人值守。
+
+**2026-12-24 M39.3/M40.3 真机状态更新：** 两平台指定测试联系人原生账号绑定、单次未读读取、基于人设的回复、原账号/原消息重新确认、提交与回读均已通过同一台 Android 真机验收。抖音为普通文字，小红书为问候和图文笔记合并回复；各仅一次真实提交，小红书复查无新未读。新增动态界面快照、密集图片请求拆分、未读格式适配、长草稿及输入法恢复的回归覆盖。此前的“尚需真机验证”状态现已更新；长期无人值守、双实体手机并行及商业模型 API 仍不是本轮验收范围。
+
+### M40 lock-screen timing recovery (2026-12-24)
+
+- ZTE real-device observation: normal wake/reveal took 3.55s; first PIN check worked, the next failed, and by 13.67s the handset was asleep again. The old challenge and input checks did not account for that transition.
+- At most one normal pre-credential wake/reveal recovery with a fresh verified empty system PIN screen. Never retry credential input; an occupied field or SIM/app screen is rejected. After entry, only bounded read-only confirmation; explicit Enter requires a visibly filled PIN field and awake system UI.
+- The console reports the failed stage without logging the credential, and the authorized unlock keeps its one-use challenge and same device binding. No changes to device security or screen timeout settings.
+- Real device: recovery from sleeping lock recognized the PIN UI after 11.78s. Subsequent authorized one-attempt unlock confirmed ready at 18.98s and independent state read confirmed ready. Do not infer long-term unattended reliability from one attempt.
+- Offline: 998 discovered, 996 passed, 2 existing skips before final wake guard and stage diagnostics; 48 targeted console/Huawei/session tests passed after those adjustments.
+
+### M40 post-send recovery (2026-12-24)
+
+- Authorized fresh direct test message confirmed once in the native XHS conversation under the existing default persona and shared short punctuation-free style. Native send readback was positive; no repeat.
+- Real post-send state retained a focused empty placeholder even with hidden keyboard; Back revealed the dedicated notification-authorization invitation. Only after verifying the exact just-sent operator message may the empty focused composer be treated as safe. For the exact XHS private-message notification activity and complete invitation labels, dismiss only the unique Cancel control and re-check the native inbox. No permission granted and no unknown dismissal.
+- Actual invitation dismissed and inbox verified with no second send. Tests cover focused empty/hint, changed draft, different notification activity, and exact private invitation. Full unlock candidate: 998 discovered, 996 passed, 2 existing skips; follow-up focused tests: 16 private plus 14 visual recovery passed.
+
+### M40 repeated offline end-to-end validation (2026-12-24)
+
+- Added tests/test_social_scenario_stress.py, an isolated stateful Android UI/transport and local model simulator. It executes the actual Access ready/unlock state machine, native account/chat XML parsers and navigation, social_private_once.run, content sampling/model request validation, actual reply preparation, pending DB and real SQLite one-time Fence. Only physical handset, image encoder and model inference are synthetic; no network or user data.
+- Each of Douyin and XHS runs 60 ordinary complete rounds (120 in total), each with one lock-screen credential attempt, one verified message, and a second no-unread scan. 70 shared media items, 280 mock frame captures, and 40 XHS optional-notification recoveries. Variants include delayed auto-confirm, explicit confirmation, re-sleep before input, and input transport timeout with exact draft readback.
+- The test initially reproduced two defects: stale unread badge discarded an earlier confirmed receipt, leaving a false pending task; XHS focused empty composer prevented reconciliation of uncertain sends. Preserve the previous confirmed receipt until a new actual source is read; accept only anchored exact outbound receipts for safe navigation, then independently verify native account/contact and reconcile, never resend. Includes restart with cleared badge, follow-up after uncertain submit, context change during inference, transient phone call and wrong-media identity hold; final independent SQLite reservation count 130 equals simulated sends, zero duplicates.
+- Simulator tests timing/state transitions and orchestration, not real handset speed, app update compatibility, actual visual semantics or long unattended stability. The last true device unlock and direct send/readback remain separate evidence.

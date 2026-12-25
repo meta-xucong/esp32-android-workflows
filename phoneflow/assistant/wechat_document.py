@@ -190,7 +190,7 @@ def open_document(phone,side,top,bottom,w,name,expected):
     return {"kind":"file_preview","filename":expected,**result}
 
 
-def capture(phone,ctx,launch,account,name,settings,current,*,selected=None):
+def capture(phone,ctx,launch,account,name,settings,current,*,selected=None,list_only=False):
     idx=attachment_index(current,"file",selected)
     if idx is None:raise LayoutUnavailable
     if selected is not None:
@@ -202,6 +202,6 @@ def capture(phone,ctx,launch,account,name,settings,current,*,selected=None):
         side,top,bottom,kind=regions[idx-start]
         if kind!="file":raise LayoutUnavailable
         results.append(open_document(phone,side,top,bottom,w,name,current["messages"][idx]["filename"]))
-    result=visual.read(phone,ctx,launch,account,name,settings,max_screens=1,latest_view=latest)
+    result=visual.read(phone,ctx,launch,account,name,settings,max_screens=1,latest_view=latest,**({"list_only":True} if list_only else {}))
     if len(results)!=1 or result["messages"]!=current["messages"][start:]:raise LayoutUnavailable
     return idx,results[0]
