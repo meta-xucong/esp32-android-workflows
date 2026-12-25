@@ -13,3 +13,7 @@ test('goal is saved with fixed device/platform scope, no auto send',()=>{
 test('goal progress distinguishes selected, bounded, unverified and unvisited native receipt',()=>{
  assert.match(src,/已选 · 未获回执/);assert.match(src,/有限范围/);assert.match(src,/读取未确认/);assert.match(src,/未检查/);assert.match(src,/goal_steps/);
 });
+
+test('consumed one-off goal is not presented as a resumable plan',()=>{
+ assert.match(src,/p\.goal&&p\.runs>=p\.max_runs/);assert.match(src,/请新建目标任务，原回执保留/);
+});
