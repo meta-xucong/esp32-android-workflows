@@ -62,22 +62,43 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(snapshot["flow"]["params"]["seconds"], 0)
 
     def test_external_stop_does_not_cancel_another_run_and_lease_is_released(self):
-        workers, results, started = [], [], []
-        def work(signal):
-            def hold(ctx):
-                signal.set()
-                ctx.control.pause(30)
-                return {}
-            flow = {"name": "test_hold", "steps": [{"id": "hold", "action": "hold"}]}
-            results.append(runtime.execute(self.root, snapshot={"flow": flow},
-                                            build_actions=lambda _: {"hold": Action(hold)}))
+        workers, started, finished = [], [], []
+        results, errors = {}, {}
+        def work(index, signal, done):
+            try:
+                def hold(ctx):
+                    signal.set()
+                    ctx.control.pause(30)
+                    return {}
+                flow = {"name": "test_hold", "steps": [{"id": "hold", "action": "hold"}]}
+                results[index] = runtime.execute(self.root, snapshot={"flow": flow},
+                                                 build_actions=lambda _: {"hold": Action(hold)})
+            except BaseException as exc:
+                errors[index] = exc
+            finally:
+                done.set()
+        def await_interrupted(index):
+            # A stop marker is an acknowledgement, not a durable completion receipt.
+            # SQLite can itself wait up to three seconds on a busy Windows disk.
+            rid = started[index]
+            self.assertTrue(finished[index].wait(15),
+                            f"worker {index} did not finalize; status={tasks.status(self.root, rid)}")
+            workers[index].join(1)
+            self.assertFalse(workers[index].is_alive(), f"worker {index} did not exit")
+            self.assertNotIn(index, errors, f"worker {index} failed: {errors.get(index)!r}")
+            result = results[index]
+            self.assertEqual((result["run_id"], result["status"], result["stop_result"]),
+                             (rid, "interrupted", "interrupted"))
+            stored = tasks.status(self.root, rid)
+            self.assertEqual((stored["status"], stored["stop_result"]), ("interrupted", "interrupted"))
         try:
-            for _ in range(2):
-                signal = threading.Event()
-                worker = threading.Thread(target=work, args=(signal,), daemon=True)
+            for index in range(2):
+                signal, done = threading.Event(), threading.Event()
+                worker = threading.Thread(target=work, args=(index, signal, done), daemon=True)
                 workers.append(worker)
+                finished.append(done)
                 worker.start()
-                self.assertTrue(signal.wait(5))
+                self.assertTrue(signal.wait(15))
                 started.append(tasks.status(self.root)["run_id"])
             self.assertEqual(len(tasks.status(self.root, active=True)["active"]), 2)
             self.assertEqual(tasks.stop(self.root)["status"], "ambiguous")
@@ -85,12 +106,15 @@ class TaskTests(unittest.TestCase):
                 runtime.execute(self.root, run_id=started[0], build_actions=lambda _: {})
             code, result = self.cli("stop", started[0])
             self.assertEqual((code, result["status"]), (0, "stop_requested"))
-            workers[0].join(2)
-            self.assertFalse(workers[0].is_alive())
+            await_interrupted(0)
             self.assertTrue(workers[1].is_alive())
-            self.assertEqual(tasks.stop(self.root)["run_id"], started[1])
-            workers[1].join(2)
-            self.assertEqual([r["status"] for r in results], ["interrupted"] * 2)
+            self.assertFalse(finished[1].is_set())
+            self.assertEqual(tasks.status(self.root, started[1])["status"], "running")
+            result = tasks.stop(self.root)
+            self.assertEqual((result["run_id"], result["status"]), (started[1], "stop_requested"))
+            await_interrupted(1)
+            self.assertEqual(set(results), {0, 1})
+            self.assertEqual(errors, {})
             resumed = runtime.execute(self.root, run_id=started[0],
                                       build_actions=lambda _: {"hold": Action(lambda ctx: {})})
             self.assertEqual(resumed["status"], "completed")
@@ -99,7 +123,58 @@ class TaskTests(unittest.TestCase):
             for rid in started:
                 tasks.stop(self.root, rid)
             for worker in workers:
-                worker.join(2)
+                worker.join(15)
+
+    def test_stop_ack_waits_for_actual_terminal_receipt_and_lease(self):
+        entered, finalizing, release, done = (threading.Event() for _ in range(4))
+        results, errors = [], []
+        complete = tasks.complete
+        def gated_complete(store, result, elapsed, counters):
+            finalizing.set()
+            if not release.wait(30):
+                raise RuntimeError("finalization fixture not released")
+            return complete(store, result, elapsed, counters)
+        def work():
+            try:
+                def hold(ctx):
+                    entered.set()
+                    ctx.control.pause(30)
+                    return {}
+                flow = {"name": "test_hold", "steps": [{"id": "hold", "action": "hold"}]}
+                results.append(runtime.execute(self.root, snapshot={"flow": flow},
+                                               build_actions=lambda _: {"hold": Action(hold)}))
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+        worker = threading.Thread(target=work, daemon=True)
+        with patch.object(tasks, "complete", side_effect=gated_complete):
+            try:
+                worker.start()
+                self.assertTrue(entered.wait(15))
+                rid = tasks.status(self.root)["run_id"]
+                self.assertEqual(tasks.stop(self.root, rid)["status"], "stop_requested")
+                self.assertTrue(finalizing.wait(15))
+                # Model the real window between stop detection and persisted completion,
+                # without sleeping or changing the production runtime/stop latency.
+                self.assertTrue(worker.is_alive())
+                self.assertFalse(done.is_set())
+                self.assertEqual(results, [])
+                self.assertEqual(tasks.status(self.root, rid)["status"], "stop_requested")
+                with self.assertRaises(tasks.AlreadyRunning):
+                    runtime.execute(self.root, run_id=rid, build_actions=lambda _: {})
+            finally:
+                release.set()
+                worker.join(15)
+        self.assertTrue(done.is_set())
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 1)
+        self.assertEqual((results[0]["run_id"], results[0]["status"], results[0]["stop_result"]),
+                         (rid, "interrupted", "interrupted"))
+        self.assertEqual(tasks.status(self.root, rid)["status"], "interrupted")
+        with tasks.ownership(self.root, rid):
+            pass
 
     def test_ended_worker_cannot_leave_a_phantom_active_run(self):
         with open_store(self.root) as store:
