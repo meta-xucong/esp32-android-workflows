@@ -263,7 +263,7 @@ try{
   await waitFor("!!document.querySelector('dialog[open]')","bind lock challenge");
   assert.equal(await ev(`(${label("联系人昵称","input")}).value`),"锁屏模拟联系人");
   phones=phones.map(p=>p.alias==="A"?{...p,status:"ready"}:p);
-  await click(btn("我已解锁，继续"));await waitFor(contains("锁屏模拟联系人"),"deferred bind returns");
+  await click("Array.from(document.querySelectorAll('dialog button')).find(e=>['我已解锁，继续','继续任务'].includes(e.innerText.trim()))","unlock continues the same task");await waitFor(contains("锁屏模拟联系人"),"deferred bind returns");
   await waitFor(`(${label("联系人昵称","input")}).value===""`,"binding form clears after actual result");
   record("解锁后原请求继续、无遗漏快速任务状态");
 
