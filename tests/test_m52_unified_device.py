@@ -215,6 +215,43 @@ class ConsoleUnifiedTests(TestCase):
         with self.assertRaises(self.service.RequestError):self.switch("b",True,"douyin")
         del self.aliases["a"]
         self.assertFalse(self.switch("a",False)["enabled"])
+    def test_stale_remote_stop_does_not_cancel_same_phone_replacement(self):
+        from phoneflow.console import remote_status
+        from unittest.mock import Mock
+        for unified in (True,False):
+            with self.subTest(unified=unified):
+                def start():
+                    if unified:
+                        self.switch("a",True,"douyin","xhs")
+                        return self.sch.list()[0]["id"]
+                    spec,resource=watch.make_spec(self.root,self.root/"a.toml","a",None,customer_service=True,agent_mode=True)
+                    old=self.sch.create_spec(spec,resource,{"interval_minutes":1})
+                    self.sch.enable(old["id"],True,authorized=True,configuration=self.cfg)
+                    return old["id"]
+                old=start()
+                stale=remote_status.view(self.app)
+                self.sch.cancel(old)
+                newer=start()
+                self.assertNotEqual(old,newer)
+                self.app.session_unlocks=Mock()
+                with patch.object(remote_status,"view",return_value=stale):
+                    actual=remote_status.stop(self.app,{"run_id":old,"device":"a"})
+                self.assertEqual(actual,{"run_id":old,"status":"too_late"})
+                self.assertTrue(self.sch.get(newer)["enabled"])
+                self.app.session_unlocks.revoke.assert_not_called()
+                self.assertEqual(remote_status.stop(self.app,{"run_id":newer,"device":"a"})["status"],"stop_requested")
+                self.assertFalse(self.sch.get(newer)["enabled"])
+                self.app.session_unlocks.revoke.assert_called_once_with(newer)
+
+    def test_remote_stop_cannot_change_plan_kind_or_device(self):
+        from phoneflow.console import remote_status
+        self.switch("a",True,"xhs")
+        rid=self.sch.list()[0]["id"]
+        row=remote_status.view(self.app)["active"][0]
+        for changed in ({**row,"device":"b"},{**row,"workflow":"wechat_ai_service"}):
+            with patch.object(remote_status,"view",return_value={"active":[changed]}):
+                self.assertEqual(remote_status.stop(self.app,{"run_id":rid,"device":changed["device"]})["status"],"too_late")
+            self.assertTrue(self.sch.get(rid)["enabled"])
     def test_permission_separation_and_unavailable_platform(self):
         self.perms.update(provider="openai",allow_private=False,allow_social_private=True)
         self.cfg=model.Settings("https://example.invalid/v1/chat/completions","synthetic",allow_private=False,allow_social_private=True)

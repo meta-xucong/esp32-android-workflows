@@ -7,6 +7,7 @@ from . import local, ownership, runtime
 from .adapters import wechat
 from .adapters.douyin_live import Douyin
 from .adapters.xhs_live import Xiaohongshu
+from .device.input_port import mode_options, execution_mode, mode_generation, require_input_ready
 from .device.android import Android, SerialBoundTcp
 from .device.commands import Control
 from .device.queue import Foreground
@@ -56,6 +57,8 @@ def binding(config, alias):
     if (device.get("driver") != "adb" or alias != device.get("alias")
             or not device.get("serial")):
         raise DeviceNotConfigured
+    execution_mode(device)
+    mode_generation(device)
     serial, service, key, identity = ownership.route(device)
     settings["_lock_key"] = key
     settings["_binding"] = identity
@@ -96,24 +99,44 @@ def recovery_seconds(settings, *, default=15):
 
 
 def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit=None, stop=None, part=None,
-            expected_binding=None, reserved_id=None, reference_check=None,expected_profiles=None,owner_background=False,screen_recovery_factory=None):
+            expected_binding=None, reserved_id=None, reference_check=None,expected_profiles=None,owner_background=False,screen_recovery_factory=None,expected_input=None):
     settings, serial, service = binding(config, alias)
+    if expected_input is not None:
+        actual={"mode": execution_mode(settings["device"]), "generation": mode_generation(settings["device"])}
+        if (type(expected_input) is not dict or type(expected_input.get("mode")) is not str
+                or type(expected_input.get("generation")) is not int or expected_input != actual):
+            raise runtime.DeviceMismatch
+    require_input_ready(settings)
     if expected_binding is not None and expected_binding != settings["_binding"]:
         raise runtime.DeviceMismatch
     # Freeze logical account identities, not account contents, credentials or
     # device-specific UI parameters. New runs can never inherit another
     # device or a subsequently changed app account for a resume/repair.
-    profiles={key:settings.get("apps",{}).get(key,{}).get("profile",default)
-              for key,default in (("wechat","main"),("xhs","current"),("douyin","current"))}
+    from .board_routing import account_profiles
+    profiles=account_profiles(settings)
     if expected_profiles is not None and expected_profiles!=profiles:raise runtime.DeviceMismatch
+    input_scope={"mode":execution_mode(settings["device"]),"generation":mode_generation(settings["device"])}
+    if permit is None and (run_id is not None or snapshot is not None and snapshot.get("source_run_id")):
+        # Before Android construction, connection observation, wake or queueing:
+        # a saved run must first prove its own historical execution scope.
+        from .storage import open_store
+        with open_store(work_dir) as store:
+            if run_id is not None:
+                historical=store.snapshot(run_id)
+                runtime.check_history_chain(store,historical,settings["_binding"],profiles,input_scope,alias)
+            else:
+                historical=store.snapshot(snapshot["source_run_id"])
+                runtime.check_history_chain(store,historical,settings["_binding"],profiles,input_scope,alias,
+                                            runtime.used_apps(snapshot) or None)
     if snapshot is not None and run_id is None and permit is None:
-        snapshot={**snapshot,"source_profiles":profiles,"source_reply_profile":settings.get("device",{}).get("reply_profile")}
+        snapshot={**snapshot,"source_profiles":profiles,"source_reply_profile":settings.get("device",{}).get("reply_profile"),
+                  "source_input":input_scope}
     limits = settings.get("execution", {})
     control = Control(stop=stop, run_timeout=limits.get("run_timeout_s", 180),
                       call_timeout=limits.get("call_timeout_s", 10))
     wait = recovery_seconds(settings)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
-                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"), **mode_options(settings))
     from .adapters.wechat_inbox import identity
     device = identity(settings["_binding"], settings.get("apps", {}).get("wechat", {}))
     if service and snapshot is not None and (snapshot.get("wechat_inbox_identity") == device or
@@ -144,6 +167,20 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
 
     from .assistant.screen_recovery import ScreenRecovery
     foreground=Foreground(settings["_lock_key"])
+    # A second entrance can queue on the same physical phone. Its plan was
+    # admitted before obtaining this lease; never use old captured configuration
+    # if device/account/input scope changed while waiting or disconnected.
+    frozen_input=(execution_mode(settings["device"]),mode_generation(settings["device"]))
+    def validate_lease():
+        try:
+            fresh,_,_=binding(config,alias)
+            valid=(fresh["_binding"]==settings["_binding"] and fresh["_lock_key"]==settings["_lock_key"]
+                   and account_profiles(fresh)==profiles
+                   and (execution_mode(fresh["device"]),mode_generation(fresh["device"]))==frozen_input)
+        except (OSError,ValueError,KeyError,DeviceNotConfigured):
+            raise runtime.DeviceMismatch from None
+        if not valid:raise runtime.DeviceMismatch
+    foreground.validate=validate_lease
     from .device.human_priority import observe
     with observe(phone,settings["_lock_key"],package="com.tencent.mm",background=owner_background):
         return runtime.execute(
@@ -151,6 +188,6 @@ def execute(work_dir: Path, *, alias, config, snapshot=None, run_id=None, permit
             recover_screen=(ScreenRecovery(phone,work_dir,foreground=foreground) if screen_recovery_factory is None else screen_recovery_factory(phone,foreground)),
             build_actions=actions,
             control=control, foreground=foreground, permit=permit, part=part,
-            binding=settings["_binding"], profiles=profiles,
+            binding=settings["_binding"], profiles=profiles, input_scope=input_scope,
             recover_device=(lambda: phone.reconnect_once(wait)) if wait and not permit and (service or isinstance(getattr(phone,"transport",None),SerialBoundTcp)) else None,
         )

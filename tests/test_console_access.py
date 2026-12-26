@@ -216,7 +216,10 @@ class AccessTests(unittest.TestCase):
         with self.assertRaises(AccessError):
             self.app.start(self.job)
         identity = screen_identity(self.config)
-        snapshot = {"mode":"adb","binding":identity}
+        snapshot = {"mode":"adb","device":"A","binding":identity,
+                    "source_input":{"mode":"adb_compat","generation":1},
+                    "source_profiles":{"xhs":"current","douyin":"current","wechat":"main"},
+                    "flow":{"steps":[]}}
         for action, state in (("resume", "interrupted"), ("repair","completed")):
             info = {"mode":"adb", "device":"A", "status":state}
             with patch.object(self.app, "_load", return_value=(info,snapshot)), self.assertRaises(AccessError):

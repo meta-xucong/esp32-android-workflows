@@ -26,8 +26,11 @@ export function BoardForm({ initial, data, close, saved }) {
         if(!removing&&!routeValid){fail("请完整选择本次按键要控制的手机。");return;}
         wait(true);
         try {
+            // Display-only compatibility marker is not a writable field.
+            const {requires_rebind:_,...payload}=form;
+            if(canRoute)payload.routing={mode:routing.mode,targets:routing.targets};
             await api(removing ? "board-remove" : initial.exists ? "board-save" : "board-create",
-                      removing ? { id: form.id } : form);
+                      removing ? { id: form.id } : payload);
             saved(form.id, removing);
         } catch (err) {
             fail(err.message);
@@ -46,6 +49,7 @@ export function BoardForm({ initial, data, close, saved }) {
                                 <input required maxLength={40} value={form.title} placeholder="例如，书桌上的按键"
                                     onChange={e => update("title", e.target.value)} />
                             </label>
+                            {form.requires_rebind&&<p className="warn">旧按键绑定，请重新保存。</p>}
                             {canRoute&&<section className="help-block">
                                 <label>控制模式
                                     <Select aria-label="控制模式" value={routing.mode} onChange={e=>{

@@ -3,13 +3,14 @@ import re
 from dataclasses import dataclass
 
 from .android import Android, configured_transport, verified_endpoint
+from .input_port import mode_options
 from .commands import CommandError, CommandTimeout, Control, DeviceOffline, Process
 from .call_state import BLOCK_SHELL
 
 # One read per check. Never dump applications, window titles or trust-agent history.
 STATE = ("dumpsys power | grep -E '^[[:space:]]*mWakefulness='; "
          "dumpsys window policy | grep -E '^[[:space:]]*(showing|occluded|mKeyguardOccluded|"
-         "mKeyguardShowing|mShowingLockscreen|simSecure)='")
+         "mKeyguardShowing|mShowingLockscreen|secure|simSecure|mSimSecure)='")
 FOCUS = ("dumpsys window </dev/null | grep -m1 'mCurrentFocus=' | "
          "grep -Eq ' (NotificationShade|StatusBar|Keyguard[^ ]*|com.android.systemui/[^ ]*)[ }]'")
 
@@ -27,6 +28,7 @@ class Screen:
     locked: bool
     obstructed: bool
     sim_secure: bool=False
+    secure: bool|None=None
 
     @property
     def status(self):
@@ -42,8 +44,13 @@ def read_screen(phone):
     keys = [fields[k] for k in ("showing", "mKeyguardShowing", "mShowingLockscreen") if k in fields]
     if power not in ("Awake", "Asleep", "Dozing", "Dreaming") or not keys or set(keys) - {"true", "false"}:
         raise CommandError
-    blocked = any(fields.get(k) == "true" for k in ("occluded", "mKeyguardOccluded", "simSecure"))
-    return Screen(power == "Awake", "true" in keys, blocked, fields.get("simSecure")=="true")
+    security=fields.get("secure")
+    if security not in (None,"true","false"):
+        raise CommandError
+    sim_secure=any(fields.get(k)=="true" for k in ("simSecure","mSimSecure"))
+    blocked = sim_secure or any(fields.get(k) == "true" for k in ("occluded", "mKeyguardOccluded"))
+    return Screen(power == "Awake", "true" in keys, blocked, sim_secure,
+                  None if security is None else security=="true")
 
 
 def connected_phone(settings, serial, service, *, timeout=5, stop=None):
@@ -59,9 +66,10 @@ def connected_phone(settings, serial, service, *, timeout=5, stop=None):
             raise DeviceOffline
         serial = verified_endpoint(service, host.run(("mdns", "services"), control).output, rows,
                                    lambda name: Process(path,"-s",name).run(
-                                       ("shell","getprop","ro.serialno"),control).output)
+                                       ("shell","getprop","ro.serialno"),control).output,
+                                   usb_serial=settings["device"].get("usb_serial"))
     return Android(configured_transport(path, serial, wireless_service=service,
-                                        usb_serial=settings["device"].get("usb_serial")), control)
+                                        usb_serial=settings["device"].get("usb_serial")), control, **mode_options(settings))
 
 
 def prepare(phone, *, prompted=False):
@@ -86,6 +94,13 @@ def prepare(phone, *, prompted=False):
         phone.shell("wm", "dismiss-keyguard")
         phone.pause(.55)
         screen = read_screen(phone)
+        if screen.awake and screen.locked and not screen.obstructed and screen.secure is False:
+            # A non-secure OEM keyguard can still be animating after the
+            # standard dismissal. Wait once for state, never repeat input or
+            # ask for a nonexistent PIN; calls and owner activity still win.
+            phone.pause(.45)
+            phone.guard_call(force=True)
+            screen=read_screen(phone)
     return screen
 
 

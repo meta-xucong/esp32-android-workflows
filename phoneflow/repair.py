@@ -13,7 +13,8 @@ LABELS = {"filled": "已补齐", "remaining": "仍有缺口", "budget": "超出�
 
 
 def start(work_dir, run_id, *, limit=5, seconds=180, screens=2, search_screens=None,
-          device=None, config=Path("config/local.toml"), only_target=None, reserved_id=None, expected_binding=None):
+          device=None, config=Path("config/local.toml"), only_target=None, reserved_id=None, expected_binding=None,
+          expected_profiles=None,expected_input=None):
     if not 0 <= limit <= 10000 or min(seconds, screens) < 1 or (search_screens is not None and search_screens < 1):
         raise ValueError("Invalid follow-up budget")
     with open_store(work_dir) as store:
@@ -87,7 +88,7 @@ def start(work_dir, run_id, *, limit=5, seconds=180, screens=2, search_screens=N
     snapshot = {"flow": flow, "repair": spec, "source_run_id": run_id}
     if device:
         return live.execute(work_dir, snapshot=snapshot, alias=device, config=config, reserved_id=reserved_id,
-                            expected_binding=expected_binding)
+                            expected_binding=expected_binding,expected_profiles=expected_profiles,expected_input=expected_input)
     # Keep only current and still eligible mock targets so an isolated archive can continue.
     selected = {(g["platform"], str(g["ref"])) for g in gaps if g.get("decision") in (None, "budget")}
     snapshot["fixture"] = {p: [item for key, item in quality.referenced(posts) if (p, key) in selected]

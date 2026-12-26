@@ -102,13 +102,19 @@ def save_contact(work,platform,alias,binding,proof,*,authorized,test=False):
 
 def revoke(work,platform,binding,account,contact):
     if platform not in native.SPECS or not isinstance(contact,str) or not isinstance(account,str) or not native.ACCOUNT_ID.fullmatch(contact) or not native.ACCOUNT_ID.fullmatch(account):raise TargetUnavailable
+    epoch=uuid4().hex
+    scope=(platform,binding['device_id'],account,contact)
     with db(work,True) as c:
-        changed=c.execute('''UPDATE consent SET enabled=0,updated=? WHERE platform=? AND device=? AND revision=? AND account=? AND contact=?''',
-                         (timestamp(),platform,binding['device_id'],binding['revision'],account,contact)).rowcount
+        changed=c.execute('''UPDATE consent SET enabled=0,epoch=?,updated=? WHERE platform=? AND device=? AND revision=? AND account=? AND contact=?''',
+                         (epoch,timestamp(),platform,binding['device_id'],binding['revision'],account,contact)).rowcount
     if changed:
-        scope=(platform,binding['device_id'],account,contact);old=media.get_pending(work,scope)
-        if old and old['status'] in {'pending','reading','understood','needs_review','media_review'}:
-            media.mark(work,scope,'revoked',old['source'],old['evidence'])
+        # Consent is already disabled. Serialize the local pending cleanup
+        # against re-enrollment, and only update an unfinished current row.
+        # No device action or publisher callback runs under these short locks.
+        with db(work,True) as c:
+            row=c.execute('SELECT enabled,epoch,revision FROM consent WHERE platform=? AND device=? AND account=? AND contact=?',scope).fetchone()
+            if row and not row['enabled'] and row['epoch']==epoch and row['revision']==binding['revision']:
+                media.revoke_pending(work,scope)
     return changed
 
 
@@ -361,7 +367,10 @@ def collect_pending(work,item,phone,selected,understand):
     src=pending_source(selected[0]);media.mark(work,item.scope,'reading',src)
     try:evidence=media.collect_turn(phone,item.platform,selected,understand)
     except BaseException:
-        media.mark(work,item.scope,'needs_review' if still_allowed(work,item) else 'revoked',src);raise
+        # Revocation owns its cleanup. A superseded/held worker cannot mark a
+        # newly re-enrolled contact's current turn as revoked.
+        if still_allowed(work,item):media.mark(work,item.scope,'needs_review',src)
+        raise
     if not still_allowed(work,item):raise TargetUnavailable
     stored={**evidence[0],'all_selected_content':evidence}
     media.mark(work,item.scope,'understood',src,json.dumps(stored,ensure_ascii=False))
@@ -634,9 +643,15 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
             result=dispatch_agent_preview(work,item,phone,binding,proof,selected[0],src,preview,prepared_context,agent_occurrence,
                 progress,check_policy,resume_draft=resume_draft)
             if result is not None:return result
-            if not resume_draft:go_inbox(phone,item)
-            return {'name':item.name,'status':'needs_review' if resume_draft else 'drafted','text':prepared}
-        if not send:return {'name':item.name,'status':'drafted','text':prepared}
+            if resume_draft:return {'name':item.name,'status':'needs_review','text':prepared,'retained_editor':True}
+            go_inbox(phone,item)
+            return {'name':item.name,'status':'drafted','text':prepared}
+        if not send:
+            # A locally persisted draft does not require keeping an empty
+            # native chat open. Real composer text must never be discarded.
+            if resume_draft:return {'name':item.name,'status':'needs_review','text':prepared,'retained_editor':True}
+            go_inbox(phone,item)
+            return {'name':item.name,'status':'drafted','text':prepared}
         media.mark(work,item.scope,'understood',src,pending['evidence'])
         return submit_selected(work,item,phone,binding,proof,selected[0],prepared,src,progress,resume_draft=resume_draft,check_policy=check_policy,prepared_context=prepared_context,knowledge_refs=stored_refs)
     old=media.get_pending(work,item.scope)
@@ -877,6 +892,9 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
             if verified!=account:raise TargetUnavailable
             tree,visible,pages=browse_inbox(phone,platform,names,tree,swipe_budget=scan_budget,scan_meta=scan_meta)
         unseen_count=len(set(names)-set(visible))
+        # Any authorized name outside verified coverage makes the outcome
+        # incomplete, even without a recorded pending turn. Do not invent an
+        # unread badge or a pending record for an unobserved contact.
         # No cached coordinate, row position or nickname is treated as identity.
         # Re-walk a larger bounded range next round when this one used its limit.
         exhausted=bool(unseen_count and pages>=scan_budget+1)
@@ -911,7 +929,7 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
             return True
         if not ordered:
             parked=park_for_other_platform()
-            return {'results':(reviews+unseen)[:limit],'status':'partial' if reviews or unseen or coverage['continuation'] or coverage['scan_limit_reached'] else 'no_unread',
+            return {'results':(reviews+unseen)[:limit],'status':'partial' if reviews or unseen or unseen_count else 'no_unread',
                     'remaining_review':len(reviews),'remaining_unseen':len(unseen),'remaining_count':0,**({'parked':parked} if occurrence is not None and len(occurrence.platforms)>1 else {}),**coverage}
         for item in ordered[:limit]:
             if occurrence is not None:check_policy()
@@ -931,6 +949,7 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
                     if account!=item.account:raise TargetUnavailable
                     result=one(app,phone,binding,foreground,item,tree,provider,profile,send=send,progress=progress,check_policy=check_policy,policy_context=policy_context,swipe_budget=scan_budget,**candidate_options())
                 results.append(result)
+                if result.get('retained_editor') is True:break
             except (StopRequested,BudgetExpired,DeviceOffline,PhoneCallActive,PhoneCallStateUnknown):raise
             except (TargetUnavailable,LayoutUnavailable,CommandError,model.ModelUnavailable,model.ModelInvalid,model.ModelTimeout,model.ModelCancelled) as exc:
                 if occurrence is not None:
@@ -939,8 +958,14 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
                         raise Cancelled() from exc
                     occurrence.check();scope_guard()
                 pending=media.get_pending(app.work,item.scope)
-                if pending and pending['status'] not in UNKNOWN|{'confirmed','revoked'}:media.mark(app.work,item.scope,'needs_review',pending['source'],pending['evidence'])
-                outcome=pending['status'] if pending and pending['status'] in {'confirmed','submitted'} else 'needs_review'
+                terminal={'confirmed','manual_handled','manual_closed','revoked'}
+                if pending and pending['status'] not in UNKNOWN|terminal and still_allowed(app.work,item):
+                    try:media.mark(app.work,item.scope,'needs_review',pending['source'],pending['evidence'])
+                    except TargetUnavailable:
+                        # The operator/receipt may have changed the pending row
+                        # since the read. Preserve the current durable state.
+                        pending=media.get_pending(app.work,item.scope)
+                outcome=pending['status'] if pending and pending['status'] in {'confirmed','submitted','manual_handled','manual_closed','revoked'} else 'needs_review'
                 results.append({'name':item.name,'status':outcome})
                 # Recovery only when there is a positively verified empty chat;
                 # otherwise stop the batch rather than touching an unknown page.
@@ -956,7 +981,7 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
     done={r['name'] for r in results if r['status']=='confirmed'}
     remaining+=sum(1 for item in ordered if item.name in done
                    and (media.get_pending(app.work,item.scope) or {}).get('status')=='pending')
-    return {'results':results,'status':'partial' if remaining or reviews or unseen or coverage['continuation'] or coverage['scan_limit_reached'] or any(r['status'] in {'needs_review','media_review','submitted','not_visible'} for r in results) else 'completed',
+    return {'results':results,'status':'partial' if remaining or reviews or unseen or unseen_count or any(r['status'] in {'needs_review','media_review','submitted','not_visible'} for r in results) else 'completed',
             'remaining_count':remaining,'remaining_review':len(reviews)+sum(r['status'] in {'needs_review','media_review','submitted'} for r in results),'remaining_unseen':len(unseen),**({'parked':parked} if occurrence is not None and len(occurrence.platforms)>1 else {}),**coverage}
 
 

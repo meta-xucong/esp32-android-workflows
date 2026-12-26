@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PhoneFlow 中立鼠标检测</title>
+<style>body{margin:0;padding:24px;font:18px system-ui,sans-serif;background:#eef4ff;color:#173452}main{max-width:500px;margin:auto;background:white;border-radius:16px;padding:24px}output{display:block;padding:16px;border:1px solid #b7c6d9;border-radius:12px;font-variant-numeric:tabular-nums}small{color:#52657c}#lab{font:12px monospace;overflow-wrap:anywhere;margin-top:8px}</style>
+<main><h1>相对指针台架</h1><p>只观察鼠标移动，不点击、输入文字、打开其他页面或提交任何数据。</p><output id="result">鼠标移动 0 · 鼠标按键 0 · 触摸/笔 0 · 非物理事件 0</output><button id="clear" type="button">清零</button><output id="lab" aria-label="台架可见性检测">PF-LAB unavailable</output><p><small>清零后不要再碰手机。若能看到光标移动且本页记录鼠标移动，鼠标按键仍为0，才是相对指针证据。没有事件不能证明触摸，系统可能未传递鼠标事件；次数不等于HID报告数量。</small></p></main>
+<script>
+let moves=0,buttons=0,other=0,untrusted=0,positiveX=0,epoch=0,invalidated=false;
+let nonce=null;
+try {
+ const bytes=new Uint8Array(16);
+ crypto.getRandomValues(bytes);
+ const generated=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+ if(!/^0+$/.test(generated))nonce=generated;
+} catch {} // no marker, no automation admission without a fresh page instance
+const result=document.querySelector('#result');
+const lab=document.querySelector('#lab');
+const update=()=>{
+ result.textContent='鼠标移动 '+moves+' · 鼠标按键 '+buttons+' · 触摸/笔 '+other+' · 非物理事件 '+untrusted+' · 正向X '+positiveX+(invalidated?' · 样本中断，请清零':'');
+ const visible=!invalidated&&document.visibilityState==='visible'&&document.hasFocus()===true;
+ lab.textContent=nonce?'PF-LAB '+nonce+' VISIBLE '+Number(visible)+' M '+moves+' B '+buttons+' T '+other+' U '+untrusted+' X '+positiveX+' E '+epoch:'PF-LAB unavailable';
+};
+const changed=()=>{epoch++;update();};
+document.addEventListener('visibilitychange',changed);
+addEventListener('focus',changed);
+addEventListener('blur',changed);
+
+const observe=(e,kind)=>{
+ epoch++;
+ if(e.isTrusted!==true){untrusted++;update();return;}
+ if(e.pointerType!=='mouse'){other++;update();return;}
+ if(kind!=='move'||e.buttons!==0){buttons++;update();return;}
+ moves++;
+ if(Number.isFinite(e.movementX)&&e.movementX>0)positiveX++;
+ update();
+};
+addEventListener('pointermove',e=>observe(e,'move'));
+addEventListener('pointerdown',e=>observe(e,'button'));
+addEventListener('pointerup',e=>observe(e,'button'));
+// These events are not necessarily fake or touch; do not mislabel them as
+// either. Invalidate this sample without altering its honest pointer counts.
+for(const kind of ['pointercancel','wheel','keydown','keyup','contextmenu']){
+ addEventListener(kind,()=>{invalidated=true;changed();});
+}
+document.querySelector('#clear').onclick=()=>{moves=0;buttons=0;other=0;untrusted=0;positiveX=0;invalidated=false;changed();};
+update();
+</script></html>

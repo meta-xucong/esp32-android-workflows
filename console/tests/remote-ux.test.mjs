@@ -12,7 +12,7 @@ const server=await createServer({
 after(()=>server.close());
 const {Home}=await server.ssrLoadModule("/src/Home.jsx");
 const {remoteSelection,remoteRuns}=await server.ssrLoadModule("/src/Phone.jsx");
-const {DouyinInbox}=await server.ssrLoadModule("/src/DouyinInbox.jsx");
+const {DouyinInbox,XhsInbox}=await server.ssrLoadModule("/src/DouyinInbox.jsx");
 const A={alias:"A",label:"甲手机",status:"ready"},B={alias:"B",label:"乙手机",status:"ready"},C={alias:"C",label:"丙手机",status:"offline"};
 const config=devices=>({devices,templates:[],assistant:true});
 const runs=[{device:"A",run_id:"a",title:"甲的独立任务",workflow:"xhs_note_review",status:"running",steps_done:2},{device:"B",run_id:"b",title:"乙的独立任务",workflow:"douyin_review",status:"stop_requested",steps_done:3}];
@@ -51,4 +51,29 @@ test("应用遥控器显示同一台手机的实际任务，不因平台不同�
   assert.match(idle,/空闲 · 等待任务/);assert.match(idle,/class="primary">开始搜索/);
   const disconnected=render(DouyinInbox,{cfg:config([A,{...B,status:"offline"}]),list:[],active:[],selected:"B"});
   assert.match(disconnected,/class="primary" disabled="">开始搜索/);
+});
+
+test("硬件待认证不会显示为可执行，不自动切换ADB兼容",()=>{
+  const html=home([{...A,input_mode:"hardware",hardware_ready:false,hardware_lab:{scope:"neutral_lab_only",production_ready:false,stages:{relative_pointer:"movement_observed_strict_pending"}}},B],"A");
+  assert.match(html,/硬件待验证/);
+  assert.match(html,/<summary>硬件能力<\/summary><p[^>]*>触摸、中文输入、系统解锁尚未认证/);
+  assert.match(html,/实验室样本，不代表这台手机已通过认证/);
+  assert.match(html,/固定 F8：单次样本已实测/);
+  assert.match(html,/相对鼠标：已观察真实移动，严格回执待验证/);
+  assert.match(html,/硬件输入尚未认证|甲的独立任务/);
+  assert.equal((html.match(/class="simple-app [^"]+" disabled=""/g)||[]).length,3);
+  assert.doesNotMatch(html,/乙的独立任务/);
+  const compat=home([{...A,input_mode:"adb_compat"}],"A");
+  assert.match(compat,/ADB 兼容/);
+  assert.doesNotMatch(compat,/实验室样本，不代表这台手机已通过认证/);
+});
+test("直接进入两个平台不能绕过硬件待认证，仍可查看本地授权",()=>{
+  for(const Inbox of [DouyinInbox,XhsInbox]){
+    const html=render(Inbox,{cfg:config([{...A,input_mode:"hardware",hardware_ready:false},B]),list:[],active:[],selected:"A"});
+    assert.match(html,/硬件输入尚未认证/);
+    assert.match(html,/class="primary" disabled="">开始搜索/);
+    assert.match(html,/aria-expanded="false">查看私信授权/);
+    const compat=render(Inbox,{cfg:config([{...A,input_mode:"hardware"},B]),list:[],active:[],selected:"B"});
+    assert.match(compat,/class="primary">开始搜索/);
+  }
 });

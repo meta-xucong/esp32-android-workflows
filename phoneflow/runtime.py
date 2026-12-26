@@ -18,7 +18,7 @@ class DeviceMismatch(Exception):
 
 def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             mode="mock", alias="mock", control=None, foreground=None, permit=None, part=None,
-            recover_device=None, binding=None, reserved_id=None, recover_screen=None, profiles=None):
+            recover_device=None, binding=None, reserved_id=None, recover_screen=None, profiles=None, input_scope=None):
     control = control or Control()
     start, previous = time.monotonic(), control.metrics.copy()
     cpu_start = time.process_time()
@@ -45,8 +45,11 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             if binding:
                 if source_id := snapshot.get("source_run_id"):
                     source=store.snapshot(source_id)
-                    check_binding(source,binding)
-                    check_profiles(source,profiles,used_apps(snapshot) or None)
+                    if input_scope is not None and not permit:
+                        check_history_chain(store,source,binding,profiles,input_scope,alias,used_apps(snapshot) or None)
+                    else:
+                        check_binding(source,binding)
+                        check_profiles(source,profiles,used_apps(snapshot) or None)
                 if permit and permit.reply:
                     row = store.db.execute("SELECT run_id FROM reply_events WHERE request_id=?",
                                            (permit.request_id,)).fetchone()
@@ -65,8 +68,11 @@ def execute(work_dir: Path, *, build_actions, snapshot=None, run_id=None,
             if (snapshot.get("mode", "mock"), snapshot.get("device", "mock")) != (mode, alias):
                 raise DeviceMismatch
             if mode == "adb":
-                check_binding(snapshot, binding)
-                check_profiles(snapshot,profiles)
+                if input_scope is not None and not permit:
+                    check_history_chain(store,snapshot,binding,profiles,input_scope,alias)
+                else:
+                    check_binding(snapshot, binding)
+                    check_profiles(snapshot,profiles)
             if permit and permit.fingerprint != snapshot.get("permit_digest"):
                 raise PermissionError
             if not permit and part is None and "batch" not in snapshot and "stress" not in snapshot:
@@ -159,3 +165,42 @@ def check_profiles(snapshot,profiles,apps=None):
     selected=used_apps(snapshot) if apps is None else apps
     if any(key in saved and saved[key]!=profiles.get(key) for key in selected):
         raise DeviceMismatch
+
+
+
+def check_historical_scope(snapshot,binding,profiles,input_scope,apps=None):
+    """Authorize history-based read continuation only with recorded evidence.
+
+    Legacy reports remain readable/exportable; never infer original execution
+    mode, generation, or a used account from today's device configuration.
+    This is distinct from a fresh explicit publish permit or new read task.
+    """
+    check_binding(snapshot,binding)
+    if "permit_digest" in snapshot:raise DeviceMismatch
+    saved=snapshot.get("source_input")
+    def valid(scope):
+        return (type(scope) is dict and set(scope)=={"mode","generation"}
+                and type(scope["mode"]) is str and scope["mode"] in {"adb_compat","hardware"}
+                and type(scope["generation"]) is int and scope["generation"]>=1)
+    if not valid(saved) or not valid(input_scope) or saved!=input_scope:raise DeviceMismatch
+    selected=used_apps(snapshot) if apps is None else apps
+    accounts=snapshot.get("source_profiles")
+    if selected and (type(accounts) is not dict or type(profiles) is not dict or any(
+            type(accounts.get(k)) is not str or not accounts[k] or accounts[k]!=profiles.get(k) for k in selected)):
+        raise DeviceMismatch
+
+
+
+def check_history_chain(store,snapshot,binding,profiles,input_scope,alias,apps=None):
+    """A child read cannot launder a different original account via current metadata."""
+    selected=used_apps(snapshot) if apps is None else apps
+    seen=set()
+    while True:
+        if snapshot.get("device")!=alias:raise DeviceMismatch
+        check_historical_scope(snapshot,binding,profiles,input_scope,selected)
+        parent=snapshot.get("source_run_id")
+        if parent is None:return
+        if type(parent) is not str or not parent or parent in seen:raise DeviceMismatch
+        seen.add(parent)
+        try:snapshot=store.snapshot(parent)
+        except LookupError:raise DeviceMismatch from None

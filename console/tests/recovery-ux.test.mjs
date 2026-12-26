@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { recovery, buttonChoices, canFill, describeGap, moveChoice } from "../src/recovery.js";
 
 test("停止和中断不会把进度当作成功，断开的原手机不能换成另一台",()=>{
-    const task = {mode:"adb",device:"A",status:"interrupted",reason:"DeviceOffline",items:[{},{}]};
+    const task = {mode:"adb",device:"A",status:"interrupted",reason:"DeviceOffline",items:[{},{}],history_resume_ready:true};
     assert.match(recovery(task).hint,/保留 2 篇/);
     assert.equal(recovery(task,[{alias:"B"}]).resume,false);
     assert.equal(recovery(task,[{alias:"A"}]).resume,true);
@@ -12,12 +12,21 @@ test("停止和中断不会把进度当作成功，断开的原手机不能换�
     assert.ok(!recovery({status:"failed"}).resume);
 });
 test("小红书要求安全验证时说明要在手机上操作，保留接续入口",()=>{
-    const task = {mode:"adb",device:"A",status:"interrupted",reason:"XhsVerificationRequired",items:[{}]};
+    const task = {mode:"adb",device:"A",status:"interrupted",reason:"XhsVerificationRequired",items:[{}],history_resume_ready:true};
     const state = recovery(task,[{alias:"A"}]);
     assert.match(state.title,/手机上完成小红书安全验证/);
     assert.match(state.hint,/已保留/);
     assert.equal(state.resume,true);
     assert.equal(canFill(task,[{alias:"A"}]),false);
+});
+test("已有历史记录但原控制范围无法核实时只保留结果，不显示旧任务续跑",()=>{
+    const data={mode:"adb",device:"A",status:"interrupted",reason:"DeviceOffline",items:[{}],history_resume_ready:false};
+    const current=[{alias:"A"}];
+    assert.equal(recovery(data,current).resume,false);
+    assert.match(recovery(data,current).hint,/已保留.*原任务配置无法核对，请新建读取任务/);
+    assert.equal(recovery({...data,history_resume_ready:true},current).resume,true);
+    assert.equal(recovery({...data,history_resume_ready:true},[{alias:"B"}]).resume,false);
+    assert.equal(recovery({...data,history_resume_ready:"true"},current).resume,false);
 });
 test("按当前动作描述进度，不估百分比",()=>{
     assert.match(recovery({status:"running",events:[{status:"running",action:"xhs.comments"}]}).title,/小红书评论/);

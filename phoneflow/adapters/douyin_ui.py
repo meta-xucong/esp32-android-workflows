@@ -127,13 +127,69 @@ def comment_blocks(root, ref, *, include_replies=False):
         yield node, row, author, buttons[0] if len(buttons) == 1 else None
 
 
+def compose_public_rows(tree, ref):
+    """Read top-level Compose comments without granting any new reply target.
+
+    Current Android10 Douyin exposes a fixed row of eight children, no IDs:
+    author/avatar buttons, one body, two metadata labels, reply, two reactions.
+    An incomplete row or nested/disputed identity is deliberately not parsed.
+    """
+    width, height = size(tree)
+    for node in tree.iter("node"):
+        children = node.findall("node")
+        if (node.get("package") != "com.ss.android.ugc.aweme" or rid(node)
+                or node.get("class") != "android.view.View" or len(children) != 8):
+            continue
+        avatar, author, body, stamp, place, reply, reaction, other = children
+        if (any(n.get("package") != "com.ss.android.ugc.aweme" for n in children)
+                or avatar.get("class") != "android.widget.Button" or author.get("class") != "android.widget.Button"
+                or avatar.get("clickable") != "true" or author.get("clickable") != "true"
+                or body.get("class") != "android.view.View"
+                or any(n.get("class") != "android.widget.TextView" for n in (stamp, place, reply))
+                or label(reply) != "回复" or reply.get("clickable") != "true"
+                or any(n.get("clickable") != "true" for n in (reaction, other))):
+            continue
+        name = author.get("text", "").strip()
+        if not name or avatar.get("text") or avatar.get("content-desc") != name + "的头像":
+            continue
+        text_nodes = [n for n in body.findall("node") if n.get("class") == "android.widget.TextView"
+                      and n.get("text", "").strip()]
+        if len(text_nodes) != 1:
+            continue
+        content = text_nodes[0]
+        if content.get("package") != "com.ss.android.ugc.aweme" or content.get("clickable") == "true":
+            continue
+        rects = [bounds(n) for n in (node, avatar, author, body, content, stamp, place, reply, reaction, other)]
+        if any(len(r) != 4 or r[0] >= r[2] or r[1] >= r[3] for r in rects):
+            continue
+        row, a, u, b, t, st, pl, rep, like, end = rects
+        if not (0 <= row[0] < .12*width and row[2] >= .85*width
+                and row[1] == a[1] == u[1] and a[0] == row[0] and a[2] <= u[0] == b[0]
+                and u[3] <= b[1] <= t[1] < t[3] <= b[3] <= st[1]
+                and b[0] <= t[0] < t[2] <= b[2] <= row[2]
+                and st[0] == b[0] and st[2] <= pl[0] < pl[2] <= rep[0] < rep[2] <= like[0]
+                and st[1] == pl[1] == rep[1] and rep[3] <= row[3] <= height
+                and like[2] <= end[0] < end[2] <= row[2]):
+            continue
+        text = content.get("text", "").strip()
+        if not text or re.match(r"回复\s*@?[^：:]{1,48}[：:]", text):
+            continue
+        likes = next((metric(label(n)) for n in reaction.iter("node")
+                      if label(n).startswith("赞") and "选中" in label(n)), None)
+        result = {"platform": "douyin", "post_ref": ref, "text": text, "likes": likes,
+                  "id": reference(ref, name, text)}
+        yield result, name
+
+
 def comment_targets(root, ref):
     for _, row, author, button in comment_blocks(root, ref):
         yield row, author, button
 
 
 def comments(root, ref, legacy_ref=None):
-    for row, author, _ in comment_targets(root, ref):
+    existing = list(comment_targets(root, ref))
+    rows = ((row, author) for row, author, _ in existing) if existing else compose_public_rows(root, ref)
+    for row, author in rows:
         if legacy_ref:
             row["legacy_id"] = reference(legacy_ref, author, row["text"])
         yield row
@@ -143,6 +199,17 @@ def discussion(tree, ref, legacy=None):
     """Keep the public author and hierarchy of visible rows. Do not infer an unseen parent."""
     width, height = size(tree)
     blocks = {n: (row, name, button) for n, row, name, button in comment_blocks(tree, ref, include_replies=True)}
+    if not blocks:
+        # Read-only support; the new layout deliberately gives neither external
+        # reply buttons nor folded-thread navigation until separately verified.
+        entries = []
+        for row, name in compose_public_rows(tree, ref):
+            if legacy:
+                row["legacy_id"] = reference(legacy, name, row["text"])
+            row.update(commenter_name=name, commenter_ref=None, reply_to=None, parent_id=None,
+                       thread_ref=row["id"], depth=0)
+            entries.append((row, name, None))
+        return entries, []
     inside = {kid for n in blocks for kid in n.iter("node") if kid is not n}
     entries, folds = [], []
     root, known = None, {}

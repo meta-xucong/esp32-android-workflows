@@ -70,12 +70,26 @@ def pending_snapshot(work,scopes):
 
 
 def mark(work,scope,status,source=None,evidence=None):
-    if status not in {'pending','reading','understood','needs_review','submitting','submitted','unknown','confirmed','manual_handled','manual_closed','media_review','revoked'}:raise ValueError('invalid state')
+    if status not in {'pending','reading','understood','needs_review','submitting','submitted','unknown','confirmed','manual_handled','manual_closed','media_review'}:raise ValueError('invalid state')
     with state(work,True) as db:
+        # Stale drafting/reading work can't erase a receipt or revive revoked
+        # work. A genuinely new unread turn enters via remember_unread.
+        local=status in {'pending','reading','understood','needs_review','media_review','submitting'}
+        allowed=(" AND status NOT IN ('submitting','submitted','unknown','confirmed','manual_handled','manual_closed','revoked')"
+                 if local else " AND status<>'revoked'")
         count=db.execute("""UPDATE pending SET status=?,source=?,evidence=?,updated=?
-                    WHERE platform=? AND device=? AND account=? AND conversation=?""",
+                    WHERE platform=? AND device=? AND account=? AND conversation=?"""+allowed,
                     (status,source,evidence,timestamp(),*scope_key(scope))).rowcount
         if count!=1:raise TargetUnavailable
+
+
+def revoke_pending(work,scope):
+    """Atomically revoke only unfinished local work, never a send receipt."""
+    with state(work,True) as db:
+        return db.execute("""UPDATE pending SET status='revoked',updated=?
+            WHERE platform=? AND device=? AND account=? AND conversation=?
+            AND status IN ('pending','reading','understood','needs_review','media_review')""",
+            (timestamp(),*scope_key(scope))).rowcount
 
 
 def save_agent_preview(work,scope,expected,source,evidence):

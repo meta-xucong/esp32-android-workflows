@@ -7,6 +7,7 @@ import sqlite3
 from . import agent_cycle, model, reply_context
 from .scheduler import ScopeChanged,Cancelled,DEVICE_WAIT_REASONS
 from .. import live, runtime, social_private_once as social
+from ..device.hardware_binding import plan_control_scope
 
 SOCIAL=("douyin","xhs")
 PLATFORMS=(*SOCIAL,"wechat")
@@ -16,6 +17,7 @@ SCHEDULE=("start","end","duration_seconds","activated_at","interval_seconds","wi
 
 def snapshot(work,config,alias,platforms):
     settings,_,_=live.binding(Path(config),alias)
+    control_scope=plan_control_scope(settings)
     binding=settings["_binding"]
     if not binding.get("stable"):raise ScopeChanged("physical binding required")
     contacts={}
@@ -31,7 +33,7 @@ def snapshot(work,config,alias,platforms):
             social.contacts(work,platform,binding) if c.enabled and not c.held])
         if not contacts[platform]:raise ScopeChanged("no authorized native contacts")
     return {"binding":binding,"physical_key":settings["_lock_key"],"reply_binding":reply_context.resolve(work,settings),
-            "contacts":contacts,**({"wechat":wx_spec} if wx_spec is not None else {})}
+            "contacts":contacts,**control_scope,**({"wechat":wx_spec} if wx_spec is not None else {})}
 
 
 def make_spec(work,config,alias,platforms,auto=None,*,goal=None):

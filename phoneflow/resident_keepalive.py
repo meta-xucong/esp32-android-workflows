@@ -163,8 +163,9 @@ def tick(resident, config, alias, token):
                 if service or not resident.current(alias, token):raise
                 from .device.android import Android
                 from .device.commands import Control
+                from .device.input_port import mode_options
                 candidate=Android.adb(settings["device"].get("adb_path","adb"),serial,
-                    Control(run_timeout=5,call_timeout=4),usb_serial=settings["device"]["usb_serial"])
+                    Control(run_timeout=5,call_timeout=4),usb_serial=settings["device"]["usb_serial"], **mode_options(settings))
                 candidate.reconnect_once(4)
                 phone=screen.connected_phone(settings,serial,None,timeout=4)
             if not resident.current(alias, token):

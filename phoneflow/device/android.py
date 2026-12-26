@@ -6,6 +6,7 @@ import time
 from copy import copy
 from xml.etree import ElementTree
 
+from .input_port import ADB_COMPAT, HARDWARE, InputPort, ObservationPort
 from .commands import CommandError, CommandTimeout, Control, DeviceOffline, Process, Transport, PhoneCallActive, PhoneCallStateUnknown
 
 
@@ -19,9 +20,56 @@ def bound_service(serial):
     return match[1] if match else None
 
 
+def service_serial(service, usb_serial=None):
+    """Known physical identity only; an arbitrary legacy service is not a serial."""
+    standard = re.fullmatch(r"adb-([A-Za-z0-9]+)-[A-Za-z0-9]+", service or "")
+    inferred = standard[1] if standard else None
+    if usb_serial and inferred and usb_serial != inferred:
+        raise DeviceOffline
+    return usb_serial or inferred
+
+
+def same_physical_serial(raw, expected):
+    if not isinstance(raw, bytes):
+        return False
+    try:
+        return raw.decode("utf-8").strip() == expected
+    except UnicodeError:
+        return False
+
+
 class SerialBoundTcp:
-    """Pin a legacy TCP connection to the configured physical phone."""
+    """Pin an ADB endpoint or TLS instance to the original physical phone."""
     supports_android_call_query = True
+    WRONG_SERIAL = b"PHONEFLOW_BOUND_TRANSPORT_SERIAL_MISMATCH"
+
+    def _guarded_args(self, args, stdin):
+        """Put the identity check in the same remote shell as a changing action.
+
+        ADB transport IDs are server-local; a replacement server can assign the
+        same ID to a different phone. A separate preflight command alone still
+        leaves a race between preflight and action. Read-only screen snapshots
+        and polling do not need an extra identity command per sample.
+        """
+        if not args or args[0] != "shell":
+            return args
+        i = 1
+        while i < len(args) and args[i] in ("-T", "-t", "-tt", "-n", "-x"):
+            i += 1
+        if i >= len(args):
+            return args
+        cmd = args[i] if len(args) == i + 1 else shlex.join(args[i:])
+        from .text_input import SNAPSHOT_COMMAND
+        if cmd == SNAPSHOT_COMMAND or cmd.startswith("uiautomator dump"):
+            return args
+        if not Android._interactive(("shell", cmd), stdin):
+            return args
+        # No credential bytes precede the check. The identity comparison and
+        # actual command execute on the same ADB-selected device shell.
+        expected = shlex.quote(self.usb_serial)
+        guarded = (f'if [ "$(getprop ro.serialno)" = {expected} ]; then\n'
+                   f'{cmd}\nelse\nprintf "%s\\n" {self.WRONG_SERIAL.decode("ascii")}\nfi')
+        return (*args[:i], guarded)
 
     def __init__(self, path, endpoint, usb_serial):
         self.path, self.endpoint, self.usb_serial = path, endpoint, usb_serial
@@ -32,19 +80,36 @@ class SerialBoundTcp:
             rows = Process(self.path).run(("devices", "-l"), control).output
             matches = []
             for line in rows.decode("utf-8", "replace").splitlines():
-                fields = line.split()
-                if len(fields) >= 3 and fields[:2] == [self.endpoint, "device"]:
-                    matches.extend(f.split(":", 1)[1] for f in fields[2:]
-                                   if re.fullmatch(r"transport_id:[0-9]+", f))
-            if len(matches) != 1:
+                # A collision-suffixed TLS name contains a literal space. Match
+                # the whole selected serial, not just the first word.
+                tail = line.removeprefix(self.endpoint)
+                if tail == line or not tail or not tail[0].isspace():
+                    continue
+                fields = tail.split()
+                if fields:
+                    matches.append((fields[0], [f.split(":", 1)[1] for f in fields[1:]
+                                                 if re.fullmatch(r"transport_id:[0-9]+", f)]))
+            if len(matches) != 1 or matches[0][0] != "device" or len(matches[0][1]) != 1:
                 raise DeviceOffline
-            transport = Process(self.path, "-t", matches[0])
+            transport = Process(self.path, "-t", matches[0][1][0])
             actual = transport.run(("shell", "getprop", "ro.serialno"), control).output
-            if actual.decode("utf-8", "replace").strip() != self.usb_serial:
+            if not same_physical_serial(actual, self.usb_serial):
                 raise DeviceOffline
             self.transport = transport
         try:
-            return self.transport.run(args, control, stdin=stdin)
+            dispatched = self._guarded_args(args, stdin)
+            # Before opening a new stdin-bearing invocation, also verify the
+            # selected transport independently; never dispatch a known stale
+            # endpoint's sensitive input. The inline guard still covers a
+            # subsequent restart before the remote command executes.
+            if dispatched != args and stdin is not None:
+                actual = self.transport.run(("shell", "getprop", "ro.serialno"), control).output
+                if not same_physical_serial(actual, self.usb_serial):
+                    raise DeviceOffline
+            result = self.transport.run(dispatched, control, stdin=stdin)
+            if dispatched != args and result.output.strip() == self.WRONG_SERIAL:
+                raise DeviceOffline
+            return result
         except DeviceOffline:
             self.transport = None
             raise
@@ -54,8 +119,12 @@ class SerialBoundTcp:
 
 
 def configured_transport(path, serial, *, wireless_service=None, usb_serial=None):
-    if usb_serial and not wireless_service and re.search(r":\d+$", serial):
-        return SerialBoundTcp(path, serial, usb_serial)
+    wireless_service = wireless_service or bound_service(serial)
+    expected = service_serial(wireless_service, usb_serial)
+    # Pin the verified physical serial even if a fresh mDNS lookup returned
+    # an IP or a collision-suffixed name. -s alone can follow a later remap.
+    if expected and (wireless_service or re.search(r":\d+$", serial)):
+        return SerialBoundTcp(path, serial, expected)
     return Process(path, "-s", serial)
 
 
@@ -78,10 +147,11 @@ def authorized_endpoint(service, services, devices):
     return matches.pop()
 
 
-def verified_endpoint(service, services, devices, read_serial):
-    """Handle a single already-authenticated mDNS name with Android's collision suffix."""
+def verified_endpoint(service, services, devices, read_serial, *, usb_serial=None):
+    """Resolve the configured TLS instance and check any known physical serial."""
+    expected = service_serial(service, usb_serial)
     try:
-        return authorized_endpoint(service, services, devices)
+        name = authorized_endpoint(service, services, devices)
     except DeviceOffline:
         if not re.fullmatch(r"adb-[A-Za-z0-9]+-[A-Za-z0-9]+",service):
             raise
@@ -97,13 +167,19 @@ def verified_endpoint(service, services, devices, read_serial):
         if len(names)!=1:
             raise
         name=names.pop()
-        if read_serial(name).decode("utf-8","replace").strip()!=service.split("-")[1]:
-            raise DeviceOffline
-        return name
+    # Check both normal and collision paths. Do not fall back after identity
+    # verification fails; the selected endpoint may now be another phone.
+    # A nonstandard legacy service without an explicit serial retains its old
+    # exact authenticated-service binding; never infer a serial from its name.
+    if expected is not None and not same_physical_serial(read_serial(name), expected):
+        raise DeviceOffline
+    return name
 
 
 class Android:
-    def __init__(self, transport: Transport, control: Control, reconnect=None, *, guard_calls=None):
+    def __init__(self, transport: Transport, control: Control, reconnect=None, *, guard_calls=None, input_mode=ADB_COMPAT):
+        self.input_port = InputPort(input_mode)
+        self.observation_port = ObservationPort()
         self.transport = transport
         self.control = control
         self.reconnect = reconnect
@@ -117,7 +193,7 @@ class Android:
         self.owner_stamp=None
 
     @classmethod
-    def adb(cls, path, serial, control, *, wireless_service=None, usb_serial=None):
+    def adb(cls, path, serial, control, *, wireless_service=None, usb_serial=None, input_mode=ADB_COMPAT):
         def host(*args, until=None):
             budget = control
             if until is not None:
@@ -141,14 +217,15 @@ class Android:
                         target = verified_endpoint(wireless_service,
                                                    host("mdns", "services", until=until),
                                                    host("devices", until=until),
-                                                   lambda name: host("-s",name,"shell","getprop","ro.serialno",until=until))
+                                                   lambda name: host("-s",name,"shell","getprop","ro.serialno",until=until),
+                                                   usb_serial=usb_serial)
                     except CommandError:
                         if until is None or time.monotonic() >= until:
                             raise DeviceOffline from None
                         control.pause(min(delay, max(0, until - time.monotonic())))
                         delay = min(2, delay * 2)
                         continue
-                    phone.transport = Process(path, "-s", target)
+                    phone.transport = configured_transport(path, target, wireless_service=wireless_service, usb_serial=usb_serial)
                     control.metrics["wireless_rebindings"] += 1
                     return
             elif re.fullmatch(r"[\d.]+:\d+", serial):
@@ -174,7 +251,7 @@ class Android:
                 Process(path, "-s", serial).run(("reconnect",), control)
 
         phone = cls(configured_transport(path, serial, wireless_service=wireless_service,
-                                         usb_serial=usb_serial), control, reconnect)
+                                         usb_serial=usb_serial), control, reconnect, input_mode=input_mode)
         return phone
 
     def reconnect_once(self, seconds=0):
@@ -218,6 +295,8 @@ class Android:
                 or "input tap " in cmd or "input keyevent " in cmd or "input swipe " in cmd)
 
     def _send(self, args, *, timeout=None, stdin=None):
+        if self.input_port.mode == HARDWARE:
+            self.observation_port.validate(args, stdin)
         self.reconnect_once()
         try:
             interactive=self._interactive(args,stdin)
@@ -264,7 +343,7 @@ class Android:
         return self._send(("shell", shlex.join(str(word) for word in words)))
 
     def start(self, *args):
-        response = self.shell("am", "start", *args)
+        response = self.input_port.execute(self._send, ("shell", shlex.join(("am", "start", *map(str, args)))))
         if b"Error:" in response or b"Error type" in response:
             raise CommandError
 
@@ -273,28 +352,28 @@ class Android:
                    "android.intent.category.LAUNCHER", "-p", package)
 
     def key(self, name):
-        self.shell("input", "keyevent", "KEYCODE_" + name)
+        self.input_port.execute(self._send, ("shell", shlex.join(("input", "keyevent", "KEYCODE_" + name))))
 
     def tap(self, x, y):
-        self.shell("input", "tap", int(x), int(y))
+        self.input_port.execute(self._send, ("shell", shlex.join(("input", "tap", str(int(x)), str(int(y))))))
 
     def swipe(self, x1, y1, x2, y2, duration_ms=350):
-        self.shell("input", "swipe", int(x1), int(y1), int(x2), int(y2), int(duration_ms))
+        self.input_port.execute(self._send, ("shell", shlex.join(("input", "swipe", *map(str, map(int, (x1, y1, x2, y2, duration_ms)))))))
 
     def text(self, value):
-        self.shell("input", "text", value.replace(" ", "%s"))
+        self.input_port.execute(self._send, ("shell", shlex.join(("input", "text", value.replace(" ", "%s")))))
 
     def write_editor(self, payload, *, local_test=False):
         from .text_input import WRITE_COMMAND, EditorUnavailable
         command = WRITE_COMMAND + (" -e local true" if local_test else "")
-        response = self._send(("shell", "-T", command), stdin=payload)
+        response = self.input_port.execute(self._send, ("shell", "-T", command), stdin=payload)
         # UI Automator can exit with code 0 even when the JUnit action failed.
         if b"OK (1 test)" not in response.splitlines():
             raise EditorUnavailable
 
     def exercise_draft(self, payload):
         from .text_input import DRAFT_COMMAND, DraftInUse, DraftUncertain
-        response = self._send(("shell", "-T", DRAFT_COMMAND), stdin=payload)
+        response = self.input_port.execute(self._send, ("shell", "-T", DRAFT_COMMAND), stdin=payload)
         if b"OK (1 test)" in response.splitlines():
             return
         if (b"IllegalStateException: draft-in-use" in response

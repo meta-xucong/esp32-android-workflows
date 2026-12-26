@@ -380,6 +380,16 @@ class Scheduler:
             if row["state"] not in {"completed","expired","cancelled"}:db.execute("UPDATE plans SET enabled=0,epoch=epoch+1,due=NULL,state='cancelled' WHERE id=?",(ident,))
         return self.get(ident)
 
+    def cancel_managed_service(self,ident,device,*,unified):
+        """Stop the exact task card the user chose, not a replacement by alias."""
+        with database(self.work,True) as db:
+            row=db.execute("SELECT enabled,spec FROM plans WHERE id=?",(ident,)).fetchone()
+            if not row or not row["enabled"]:return False
+            spec=json.loads(row["spec"])
+            kind,flag=("mobile_agent","service_plan") if unified else ("wechat","customer_service")
+            if spec.get("device")!=device or spec.get("kind")!=kind or spec.get(flag) is not True:return False
+            return bool(db.execute("UPDATE plans SET enabled=0,epoch=epoch+1,due=NULL,state='cancelled' WHERE id=? AND enabled=1",(ident,)).rowcount)
+
     def pause_all(self):
         with database(self.work,True) as db:
             cur=db.execute("UPDATE plans SET enabled=0,epoch=epoch+1,due=NULL,state='paused' WHERE enabled=1")

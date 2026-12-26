@@ -90,8 +90,10 @@ test("仅缺博主账号时先展示已有评论数量和作品，仍可直接�
     assert.match(mixed,/没读完/);
 });
 test("中断可以接着完成，原手机不在时不提供错误的继续按钮",()=>{
-    const props={data:{...data,state:"interrupted",status:"interrupted"},devices:[]};
+    const props={data:{...data,state:"interrupted",status:"interrupted",history_resume_ready:true},devices:[]};
     assert.match(render(Detail,{...props,devices:cfg.devices}),/接着完成/);
+    const legacy=render(Detail,{...props,data:{...props.data,history_resume_ready:false},devices:cfg.devices});
+    assert.doesNotMatch(legacy,/接着完成/);assert.match(legacy,/原任务配置无法核对，请新建读取任务/);
     assert.doesNotMatch(render(Detail,{...props,data:{...props.data,mode:"adb",device:"A"}}),/接着完成/);
 });
 test("首页空状态和运行状态均有清楚的下一步",()=>{
@@ -356,8 +358,13 @@ test("实体按键双模式与选定设备组清晰显示",()=>{
  const html=render(BoardForm,{initial:{exists:true,profile},data:{choices:{douyin_feed:"刷视频"},wires:{one:"douyin_feed"},board_anchors:{one:"A"},phones}});
  assert.match(html,/一芯一机/);assert.match(html,/一芯多机/);assert.match(html,/中兴/);assert.match(html,/华为/);assert.match(html,/已选 2 台/);assert.match(html,/长按停止本批任务/);
  const state={slots:["douyin_feed"],selected:"douyin_feed",state:"running",enabled:true,link:"connected",batch_active:true,batch_id:"9".repeat(32),children:[{device:"A",status:"completed",run_id:"first"},{device:"B",status:"running",run_id:"second"}]};
- const board=render(BoardInfo,{row:{profile,state,exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
+  const board=render(BoardInfo,{row:{profile,state,exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
  assert.match(board,/一芯多机 · 中兴、华为/);assert.match(board,/本批手机任务/);assert.match(board,/中兴 · 完成/);assert.match(board,/华为 · 执行中/);assert.match(board,/停止本批/);
+  const legacy={...profile,requires_rebind:true};
+  const oldBoard=render(BoardInfo,{row:{profile:legacy,state:null,exists:true,phones},choices:{douyin_feed:"刷视频"}});
+  assert.match(oldBoard,/旧按键绑定，请重新保存/);assert.match(oldBoard,/待重新保存/);assert.doesNotMatch(oldBoard,/按一下开始/);
+  const oldForm=render(BoardForm,{initial:{exists:true,profile:legacy},data:{choices:{douyin_feed:"刷视频"},wires:{one:"douyin_feed"},board_anchors:{one:"A"},phones}});
+  assert.match(oldForm,/旧按键绑定，请重新保存/);
  const resumed=render(BoardInfo,{row:{profile,state:{...state,batch_active:false,state:"resumed"},exists:true,phones},choices:{douyin_feed:"刷视频"},stopBatch:()=>{}});
  assert.doesNotMatch(resumed,/<button[^>]*>停止本批/);
 });

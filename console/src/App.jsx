@@ -18,7 +18,7 @@ import { Boards } from "./Boards";
 import { Assistant } from "./Assistant";
 import { AISettingsPage } from "./DeviceAISettings";
 
-import { ConnectionGate, DeviceOverview, Keepalive, PhoneStatus, Unlock, online, phoneName, usePhones, remoteSelection, remoteRuns, RemoteDevicePicker } from "./Phone";
+import { ConnectionGate, DeviceOverview, Keepalive, PhoneStatus, Unlock, online, remoteInputReady, phoneName, usePhones, remoteSelection, remoteRuns, RemoteDevicePicker } from "./Phone";
 import { Home, RemoteTaskStatus } from "./Home";
 import { ThemeButton } from "./Appearance";
 import { DouyinInbox, XhsInbox } from "./DouyinInbox";
@@ -179,12 +179,15 @@ export function App() {
     const remoteAlias=remoteSelection(cfg?.devices||[],chosenRemote);
     const remoteDevice=cfg?.devices.find(d=>d.alias===remoteAlias);
     const latestRemote=useRef(remoteAlias);latestRemote.current=remoteAlias;
+    // An A → B → A round trip must not resurrect A's old callback or request.
+    const remoteGeneration=useRef(0),renderedGeneration=remoteGeneration.current;
+    const stopEpoch=useRef(0),stoppingRemote=useRef(false);
     const remoteCfg=cfg?{...cfg,devices:remoteDevice?[remoteDevice]:[]}:null;
     useEffect(()=>{if(!chosenRemote&&remoteAlias)chooseRemote(remoteAlias)},[chosenRemote,remoteAlias]);
     const unlocking = phones?.find(d => d.alias === unlock?.body.device);
     useEffect(() => {
-        if (unlock && !online(unlocking)) askUnlock(null);
-    }, [unlock, unlocking]);
+        if (unlock && (!online(unlocking)||unlock.remoteBound&&(!remoteInputReady(remoteDevice)||remoteAlias!==unlock.body.device||connection.failed))) askUnlock(null);
+    }, [unlock, unlocking, remoteDevice, remoteAlias, connection.failed]);
     const [view, navigate] = useState(() => readRoute(location.search).view);
     const viewRef=useRef(view);viewRef.current=view;
     const aiGuard=useRef({dirty:false,busy:false});
@@ -202,9 +205,9 @@ export function App() {
         const changed=()=>{epoch++;setRemoteUnknown(true);clearTimeout(timer);if(!document.hidden)poll()};
         document.addEventListener("visibilitychange",changed);
         async function poll(){
-            if(!live||document.hidden)return;const requestEpoch=epoch;
-            try{const r=await api("remote-status");if(live&&epoch===requestEpoch){setRemoteActive(r.active);setRemoteUnknown(false);setRemoteLast(new Date().toISOString())}}
-            catch{if(live&&epoch===requestEpoch)setRemoteUnknown(true)}finally{if(live&&epoch===requestEpoch)timer=setTimeout(poll,1500)}
+            if(!live||document.hidden)return;const requestEpoch=epoch,requestStopEpoch=stopEpoch.current;
+            try{const r=await api("remote-status");if(live&&epoch===requestEpoch&&stopEpoch.current===requestStopEpoch){setRemoteActive(r.active);setRemoteUnknown(false);setRemoteLast(new Date().toISOString())}}
+            catch{if(live&&epoch===requestEpoch&&stopEpoch.current===requestStopEpoch)setRemoteUnknown(true)}finally{if(live&&epoch===requestEpoch)timer=setTimeout(poll,1500)}
         }
         poll();return ()=>{live=false;clearTimeout(timer);document.removeEventListener("visibilitychange",changed)};
     },[]);
@@ -248,13 +251,14 @@ export function App() {
     }
     function showRemote(item,edit=false) {
         if(!remoteDevice||!online(remoteDevice)||connection.failed){notify("先选择一台已连接的手机。");return;}
+        if(!remoteInputReady(remoteDevice)){notify("这台手机的硬件输入尚未认证，不能开始新手机任务。");return;}
         if(remoteRuns(active,remoteAlias).length){notify("这台手机正在执行任务，结束后再开始。");return;}
         if(remoteUnknown){notify("正在确认这台手机的任务状态，请稍后再试。");return;}
         show({...item,device:remoteAlias,remoteScoped:true},edit);
     }
     function switchRemote(alias) {
         if(!cfg?.devices.some(d=>d.alias===alias)||alias===remoteAlias)return;
-        latestRemote.current=alias;
+        remoteGeneration.current+=1;latestRemote.current=alias;
         setForm(null);
         askUnlock(null);
         chooseRemote(alias);
@@ -316,10 +320,10 @@ export function App() {
     const rows = list.filter(r => visibleRun(r)&&belongsToPlatform(r, scope));
     function filterList(value) {setFilters(value);}
     async function stopRemote(row){
-        if(pending||!row?.device||!row?.run_id)return;
-        setPending(true);
-        try{const r=await api("remote-stop",{run_id:row.run_id,device:row.device});if(r.status==="stop_requested"){setRemoteActive(old=>old?.map(item=>item.run_id===row.run_id&&item.device===row.device?{...item,status:"stop_requested",state:"stop_requested"}:item));notify("已收到停止请求");}else notify("任务已结束，请查看状态");}
-        catch(e){notify(e.message)}finally{setPending(false)}
+        if(pending||stoppingRemote.current||!row?.device||!row?.run_id)return;
+        stoppingRemote.current=true;setPending(true);
+        try{const r=await api("remote-stop",{run_id:row.run_id,device:row.device});if(r.status==="stop_requested"){stopEpoch.current+=1;setRemoteActive(old=>old?.map(item=>item.run_id===row.run_id&&item.device===row.device?{...item,status:"stop_requested",state:"stop_requested"}:item));notify("已收到停止请求");}else notify("任务已结束，请查看状态");}
+        catch(e){notify(e.message)}finally{stoppingRemote.current=false;setPending(false)}
     }
 
     useEffect(()=>{
@@ -388,16 +392,18 @@ export function App() {
         if (pane.current) pane.current.scrollTop = 0;
     }, [id, view]);
     async function runOnRemotePhone(name,body){
-        if(body.device!==remoteAlias||latestRemote.current!==body.device)throw Error("遥控器已经切换，请在当前手机重新打开操作。");
+        if(body.device!==remoteAlias||latestRemote.current!==body.device||remoteGeneration.current!==renderedGeneration)throw Error("遥控器已经切换，请在当前手机重新打开操作。");
         if(!remoteDevice||!online(remoteDevice)||connection.failed)throw Error("原手机未连接，不会改用另一台。");
+        if(!remoteInputReady(remoteDevice))throw Error("这台手机的硬件输入尚未认证，不能开始新手机任务。");
         if(remoteUnknown)throw Error("当前任务状态暂不可确认，请稍后再试。");
         if(remoteRuns(active,remoteAlias).length)throw Error("这台手机正在执行任务，请等待结束。");
-        return runOnPhone(name,body,true);
+        return runOnPhone(name,body,true,renderedGeneration);
     }
-    async function runOnPhone(name, body, remoteBound=false) {
+    async function runOnPhone(name, body, remoteBound=false, generation=remoteGeneration.current) {
+        const stale=()=>remoteBound&&(latestRemote.current!==body.device||remoteGeneration.current!==generation);
         try {
             const result = await api(name, body);
-            if(remoteBound&&latestRemote.current!==body.device){update(n=>n+1);return {stale:true};}
+            if(stale()){update(n=>n+1);return {stale:true};}
             if (["wechat-scan","wechat-read","wechat-send"].includes(name)) { rememberWechatRun(body.device,result.run_id,name);setWechatScan({device:body.device, id:result.run_id, kind:name}); return result; }
             if (name === "public-send") { setPublicStarted({id:result.run_id,key:result.key}); return result; }
             if (name === "repair") notify("已安排单篇补看，原报告保留");
@@ -406,9 +412,9 @@ export function App() {
             else update(n => n+1);
             return result;
         } catch (e) {
+            if(stale()){update(n=>n+1);return {stale:true};}
             if (["locked", "manual", "unknown"].includes(e.phone)) {
-                if(remoteBound&&latestRemote.current!==body.device)return;
-                askUnlock({name, body, remoteBound, challenge:e.challenge, message:e.message});
+                askUnlock({name, body, remoteBound, generation, challenge:e.challenge, message:e.message});
                 return {pendingUnlock:true};
             } else throw e;
         } finally {
@@ -591,10 +597,10 @@ export function App() {
                 />
             )}
             {exportRow && <ExportDialog {...exportRow} close={() => exportFile(null)} />}
-            {unlock && online(unlocking) && <Unlock request={unlock} refresh={refresh}
+            {unlock && online(unlocking) && (!unlock.remoteBound||remoteInputReady(remoteDevice)&&remoteAlias===unlock.body.device&&!connection.failed) && <Unlock request={unlock} refresh={refresh}
                 ready={unlocking.status === "ready"} close={() => askUnlock(null)}
                 onDone={r => { askUnlock(null);
-                    if(unlock.remoteBound&&latestRemote.current!==unlock.body.device){update(n=>n+1);refresh();return;}
+                    if(unlock.remoteBound&&(latestRemote.current!==unlock.body.device||remoteGeneration.current!==unlock.generation)){update(n=>n+1);refresh();return;}
                     if (["wechat-scan","wechat-read","wechat-send"].includes(unlock.name)) { rememberWechatRun(unlock.body.device,r.run_id,unlock.name);setWechatScan({device:unlock.body.device,id:r.run_id,kind:unlock.name}); return; }
                     if (unlock.name==="public-send") {setPublicStarted({id:r.run_id,key:r.key});return;}
                     if (unlock.name.startsWith("social-private-")) {update(n=>n+1);refresh();return;}

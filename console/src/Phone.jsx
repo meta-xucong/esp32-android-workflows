@@ -4,6 +4,8 @@ import { api, Modal } from "./common";
 import { DeviceUnlock } from "./DeviceUnlock";
 
 export const online = d => ["ready","locked","sleeping","call"].includes(d?.status);
+// Hardware mode is not yet certified for production phone input.
+export const remoteInputReady = d => online(d) && d.input_mode!=="hardware";
 export const phoneLabel = {ready:"已连接", locked:"已锁屏", sleeping:"已熄屏", call:"通话中", offline:"未连接", unknown:"状态未知", changed:"配置已变化"};
 export const phoneName = device => device?.label || device?.alias || "";
 // Select only a uniquely available phone for a NEW task. Never replace an
@@ -33,7 +35,7 @@ export function RemoteDevicePicker({devices=[],selected="",onSelect=()=>{},activ
         <div className="remote-device-options" role="group" aria-label="已添加手机">
             {devices.map(d=><div className="remote-device-row" key={d.alias}><button type="button" className="remote-device-option" aria-pressed={d.alias===alias} onClick={()=>onSelect(d.alias)}>
                 <DeviceMobile aria-hidden="true" weight="duotone"/><span><strong>{phoneName(d)}</strong>
-                <small><i className={"connection-dot "+(!failed&&online(d)?"connected":"")} aria-hidden="true"/>{status(d)}{running(d)?" · 有任务":""}{d.alias===alias?" · 人设："+(d.ai_binding_state==="unconfigured"?"待设置":d.reply_profile||"通用默认"):""}</small></span>
+                <small><i className={"connection-dot "+(!failed&&online(d)?"connected":"")} aria-hidden="true"/>{status(d)}{d.alias===alias&&d.input_mode?(d.input_mode==="hardware"?" · 硬件待验证":" · ADB 兼容"):""}{running(d)?" · 有任务":""}{d.alias===alias?" · 人设："+(d.ai_binding_state==="unconfigured"?"待设置":d.reply_profile||"通用默认"):""}</small></span>
                 {d.alias===alias&&<span className="remote-selected">当前</span>}
             </button><DeviceUnlock device={d.alias} label={phoneName(d)}/></div>)}
         </div>

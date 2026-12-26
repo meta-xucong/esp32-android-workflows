@@ -16,6 +16,7 @@ class Foreground:
         filename = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         self.path = directory / f"{filename}.sqlite3"
         self.owner = None
+        self.validate = None  # optional local binding validation at lease acquisition only
 
     def acquire(self, control: Control):
         if self.owner is not None:
@@ -41,6 +42,12 @@ class Foreground:
             if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 return False
             raise
+        except BaseException:
+            db.close()
+            raise
+        try:
+            if self.validate is not None:
+                self.validate()
         except BaseException:
             db.close()
             raise

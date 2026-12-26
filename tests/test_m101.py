@@ -80,11 +80,14 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(runtime.DeviceMismatch):
             self.execute(rid)
         live.bind_legacy(self.root, self.config, "lab", rid)
-        self.assertEqual(self.execute(rid)["status"], "completed")
+        # A one-time legacy physical association is not evidence of the old
+        # execution mode/generation. Leave it available as an archive only.
+        with self.assertRaises(runtime.DeviceMismatch):
+            self.execute(rid)
         self.configure("usb-B")
         with self.assertRaises(runtime.DeviceMismatch):
             live.bind_legacy(self.root, self.config, "lab", rid)
-        self.key.assert_called_once()
+        self.key.assert_not_called()
 
     def test_concurrent_fence_reservation_only_once(self):
         from concurrent.futures import ThreadPoolExecutor

@@ -3,7 +3,7 @@ import {api,time,source,ongoing,Status} from "./common";
 import {taskTitle,platformNames,platformSearch} from "./navigation";
 import {historyCounts} from "./intent";
 import {PublicInteraction} from "./PublicInteraction";
-import {online,remoteSelection,remoteRuns,RemoteDevicePicker} from "./Phone";
+import {online,remoteInputReady,remoteSelection,remoteRuns,RemoteDevicePicker} from "./Phone";
 import {RemoteTaskStatus} from "./Home";
 import {SocialPrivatePanel} from "./SocialPrivatePanel";
 
@@ -32,7 +32,7 @@ export function SocialRemote({platform,list,active:allActive=list.filter(ongoing
     const device=cfg.devices.find(d=>d.alias===alias);
     const active=remoteRuns(allActive,alias);
     const reports=selectableReports(list,platform).filter(r=>r.device===alias);
-    const ready=!!device&&online(device)&&!failed&&!statusUnknown&&!active.length;
+    const ready=remoteInputReady(device)&&!failed&&!statusUnknown&&!active.length;
     const [privateOpen,setPrivateOpen]=useState(false);
     const [privateVisited,setPrivateVisited]=useState(false);
     const [report,setReport]=useState("");
@@ -64,8 +64,8 @@ export function SocialRemote({platform,list,active:allActive=list.filter(ongoing
         <header className="section-head"><div><h1>{name}遥控器</h1><p className="hint">查看所选手机的进度，搜索{name==="抖音"?"视频":"帖子"}和评论。</p></div></header>
         <RemoteDevicePicker devices={cfg.devices} selected={alias} onSelect={onSelect} active={allActive} {...{checking,failed,refresh,connect}}/>
         <RemoteTaskStatus device={device} active={allActive} go={rid=>{const row=active.find(r=>r.run_id===rid);go(rid,row?.workflow?.startsWith(platform+"_")?platform:"")}} stop={stop} pending={pending} statusUnknown={statusUnknown} lastUpdate={lastUpdate}/>
-        <div className="remote-app-actions"><button className="primary" disabled={!ready} onClick={()=>show({preset:platformSearch[platform],device:alias})}>开始搜索</button><button className="quiet" aria-expanded={privateOpen} disabled={!device||(!online(device)&&!privateVisited)||failed} onClick={()=>{setPrivateVisited(true);setPrivateOpen(v=>!v)}}>处理私信</button></div>
-        {device&&privateVisited&&<div hidden={!privateOpen}><SocialPrivatePanel key={alias} {...{platform,active,runOnPhone,refreshKey}} devices={[device]}/></div>}
+        <div className="remote-app-actions"><button className="primary" disabled={!ready} onClick={()=>show({preset:platformSearch[platform],device:alias})}>开始搜索</button><button className="quiet" aria-expanded={privateOpen} disabled={!device} onClick={()=>{setPrivateVisited(true);setPrivateOpen(v=>!v)}}>{remoteInputReady(device)&&!failed&&!statusUnknown?"处理私信":"查看私信授权"}</button></div>
+        {device&&privateVisited&&<div hidden={!privateOpen}><SocialPrivatePanel key={alias} {...{platform,active,runOnPhone,refreshKey}} devices={[device]} inputBlocked={failed||statusUnknown}/></div>}
         <details className="simple-fold remote-advanced" onToggle={e=>{if(e.target===e.currentTarget){if(!e.currentTarget.open)onHistoryToggle(false);else if(Array.from(e.currentTarget.querySelectorAll("details[open]")).some(d=>d.querySelector("summary")?.textContent.startsWith("手动核对评论")))onHistoryToggle(true)}}}><summary>高级菜单</summary>
         <details className="simple-fold"><summary>历史记录与导出</summary><button className="quiet" onClick={()=>changeView("tasks",platform)}>查看历史结果</button></details>
         <details className="simple-fold" onToggle={e=>onHistoryToggle(e.currentTarget.open)} open={selected?true:undefined}><summary>手动核对评论（可选）</summary>
@@ -83,7 +83,7 @@ export function SocialRemote({platform,list,active:allActive=list.filter(ongoing
                 <div className="actions">{result.previous!==null&&<button className="quiet" disabled={busy} onClick={()=>setOffset(result.previous)}>上一页</button>}{result.next!==null&&<button disabled={busy} className="quiet" onClick={()=>setOffset(result.next)}>下一页</button>}</div></>}
             {query&&!result&&!err&&<p role="status">正在读取本机记录…</p>}{err&&<p role="alert">{err}</p>}
         </section></details></details>
-        {selected&&current&&<PublicInteraction key={selected.key} data={{device:current.device,run_id:current.run_id}} selection={{kind:"reply",row:{...selected,platform}}} started={started} readOnly={!connected} runOnPhone={runOnPhone} close={()=>{select(null);setReload(n=>n+1)}}/>}
+        {selected&&current&&<PublicInteraction key={selected.key} data={{device:current.device,run_id:current.run_id}} selection={{kind:"reply",row:{...selected,platform}}} started={started} readOnly={!connected} inputBlocked={!remoteInputReady(device)} runOnPhone={runOnPhone} close={()=>{select(null);setReload(n=>n+1)}}/>}
     </main>;
 }
 

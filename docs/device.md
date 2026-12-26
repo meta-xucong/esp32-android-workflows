@@ -6,7 +6,7 @@
 
 单设备旧配置可继续使用。任务记录本地设备编号与绑定版本。仅临时 IP 和端口的任务无法自动续跑或用来发布，已配对的无线设备应配置确切 `wireless_service`。填入服务名后优先通过对应的完整 TLS 名运行，端口变化不改变归属。原来的无线恢复仅在故障后运行。
 
-同一手机同时有 USB 和无线配置时，两份配置填写相同的 `device_id`、`usb_serial`、`wireless_service` 和 `generation`，仅当前 `serial` 不同。换机要更换编号或递增版本。布局和账号仍在本地配置中。旧任务可以查询和重导。确知来源时可一次性运行 `python -m phoneflow bind-legacy RUN_ID --device lab` 关联旧只读任务，已关联任务不能重绑。该迁移不操作手机。发布请求参见[提交范围](publishing.md)。
+同一手机同时有 USB 和无线配置时，两份配置填写相同的 `device_id`、`usb_serial`、`wireless_service` 和 `generation`，仅当前 `serial` 不同。换机要更换编号或递增版本。布局和账号仍在本地配置中。旧任务可以查询和重导。确知来源时可一次性运行 `python -m phoneflow bind-legacy RUN_ID --device lab` 关联旧只读任务，已关联任务不能重绑。该迁移不操作手机，仅保存已知的物理关联，不能补造旧任务当时的账号、输入模式或代际证据。缺少这些历史证据的记录可查看、重导，但请新建读取任务，而非恢复或补看旧任务。发布请求参见[提交范围](publishing.md)。
 
 ## 一次性本机配置
 

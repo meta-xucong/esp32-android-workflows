@@ -64,6 +64,39 @@ class NotificationTests(unittest.TestCase):
             self.assertNotIn('comment_id',value)
             self.assertTrue(value['requires_original_confirmation'])
 
+    def test_offscreen_cached_and_clipped_text_never_exposed(self):
+        for platform in n.ACTIVITY:
+            with self.subTest(platform=platform):
+                root,r=notification(platform,False);pkg=n.native.SPECS[platform].package
+                box=node(r,pkg,'androidx.recyclerview.widget.RecyclerView','[0,250][1216,2360]')
+                row=node(box,pkg,'android.widget.LinearLayout','[0,300][1216,500]')
+                node(row,pkg,'android.widget.TextView','[100,350][900,400]',text='visible')
+                node(row,pkg,'android.widget.TextView','[100,400][900,450]',text='hidden').set('visible-to-user','false')
+                node(row,pkg,'android.widget.TextView','[100,600][900,700]',text='outside own row')
+                node(row,pkg,'android.widget.TextView','[100,400][100,450]',text='zero width')
+                hiddenrow=node(box,pkg,'android.widget.LinearLayout','[0,500][1216,700]')
+                hiddenrow.set('visible-to-user','false')
+                node(hiddenrow,pkg,'android.widget.TextView','[100,550][900,600]',text='hidden ancestor')
+                off=node(box,pkg,'android.widget.LinearLayout','[0,2800][1216,3000]')
+                node(off,pkg,'android.widget.TextView','[100,2850][900,2900]',text='offscreen')
+                clipped=node(box,pkg,'android.widget.LinearLayout','[0,2260][1216,2500]')
+                node(clipped,pkg,'android.widget.TextView','[100,2300][900,2390]',text='clipped')
+                value=n.classify(root,platform,(b'0',n.ACTIVITY[platform]))
+                self.assertEqual(value['visible_preview'],['visible'])
+                self.assertIsNone(value['count'])
+
+    def test_empty_marker_and_cached_or_partly_visible_rows(self):
+        for platform in n.ACTIVITY:
+            with self.subTest(platform=platform):
+                root,r=notification(platform);pkg=n.native.SPECS[platform].package
+                box=node(r,pkg,'androidx.recyclerview.widget.RecyclerView','[0,250][1216,2360]')
+                row=node(box,pkg,'android.widget.TextView','[100,2700][900,2800]',text='cached')
+                self.assertEqual(n.classify(root,platform,(b'0',n.ACTIVITY[platform]))['status'],'empty')
+                row.set('bounds','[100,2310][900,2410]')
+                self.assertEqual(n.classify(root,platform,(b'0',n.ACTIVITY[platform]))['status'],'needs_review')
+                box.set('bounds','[0,250][1216,2800]')
+                self.assertEqual(n.classify(root,platform,(b'0',n.ACTIVITY[platform]))['status'],'needs_review')
+
     def test_entry_requires_exact_system_controls(self):
         for platform in n.ACTIVITY:
             t=inbox(platform);self.assertTrue(n.entry_point(t,platform))
@@ -76,7 +109,7 @@ class NotificationTests(unittest.TestCase):
     def test_read_only_scan_returns_original_message_list(self,session,own,contacts,ready):
         for platform in n.ACTIVITY:
             binding={'device_id':'offline','revision':'rev','stable':True};phone=Mock();start=inbox(platform)
-            phone.layout.side_effect=[notification(platform)[0],start]
+            phone.layout.side_effect=[notification(platform)[0],notification(platform)[0],start]
             phone.focused_component.return_value=(b'0',n.ACTIVITY[platform])
             own.return_value=('own',start)
             contacts.return_value=[once.Contact(platform,'offline','rev','own','peer',TARGET,'lab')]
@@ -85,3 +118,22 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual((report['status'],report['returned_to_inbox']),('empty',True))
             self.assertEqual((report['platform'],report['device'],report['account_ref'],report['binding_revision'],report['device_id']),(platform,'lab','own','rev','offline'))
             phone.tap.assert_called_once_with(*n.entry_point(start,platform));phone.key.assert_called_once_with('BACK')
+
+    @patch('phoneflow.social_notifications.native.require_ready')
+    @patch('phoneflow.social_notifications.once.contacts')
+    @patch('phoneflow.social_notifications.native.own_inbox')
+    @patch('phoneflow.social_notifications.once.session')
+    def test_same_component_composer_or_changed_notice_blocks_back(self,session,own,contacts,ready):
+        for platform in n.ACTIVITY:
+            for change in ('composer','different_notice'):
+                with self.subTest(platform=platform,change=change):
+                    binding={'device_id':'offline','revision':'rev','stable':True};phone=Mock();start=inbox(platform)
+                    page,r=notification(platform,change=='composer');pkg=n.native.SPECS[platform].package
+                    if change=='composer':node(r,pkg,'android.widget.EditText','[100,1800][900,2100]',text='user text')
+                    phone.layout.side_effect=[notification(platform)[0],page]
+                    phone.focused_component.return_value=(b'0',n.ACTIVITY[platform])
+                    own.return_value=('own',start)
+                    contacts.return_value=[once.Contact(platform,'offline','rev','own','peer',TARGET,'lab')]
+                    session.return_value=nullcontext((phone,binding,Mock()))
+                    with self.assertRaises(TargetUnavailable):n.scan(SimpleNamespace(work=Path('.')),platform,'lab')
+                    phone.tap.assert_called_once_with(*n.entry_point(start,platform));phone.key.assert_not_called()

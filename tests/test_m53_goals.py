@@ -116,6 +116,20 @@ class GoalTests(TestCase):
             sch.tick(lambda _:Provider(lambda r:decision(r,("inspect.xhs",{}))));v=Scheduler(Path(d)).get(p["id"])
             self.assertFalse(v["enabled"]);self.assertEqual(v["goal_steps"],[{"platform":"xhs","coverage":"unverified","processed":0,"drafted":0,"review":0,"parked":None}])
 
+    def test_budget_exhausted_inside_selected_social_platform_reports_unconfirmed(self):
+        from phoneflow.assistant.agent_cycle import BudgetExhausted
+        for platform,label in (("douyin","抖音"),("xhs","小红书")):
+            with self.subTest(platform=platform),TemporaryDirectory() as d,ExitStack() as st:
+                sch,p,seen,_=self.fixture(Path(d),st)
+                st.enter_context(patch.object(social,"run",side_effect=BudgetExhausted("fixture")))
+                r=sch.tick(lambda _:Provider(lambda req:decision(req,("inspect."+platform,{}))))
+                self.assertEqual(r["outcome"],"partial")
+                v=sch.get(p["id"])
+                self.assertIn("已选但未获回执："+label,v["last"]["reason"])
+                self.assertIn("平台回执：无",v["last"]["reason"])
+                self.assertEqual(v["goal_steps"][0]["coverage"],"unverified")
+                self.assertEqual(v["sent_attempts"],0)
+
     def test_unconfirmed_wechat_scan_does_not_become_verified(self):
         with TemporaryDirectory() as d,ExitStack() as st:
             sch,p,seen,_=self.fixture(Path(d),st)

@@ -19,7 +19,7 @@ from .catalog import (NAMES, EXTRA, DEFAULTS, RANGES, RequestError, Templates,
 ACTIVE = {"running", "stop_requested"}
 KNOWN = {**NAMES, **EXTRA, "wechat_inbox_scan": "微信未读扫描", "wechat_inbox_context": "微信会话读取"}
 ERRORS = {
-    "DeviceMismatch": "设备或原应用账号设置已改变，请在原手机、原账号下继续。",
+    "DeviceMismatch": "手机、账号或控制方式已改变，原记录仍保留。请核对设置后继续，或新建读取任务。",
     "DeviceNotConfigured": "手机设置不可用，请检查本机配置。",
     "AlreadyRunning": "任务已在执行。", "LookupError": "没有可操作的目标，已保留原有结果。",
     "PermissionError": "无法写入，请关闭占用文件的程序或检查工作目录。",
@@ -56,7 +56,9 @@ class Console:
         self.devices,self.device_metadata,self.device_errors=device_catalog(configs)
         self.device_labels={alias:info["label"] for alias,info in self.device_metadata.items()}
         self.access=Access(self.devices, identities={alias:info["identity"] for alias,info in self.device_metadata.items()},
-                           profiles={alias:info["profiles"] for alias,info in self.device_metadata.items()})
+                           profiles={alias:info["profiles"] for alias,info in self.device_metadata.items()},
+                           input_modes={alias:info["input_mode"] for alias,info in self.device_metadata.items()},
+                           input_generations={alias:info["input_generation"] for alias,info in self.device_metadata.items()})
         from .session_unlock import SessionUnlocks
         self.session_unlocks=SessionUnlocks()
         from .device_unlock import DeviceUnlocks
@@ -216,16 +218,40 @@ class Console:
         keyword = (saved or {}).get("keyword") or snapshot["flow"].get("params", {}).get("keyword")
         row = {**display(info, keyword),"device_label":self.device_labels.get(info["device"],info["device"])}
         with open_store(self.work) as store:
+            history_resume_ready,repair_ready=self._history_readiness(store,snapshot,{n["platform"] for n in collected if n["eligible"]})
+            for item in collected:
+                item["eligible"]=item["eligible"] and repair_ready.get(item["platform"],False)
             events = [dict(action=act, status=s, count=n) for act, s, n in store.db.execute(
                 "SELECT action,status,count(*) FROM steps WHERE run_id=? GROUP BY action,status ORDER BY min(rowid)",
                 (rid,))]
         return {**row, "updated_at": info["updated_at"], "items": collected, "form": form, "parent": parent,
+                "history_resume_ready":history_resume_ready,
                 "available": saved is not None, "events": events, "feedback": (saved or {}).get("style") == "feedback",
                 "added": columns.get("added"), "visited": info.get("visited"),
                 "coverage": columns.get("coverage"), "has_draft": bool(info.get("draft_path")),
                 **{k: info[k] for k in ("matched", "excluded", "passed", "collected", "with_comments",
                                         "shortfall") if k in info},
                 "reason": failure or info.get("reason") or info.get("error") or next(iter(info.get("errors", {})), None)}
+
+    def _history_readiness(self,store,snapshot,platforms):
+        """Pure local metadata; one scope check per eligible platform, no device probe."""
+        from .. import live,runtime
+        from ..board_routing import account_profiles
+        from ..device.input_port import execution_mode,mode_generation
+        alias=snapshot.get("device")
+        try:
+            config=self.access.binding(alias,read_only=True)["config"]
+            current,_,_=live.binding(config,alias)
+            accounts=account_profiles(current)
+            scope={"mode":execution_mode(current["device"]),"generation":mode_generation(current["device"])}
+        except (OSError,ValueError,KeyError,RequestError,live.DeviceNotConfigured,runtime.DeviceMismatch):
+            return False,{}
+        def ready(apps=None):
+            try:
+                runtime.check_history_chain(store,snapshot,current["_binding"],accounts,scope,alias,apps)
+                return True
+            except runtime.DeviceMismatch:return False
+        return ready(),{p:ready({p}) for p in platforms if p in {"xhs","douyin"}}
 
     def _enqueue(self, rid, alias, callback, original=None):
         with self.lock:
@@ -271,9 +297,17 @@ class Console:
         if set(body) - {"preset", "params", "device"}:
             raise RequestError("请重新打开任务表单。")
         opts.update(self.access.binding(alias))
+        # Freeze the same account/mode scope used to build this admitted form.
+        # Access.ready can finish before the worker thread starts; a config
+        # edit in that gap must not be silently adopted by this task.
+        from ..board_routing import account_profiles
+        from ..device.input_port import execution_mode, mode_generation
+        scope={"mode":execution_mode(settings["device"]),"generation":mode_generation(settings["device"])}
+        accounts=account_profiles(settings)
         rid = uuid4().hex
         return self._enqueue(rid, alias, lambda identity: entry.launch(
-            self.work, reserved_id=rid, expected_binding=identity, **opts))
+            self.work, reserved_id=rid, expected_binding=identity, expected_profiles=accounts,
+            expected_input=scope, **opts))
 
     def action(self, action, body):
         rid = text(body.get("run_id"), 100)
@@ -303,15 +337,29 @@ class Console:
         if body.get("device") != alias:
             raise RequestError("请明确选择原设备，无法切换执行目标。")
         binding = self.access.binding(alias)
-        if action == "resume" and state == "interrupted" and info.get("workflow") not in {"wechat_inbox_scan","wechat_inbox_context"}:
-            return self._enqueue(rid, alias, lambda identity: entry.launch(
-                self.work, run_id=rid, expected_binding=identity, **binding), snapshot)
-        if action == "repair" and state in ("completed", "partial"):
-            target = (text(body.get("platform"), 20), text(body.get("ref"), 512))
+        resume_ok=action == "resume" and state == "interrupted" and info.get("workflow") not in {"wechat_inbox_scan","wechat_inbox_context"}
+        repair_ok=action == "repair" and state in ("completed", "partial")
+        if resume_ok or repair_ok:
+            from .. import live, runtime
+            from ..board_routing import account_profiles
+            from ..device.input_port import execution_mode, mode_generation
+            target=(text(body.get("platform"),20),text(body.get("ref"),512)) if repair_ok else None
+            if target and target[0] not in {"xhs","douyin"}:raise RequestError("请选择原作品所在的平台。")
+            try:
+                current,_,_=live.binding(binding["config"],alias)
+                accounts=account_profiles(current)
+                scope={"mode":execution_mode(current["device"]),"generation":mode_generation(current["device"])}
+                with open_store(self.work) as store:
+                    runtime.check_history_chain(store,snapshot,current["_binding"],accounts,scope,alias,{target[0]} if target else None)
+            except (OSError,ValueError,KeyError,live.DeviceNotConfigured,runtime.DeviceMismatch):
+                raise RequestError("旧任务的手机、账号或控制方式无法核对。原记录仍可查看和导出，请新建读取任务。") from None
+            if resume_ok:
+                return self._enqueue(rid, alias, lambda identity: entry.launch(
+                    self.work, run_id=rid, expected_binding=identity, expected_profiles=accounts, expected_input=scope, **binding), snapshot)
             child = uuid4().hex
             return self._enqueue(child, alias, lambda identity: repair.start(
                 self.work, rid, limit=1, only_target=target, screens=3, reserved_id=child,
-                expected_binding=identity, **binding), snapshot)
+                expected_binding=identity, expected_profiles=accounts, expected_input=scope, **binding), snapshot)
         raise RequestError("任务状态已变化，请刷新后再操作。")
 
     def file(self, token, *, launch=False):

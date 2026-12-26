@@ -25,6 +25,57 @@ def check_prompt(root):
             raise XhsVerificationRequired
 
 
+CARD_DATE = re.compile(r"(?:(?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2}日?|\d+(?:小时|天|分钟)前|昨天|今天|刚刚|前天)")
+
+
+def avatar_card_fields(node, fields):
+    """New search card: a separate headline and footer with avatar/name/date.
+
+    Do not infer an author from a generic text list. Require the distinct
+    footer shape observed on current Android10 XHS and on-screen geometry.
+    """
+    children = node.findall("node")
+    if node.get("package") != "com.xingin.xhs" or len(children) != 3:
+        return None
+    cover, title, footer = children
+    if (title.get("class") != "android.widget.TextView" or not label(title)
+            or not any(n.get("class") == "android.widget.ImageView" for n in cover.iter("node"))):
+        return None
+    groups = footer.findall("node")
+    if len(groups) != 2:
+        return None
+    identity, reaction = groups
+    profile = identity.findall("node")
+    reaction_children = reaction.findall("node")
+    if (len(profile) != 2 or reaction.get("clickable") != "true" or len(reaction_children) != 2
+            or reaction_children[0].get("class") != "android.widget.ImageView"
+            or reaction_children[1].get("class") != "android.widget.TextView"
+            or number(label(reaction_children[1])) is None):
+        return None
+    avatar, meta = profile
+    names = meta.findall("node")
+    if (avatar.get("class") != "android.widget.ImageView" or avatar.get("clickable") != "true"
+            or len(names) != 2 or any(n.get("class") != "android.widget.TextView" for n in names)):
+        return None
+    author, date = names
+    if (any(n.get("package") != "com.xingin.xhs" for n in (cover,title,footer,avatar,author,date,reaction))
+            or not label(author) or not CARD_DATE.fullmatch(label(date)) or CARD_DATE.fullmatch(label(author))):
+        return None
+    rects = [bounds(n) for n in (node, cover, title, footer, avatar, author, date, reaction)]
+    if any(len(r) != 4 or r[0] >= r[2] or r[1] >= r[3] for r in rects):
+        return None
+    card, c, t, f, a, u, d, like = rects
+    if not (card[0] <= c[0] <= t[0] and c[3] <= t[1] <= t[3] <= f[1]
+            and f[3] <= card[3] and f[1] <= a[1] < a[3] <= f[3]
+            and a[2] <= u[0] < u[2] <= like[0] and u[3] <= d[1] < d[3] <= f[3]
+            and u[1] >= f[1] and d[0] >= a[2] and d[2] <= like[0]
+            and f[1] <= like[1] < like[3] <= f[3] and card[0]+.6*(card[2]-card[0]) <= like[0] < like[2] <= card[2]):
+        return None
+    if author not in fields or title not in fields:
+        return None
+    return [title], fields.index(author)
+
+
 def cards(root, *, counters=None):
     check_prompt(root)
     width, height = size(root)
@@ -42,8 +93,12 @@ def cards(root, *, counters=None):
         author_index = next((i for i, n in enumerate(fields)
                              if n.get("clickable") == "true"), None)
         if not author_index:
-            continue
-        titles = [n for n in fields[:author_index] if not re.fullmatch(r"\d+:\d\d", label(n))]
+            variant = avatar_card_fields(node, fields)
+            if variant is None:
+                continue
+            titles, author_index = variant
+        else:
+            titles = [n for n in fields[:author_index] if not re.fullmatch(r"\d+:\d\d", label(n))]
         if not titles:
             continue
         title = label(titles[-1])

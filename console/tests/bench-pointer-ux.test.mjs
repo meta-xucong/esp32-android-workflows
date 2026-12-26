@@ -1,0 +1,20 @@
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+import {test} from "node:test";
+test("pointer fixture distinguishes trusted mouse movement from buttons, touch and synthetic events",()=>{
+ const html=readFileSync(new URL("../../firmware/bench-pointer-test.html",import.meta.url),"utf8");
+ assert.match(html,/鼠标移动 0 · 鼠标按键 0 · 触摸\/笔 0/);
+ assert.doesNotMatch(html,/<(?:form|script\s+src)|fetch\(|XMLHttpRequest|WebSocket|localStorage/);
+ const source=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+ const result={textContent:""},button={},lab={textContent:""},handlers={};
+ vm.runInNewContext(source,{document:{querySelector:s=>s==="#result"?result:s==="#lab"?lab:button,visibilityState:"visible",hasFocus:()=>true,addEventListener:(kind,fn)=>handlers[kind]=fn},crypto:{getRandomValues:bytes=>{bytes.fill(1);return bytes}},addEventListener:(kind,fn)=>handlers[kind]=fn});
+ handlers.pointermove({isTrusted:true,pointerType:"mouse",buttons:0,movementX:5});
+ assert.match(result.textContent,/鼠标移动 1 · 鼠标按键 0 · 触摸\/笔 0 · 非物理事件 0 · 正向X 1/);
+ handlers.pointermove({isTrusted:true,pointerType:"touch",buttons:0,movementX:9});
+ handlers.pointermove({isTrusted:false,pointerType:"mouse",buttons:0,movementX:9});
+ handlers.pointerdown({isTrusted:true,pointerType:"mouse",buttons:1});
+ handlers.pointermove({isTrusted:true,pointerType:"mouse",buttons:1,movementX:9});
+ assert.match(result.textContent,/鼠标移动 1 · 鼠标按键 2 · 触摸\/笔 1 · 非物理事件 1 · 正向X 1/);
+ button.onclick();assert.match(result.textContent,/鼠标移动 0 · 鼠标按键 0 · 触摸\/笔 0/);
+});

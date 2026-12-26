@@ -186,6 +186,31 @@ class MultiImageDraftTests(unittest.TestCase):
             self.assertFalse(plan.previews)
             self.assertEqual(plan.unresolved[0][2],'image_not_fully_visible')
 
+    def test_hidden_native_image_or_ancestor_never_cropped(self):
+        for platform in ('douyin','xhs'):
+            for level in ('image','parent','row'):
+                with self.subTest(platform=platform,level=level),tempfile.TemporaryDirectory() as d,ExitStack() as stack:
+                    root=Path(d)
+                    app,ph,item,plan,provider=self.setup_case(root,stack,platform,[customer('direct','图片消息')],['image'])
+                    self.assertEqual(len(plan.previews),1)
+                    original=ph.layout
+                    def hidden(*args,**kwargs):
+                        tree=original(*args,**kwargs)
+                        if ph.page=='chat':
+                            image=next(n for n in tree.iter('node') if n.get('content-desc')=='图片消息')
+                            parents={c:n for n in tree.iter() for c in n}
+                            row=review.chat_view(tree,TARGET,native.SPECS[platform])[0].findall('node')[0]
+                            chosen={'image':image,'parent':parents[image],'row':row}[level]
+                            chosen.set('visible-to-user','false')
+                        return tree
+                    with patch.object(ph,'layout',side_effect=hidden),patch.object(review,'crop_visible') as crop,patch.object(review,'crop_many_visible') as many:
+                        result=review.draft_image(app,platform,'lab',item.account,item.contact)
+                    self.assertEqual((result['status'],result['image_count'],result['coverage']),('needs_review',0,'unverified_content'))
+                    self.assertEqual(result['unresolved_items'],[{'number':1,'kind':'image','reason':'image_not_fully_visible'}])
+                    crop.assert_not_called();many.assert_not_called();provider.complete.assert_not_called()
+                    self.assertEqual((ph.page,ph.sent),('inbox',[]))
+                    self.assertEqual(media.get_pending(root,item.scope)['status'],'media_review')
+
     def test_crop_many_uses_one_capture_and_validated_rectangles(self):
         # Use a tiny synthetic source image and mock only WinRT decoding/encoding.
         ph=Mock()

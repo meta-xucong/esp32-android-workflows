@@ -3,7 +3,7 @@ import {api,Modal} from "./common";
 
 const names={xhs:"小红书",douyin:"抖音"};
 export const interactionLocked=(entry,outcome="")=>entry?.state==="submitted"||entry?.state==="unknown"||/^(暂时不能确认|提交结果不确定|已提交)/.test(outcome);
-export function PublicInteraction({data,selection,started,runOnPhone,close,readOnly=false}){
+export function PublicInteraction({data,selection,started,runOnPhone,close,readOnly=false,inputBlocked=false}){
     const {row,kind}=selection;
     const forward=kind==="forward";
     const draft=kind==="comment"||kind==="reply";
@@ -76,11 +76,12 @@ export function PublicInteraction({data,selection,started,runOnPhone,close,readO
         }catch(e){setError(e.message);}finally{inFlight.current=false;setPending(false);}
     }
     const draftLocked=interactionLocked(entry,outcome);
-    const blocked=readOnly||entry?.knowledge_stale||entry?.context_stale||draftLocked||
+    const blocked=readOnly||inputBlocked||entry?.knowledge_stale||entry?.context_stale||draftLocked||
         (forward&&(entry?.target.recipient!==recipient.trim()|| (row.platform==="xhs"&&(entry?.target.note||"")!==note.trim())));
     return <Modal title={names[row.platform]+" · "+label} close={()=>!running&&!pending&&close()}>
         <section className="form-scroll public-interaction">
             <p>手机 · {data.device}　使用这台手机当前登录的账号</p>
+            {inputBlocked&&!readOnly&&<p role="status">硬件输入尚未认证，草稿保留，暂不能发送。</p>}
             {readOnly&&<p role="status">原手机已断开，草稿保留，连接后核对再处理。</p>}
             <h3>{entry?.target.title||row.title}</h3>
             <p>{entry?.target.author||row.author_name}</p>

@@ -143,6 +143,24 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual({r[1] for r in wb["评论原文"].iter_rows(min_row=5,values_only=True)}, {"xhs","douyin"})
         self.assertEqual(original,Path(run["path"]).read_bytes())
 
+    def test_old_detail_keeps_view_and_export_without_repair_or_resume(self):
+        from phoneflow.storage import open_store
+        row=self.run_task("xhs_note_review",comment_screens=1)
+        rid=row["run_id"]
+        self.assertIs(row["history_resume_ready"],True)
+        availability=[item["interaction_available"] for item in row["items"]]
+        with open_store(self.work) as store:
+            snap=store.snapshot(rid);snap.pop("source_input")
+            with store.db:store.db.execute("UPDATE runs SET snapshot=? WHERE run_id=?",(json.dumps(snap),rid))
+        with patch.object(self.app.access,"ready") as ready:
+            detail=self.app.detail(rid)
+            self.assertIs(detail["history_resume_ready"],False)
+            self.assertFalse(any(item["eligible"] for item in detail["items"]))
+            self.assertEqual([item["interaction_available"] for item in detail["items"]],availability)
+            report=self.app.action("export",{"run_id":rid,"format":"json"})
+            self.assertTrue(self.app.file(report["token"]).is_file())
+            ready.assert_not_called()
+
     def test_invalid_target_never_silently_selects_next(self):
         row = self.run_task("xhs_note_review", posts=10)
         child = self.app.action("repair",dict(run_id=row["run_id"], platform="xhs",ref="missing",device="test"))

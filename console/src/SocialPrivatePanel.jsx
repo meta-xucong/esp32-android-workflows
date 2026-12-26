@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './common';
-import {online} from './Phone';
+import {online,remoteInputReady} from './Phone';
 
 const labels={idle:'等待新消息',pending:'待处理',reading:'读取中',understood:'已理解',needs_review:'需要核对',submitting:'等待确认',submitted:'已提交 · 待核对',unknown:'结果未知 · 不重发',confirmed:'已回复',manual_handled:'已由人工回复',manual_closed:'已人工核对 · 不补发',media_review:'内容待人工核对',revoked:'授权已撤销'};
 const mediaLabels={image:'图片',voice:'语音',file:'文件',video_attachment:'视频附件',quote:'引用',unreadable:'未知内容',text:'文字不完整'};
@@ -43,12 +43,12 @@ function ManualAttachmentDraft({row,disabled,onSubmit}){
     </details>
 }
 
-export function SocialPrivatePanel({platform,devices,active,runOnPhone,refreshKey=0}){
+export function SocialPrivatePanel({platform,devices,active,runOnPhone,refreshKey=0,inputBlocked=false}){
     const [phone,setPhone]=useState(''),[name,setName]=useState(''),[test,setTest]=useState(false);
     const [state,setState]=useState(null),[error,setError]=useState(''),[working,setWorking]=useState(false),workingRef=useRef(false),[revision,bump]=useState(0);
     const [noticeFields,setNoticeFields]=useState({title:'',author_name:'',commenter_name:'',text:'',depth:0,parent_commenter_name:'',parent_text:'',reviewed:false}),[linked,setLinked]=useState(null),linkToken=useRef(0);
     const available=devices.filter(online),alias=phone||(devices.length===1?devices[0].alias:available.length===1?available[0].alias:'');
-    const connected=available.some(d=>d.alias===alias),running=active.some(r=>r.device===alias);
+    const connected=available.some(d=>d.alias===alias),inputReady=remoteInputReady(devices.find(d=>d.alias===alias))&&!inputBlocked,running=active.some(r=>r.device===alias);
     useEffect(()=>{linkToken.current+=1;setState(null);setError('');setLinked(null);setNoticeFields({title:'',author_name:'',commenter_name:'',text:'',depth:0,parent_commenter_name:'',parent_text:'',reviewed:false})},[platform,alias]);
     useEffect(()=>{
         let disposed=false,timer;
@@ -61,7 +61,7 @@ export function SocialPrivatePanel({platform,devices,active,runOnPhone,refreshKe
     useEffect(()=>{linkToken.current+=1;setLinked(null);setNoticeFields(f=>({...f,reviewed:false}))},[state?.notice_job?.run_id]);
     useEffect(()=>{const j=state?.job;if(j?.operation==='bind'&&j.status==='completed'&&j.result?.status==='bound'&&j.result.name)setName(v=>v.trim()===j.result.name?'':v)},[state?.job?.run_id,state?.job?.status]);
     async function launch(operation,body){
-        if(!connected||running||workingRef.current)return;
+        if(!inputReady||running||workingRef.current)return;
         workingRef.current=true;setWorking(true);setError('');
         try{const result=await runOnPhone(operation,{device:alias,platform,...body});if(result?.pendingUnlock||result?.stale)return;bump(n=>n+1);if(operation==='social-private-bind'&&result?.run_id)setName('');}
         catch(e){setError(e.message);}finally{workingRef.current=false;setWorking(false);}
@@ -96,7 +96,8 @@ export function SocialPrivatePanel({platform,devices,active,runOnPhone,refreshKe
         <div className="section-head"><div><h2>AI 私信回复</h2><p className="hint">只回复已授权的联系人。转发的帖子和视频会先打开理解，再回复。</p></div></div>
         {devices.length>1&&<label>使用手机<select value={alias} disabled={running||working} onChange={e=>setPhone(e.target.value)}><option value="">请选择手机</option>{devices.map(d=><option key={d.alias} value={d.alias}>{d.label||d.alias}{online(d)?' · 可用':' · 未连接'}</option>)}</select></label>}
         <p>{alias?connected?(state?'本机已授权 '+enabled.length+' 人':'正在读取授权状态'):'手机未连接':'请选择一台已连接手机'}</p>
-        <div className="actions"><button className="primary" disabled={!connected||!actionable.length||running||working} onClick={()=>launch('social-private-once',{send:true})}>回复未读（一次）</button></div>
+        {connected&&!inputReady&&<p role="status">{devices.find(d=>d.alias===alias)?.input_mode==="hardware"?"硬件输入尚未认证，仍可查看或撤销授权。":"设备任务状态暂不可确认。"}</p>}
+        <div className="actions"><button className="primary" disabled={!inputReady||!actionable.length||running||working} onClick={()=>launch('social-private-once',{send:true})}>回复未读（一次）</button></div>
         <small>仅处理当前登录账号，本次最多 3 位已授权联系人，按轮次公平处理。人工接管及未读取附件不会自动回复。</small>
         {job&&['running','stop_requested'].includes(job.status)&&<p role="status">{job.phase} · {job.status==='stop_requested'?'正在停止':'进行中'}</p>}
         {summary&&<p role="status">{privateSummaryText(summary)}</p>}
@@ -104,14 +105,14 @@ export function SocialPrivatePanel({platform,devices,active,runOnPhone,refreshKe
             <p className="hint">将联系人保持在该平台消息列表中。输入准确昵称，程序会核实原生账号再建立授权。</p>
             <label>联系人昵称<input value={name} maxLength={80} onChange={e=>setName(e.target.value)} placeholder="输入准确昵称" disabled={running||working}/></label>
             <label><input type="checkbox" checked={test} onChange={e=>setTest(e.target.checked)} disabled={running||working}/> 测试回复加“ESP32芯片测试”</label>
-            <button className="quiet" disabled={!connected||!name.trim()||running||working} onClick={()=>launch('social-private-bind',{name:name.trim(),test,authorized:true})}>绑定并授权回复</button>
-            {enabled.map(c=><div key={c.account+'/'+c.id}><div className="section-head"><div><strong>{c.name}</strong><p className="hint">账号尾号 {c.account.slice(-4)} · {c.held?'人工接管中':labels[c.status]||'等待核对'}{c.status==='media_review'&&c.review_types?.length?' · '+c.review_types.map(k=>mediaLabels[k]||'未知内容').join('、'):''}</p></div><div className="actions">{c.resolution_request&&<ManualCloseButton key={c.resolution_request} disabled={working||running} onResolve={()=>resolveUnknown(c)}/>}{c.status==='media_review'&&!c.held&&c.review_types?.length>0&&<button className="quiet" disabled={!connected||working||running} onClick={()=>launch('social-private-preview',{account:c.account,contact:c.id})}>{c.review_types.includes('image')?'看图拟稿':'核对附件'}</button>}<button className="quiet" disabled={working||((c.held||c.status==='media_review')&&running)} onClick={()=>takeover(c,!(c.held||c.status==='media_review'))}>{c.held||c.status==='media_review'?'恢复处理':'人工接管'}</button><button className="quiet" disabled={working} onClick={()=>revoke(c)}>撤销授权</button></div></div>{c.status==='media_review'&&!c.held&&<ManualAttachmentDraft key={c.review_ref||'none'} row={c} disabled={!connected||working||running} onSubmit={supplied=>launch('social-private-preview',{account:c.account,contact:c.id,review_ref:c.review_ref,supplied})}/>}</div>)}
+            <button className="quiet" disabled={!inputReady||!name.trim()||running||working} onClick={()=>launch('social-private-bind',{name:name.trim(),test,authorized:true})}>绑定并授权回复</button>
+            {enabled.map(c=><div key={c.account+'/'+c.id}><div className="section-head"><div><strong>{c.name}</strong><p className="hint">账号尾号 {c.account.slice(-4)} · {c.held?'人工接管中':labels[c.status]||'等待核对'}{c.status==='media_review'&&c.review_types?.length?' · '+c.review_types.map(k=>mediaLabels[k]||'未知内容').join('、'):''}</p></div><div className="actions">{c.resolution_request&&<ManualCloseButton key={c.resolution_request} disabled={working||running} onResolve={()=>resolveUnknown(c)}/>}{c.status==='media_review'&&!c.held&&c.review_types?.length>0&&<button className="quiet" disabled={!inputReady||working||running} onClick={()=>launch('social-private-preview',{account:c.account,contact:c.id})}>{c.review_types.includes('image')?'看图拟稿':'核对附件'}</button>}<button className="quiet" disabled={working||((c.held||c.status==='media_review')&&running)} onClick={()=>takeover(c,!(c.held||c.status==='media_review'))}>{c.held||c.status==='media_review'?'恢复处理':'人工接管'}</button><button className="quiet" disabled={working} onClick={()=>revoke(c)}>撤销授权</button></div></div>{c.status==='media_review'&&!c.held&&<ManualAttachmentDraft key={c.review_ref||'none'} row={c} disabled={!inputReady||working||running} onSubmit={supplied=>launch('social-private-preview',{account:c.account,contact:c.id,review_ref:c.review_ref,supplied})}/>}</div>)}
             {!enabled.length&&<small>尚未绑定联系人。</small>}
             {state?.preview_job&&<p role="status">{state.preview_job.result?.reason||state.preview_job.phase}{state.preview_job.result?.text&&<><br/>{state.preview_job.result.name}：{state.preview_job.result.text}</>}</p>}
         </details>
         <details className="simple-fold"><summary>{platform==='douyin'?'原生互动通知（只读）':'原生评论通知（只读）'}</summary>
             <p className="hint">检查当前账号的平台通知，不发布或回复。打开通知可能清除平台红点；非空或未知布局仍需核对原评论。</p>
-            <button className="quiet" disabled={!connected||running||working} onClick={()=>launch('social-private-notice',{})}>查看原生通知</button>
+            <button className="quiet" disabled={!inputReady||running||working} onClick={()=>launch('social-private-notice',{})}>查看原生通知</button>
             {state?.notice_job&&<p role="status">{state.notice_job.result?.reason||state.notice_job.phase}{state.notice_job.result?.returned_to_inbox?' · 已返回消息列表':''}</p>}
             {!!state?.notice_job?.result?.visible_preview?.length&&<details className="simple-fold"><summary>可见通知文字（未核对）</summary>{state.notice_job.result.visible_preview.map((line,i)=><p key={i}>{line}</p>)}</details>}
             {state?.notice_job?.result?.requires_original_confirmation&&<details className="simple-fold">

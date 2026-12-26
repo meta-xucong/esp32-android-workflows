@@ -66,5 +66,9 @@ class GoalOrder:
         coverage={"verified":"已核实","limited":"有限范围","unavailable":"读取未确认"}
         done="、".join(labels[r["platform"]]+"（"+coverage[r["coverage"]]+"）" for r in self.receipts) or "无"
         remaining="、".join(labels[p] for p in self.remaining) or "无"
-        reason=self.stop_reason or ("选定平台均已尝试" if not self.remaining else "本轮预算或处理上限")
-        return f"{reason}；平台回执：{done}；未检查：{remaining}。"
+        reason=self.stop_reason or ("当前平台尚无原生回执" if self.selected is not None else "选定平台均已尝试" if not self.remaining else "本轮预算或处理上限")
+        # Selection is persisted before adapter work. If the budget expires
+        # inside the adapter, the selected platform is neither a verified
+        # result nor an unselected platform; explicitly retain that distinction.
+        selected=f"；已选但未获回执：{labels[self.selected]}" if self.selected is not None else ""
+        return f"{reason}；平台回执：{done}{selected}；未检查：{remaining}。"

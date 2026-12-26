@@ -18,6 +18,9 @@ const serviceState=new Map(),serviceNames=new Map(),serviceOwner=new Map(),mobil
 const A={alias:"A",label:"模拟甲手机",status:"ready",reply_profile:"模拟人设",profiles:{},keepalive:{supported:true,enabled:false,state:"off"}};
 const B={alias:"B",label:"模拟乙手机",status:"ready",reply_profile:"乙人设",profiles:{}};
 let phones=[A,B],active=[],templates=[],serial=0;
+let holdStatus=null,holdBind=null;
+function heldResponse(){let release;const gate={started:false,wait:new Promise(resolve=>release=resolve),release:()=>release()};return gate;}
+async function waitHeld(gate){for(let n=0;n<100;n++){if(gate.started)return;await sleep(100)}throw Error("fixture response did not start");}
 const aiProfiles=[{name:"模拟人设",revision:1,style:"简短"},{name:"乙人设",revision:1,style:"正式"}];
 let aiFail=false,aiReadDelay=false;
 const aiBindings={A:{state:"ready",revision:1,profile_name:"模拟人设",knowledge_scope:null},B:{state:"ready",revision:1,profile_name:"乙人设",knowledge_scope:null}};
@@ -38,7 +41,7 @@ const wx={names:[],items:[],handled:[],account:"main"};
 let context={revision:"wx-1",draft:"",messages:[{actor:"customer",text:"合成测试消息",speaker:"对方",kind:"text"}],media_choices:[],refresh_required:false};
 let model={configured:true,ready:true,provider:"harness",endpoint:"local://harness",model:"模拟本机模型",max_output:1500,allow_private:true,allow_social_private:false,key_storage:false,key_source:""};
 let docs=[],plans=[];
-let board={id:"board1",title:"模拟芯片",slots:["douyin_feed"],enabled:true,double_ms:350,routing:{mode:"single",targets:["A"]}};
+let board={id:"board1",title:"模拟芯片",slots:["douyin_feed"],enabled:true,double_ms:350,routing:{mode:"single",targets:["A"]},requires_rebind:true};
 let comment={key:"comment-a",ref:"post-1",id:"comment-1",title:"模拟原作品",author_name:"模拟作者",commenter_name:"模拟评论者",text:"模拟原评论",status:"pending",revision:1};
 let publicEntry={key:"pub-a",state:"draft",text:"",revision:1,target:{title:"模拟原作品",commenter:"模拟评论者",author:"模拟作者",comment:"模拟原评论"},draft_model:{ready:true,provider:"harness",model:"模拟模型"}};
 let bindFailure=true,probeFailure=true,lockOnce=false,bindLock=false;
@@ -54,11 +57,11 @@ const mock={name:"phoneflow-frontend-fixture-only",configureServer(s){s.middlewa
   const fail=(message,code=400)=>{status=code;value={error:message}};
   if(action==="config")value={...config,devices:phones,templates};
   else if(action==="phones")value={phones};
-  else if(action==="remote-status")value={active};
+  else if(action==="remote-status"){value={active};if(holdStatus){const gate=holdStatus;holdStatus=null;gate.started=true;await gate.wait;}}
   else if(action==="history")value={runs:reports,next:null};
-  else if(action==="detail"){const base=reports.find(x=>x.run_id===q.id);value=base?{...base,items:[{ref:"post-1",platform:base.platform,title:"模拟原作品",author_name:"模拟作者",comments:[{id:"comment-1",text:"模拟原评论",commenter_name:"模拟评论者",depth:0}],eligible:true,gaps:[]}],events:[],available:true}: {waiting:true};}
+  else if(action==="detail"){const base=reports.find(x=>x.run_id===q.id);value=base?{...base,items:[{ref:"post-1",platform:base.platform,title:"模拟原作品",author_name:"模拟作者",comments:[{id:"comment-1",text:"模拟原评论",commenter_name:"模拟评论者",depth:0}],eligible:base.history_resume_ready!==false,gaps:[]}],events:[],available:true}: {waiting:true};}
   else if(action==="social-private"&&method==="GET"){const k=q.device+":"+q.platform;value={platform:q.platform,device:q.device,contacts:contacts[k]||[],job:privateJobs.get(k)||null,notice_job:notices.get(k)||null,preview_job:previews.get(k)||null};}
-  else if(action==="social-private-bind"){if(bindLock){bindLock=false;phones=phones.map(p=>p.alias===body.device?{...p,status:"locked"}:p);status=409;value={error:"模拟锁屏",phone:"locked",challenge:"mock-one-use"};}else if(bindFailure){bindFailure=false;fail("合成绑定失败，可重试");}else{by(body).push({id:"new1",account:"a1",name:body.name,enabled:true,test:body.test,held:false,status:"idle",review_types:[]});const j=job("bind",{status:"bound",name:body.name});privateJobs.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}}
+  else if(action==="social-private-bind"){if(holdBind){const gate=holdBind;holdBind=null;gate.started=true;await gate.wait;status=409;value={error:"旧任务锁屏响应",phone:"locked",challenge:"stale-unlock"};}else if(bindLock){bindLock=false;phones=phones.map(p=>p.alias===body.device?{...p,status:"locked"}:p);status=409;value={error:"模拟锁屏",phone:"locked",challenge:"mock-one-use"};}else if(bindFailure){bindFailure=false;fail("合成绑定失败，可重试");}else{by(body).push({id:"new1",account:"a1",name:body.name,enabled:true,test:body.test,held:false,status:"idle",review_types:[]});const j=job("bind",{status:"bound",name:body.name});privateJobs.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}}
   else if(action==="social-private-hold"){const item=by(body).find(c=>c.id===body.contact);assert(item);item.held=body.held;value={held:body.held};}
   else if(action==="social-private-revoke"){const item=by(body).find(c=>c.id===body.contact);assert(item);item.enabled=false;value={revoked:1};}
   else if(action==="social-private-resolve"){const item=by(body).find(c=>c.id===body.contact);assert(item);assert(body.reviewed===true&&body.request_id===item.resolution_request);item.status="manual_closed";item.resolution_request=null;value={status:"manual_closed"};}
@@ -482,11 +485,12 @@ try{
   await click(btn("确认启用"));await waitFor(contains("该版本已启用"),"knowledge confirmed");
   await click(btn("停用该资料"));await waitFor(contains("该资料已停用"),"knowledge withdrawn");
   record("业务资料导入、确认、停用");
-  await go("boards");await waitFor(contains("模拟芯片"),"boards load");
+  await go("boards");await waitFor(contains("模拟芯片"),"boards load");await waitFor(contains("旧按键绑定，请重新保存"),"legacy binding not ready");
   await click(btn("改按键任务"));await fill(label("按键名称","input"),"模拟双机按键");
   await fill(label("控制模式","select"),"multi");await check(label("模拟乙手机","input"));
   await click(btn("保存设置"));await waitFor(contains("模拟双机按键"),"board saved");
   assert.deepEqual(last("board-save").routing,{mode:"multi",targets:["A","B"]});
+  assert.equal(Object.hasOwn(last("board-save"),"requires_rebind"),false);await waitFor(`!document.body.innerText.includes('旧按键绑定，请重新保存')`,"saved current binding no obsolete warning");
   await click(btn("改按键任务"));await fill(label("按键名称","input"),"不会保存");await click(btn("取消"));assert.equal(board.title,"模拟双机按键");
   record("按键一芯多机设置、双手机范围、取消编辑");
   await go("douyin");await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
@@ -507,6 +511,73 @@ try{
   await waitFor("document.body.innerText.includes('已保存')||document.body.innerText.includes('模拟导出.xlsx')","export result");
   assert.equal(last("export").run_id,"d1");
   record("任务目录、历史记录筛选、打开详情及模拟 Excel 导出");
+  reports.push({...reports[0],run_id:"legacy1",title:"模拟旧历史任务",status:"interrupted",state:"interrupted",history_resume_ready:false,reason:"DeviceOffline"});
+  await go("tasks");await fill("document.querySelector('input[type=search]')","模拟旧历史任务");await waitFor(contains("模拟旧历史任务"),"legacy record visible");
+  await click("Array.from(document.querySelectorAll('.simple-result-list button')).find(e=>e.innerText.includes('模拟旧历史任务'))");
+  await waitFor(contains("原任务配置无法核对，请新建读取任务"),"legacy history cannot claim current execution scope");
+  assert.equal(await ev("Array.from(document.querySelectorAll('button')).some(e=>e.innerText.includes('接着完成'))"),false);
+  await click("Array.from(document.querySelectorAll('button')).find(e=>['导出 Excel','保存全部结果为表格'].includes(e.innerText.trim()))");await waitFor("document.body.innerText.includes('已保存')||document.body.innerText.includes('模拟导出.xlsx')","legacy still exports");
+  assert.equal(last("export").run_id,"legacy1");
+  record("旧历史缺少输入执行范围时不续跑，已保存原结果仍可导出");
+  // The old A component was unmounted while its request was in flight.
+  await go("xhs");await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await click(btn("处理私信"));await open("联系人设置");
+  await fill(label("联系人昵称","input"),"旧任务延迟测试");
+  const lateBind=holdBind=heldResponse();
+  await click(btn("绑定并授权回复"));await waitHeld(lateBind);
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  lateBind.release();await sleep(500);
+  assert.equal(await ev("!!document.querySelector('dialog[open]')"),false,"late old A lock response must not reopen unlock dialog");
+  assert.equal(last("social-private-bind").device,"A");
+  record("A→B→A不接受旧任务延迟解锁响应");
+
+  active=[{run_id:"m56-a",device:"A",workflow:"xhs_note_review",title:"状态竞态甲",status:"running",state:"running",can_stop:true,detail_available:false},{run_id:"m56-b",device:"B",workflow:"douyin_review",title:"状态竞态乙",status:"running",state:"running",can_stop:true,detail_available:false}];
+  await go();await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await waitFor(available(btn("停止")),"A running stop");
+  const lateStatus=holdStatus=heldResponse();await waitHeld(lateStatus);
+  await click(btn("停止"));await waitFor(contains("正在停止"),"A stop acknowledgement");
+  assert.deepEqual(last("remote-stop"),{run_id:"m56-a",device:"A"});
+  lateStatus.release();await sleep(400);
+  assert.equal(await ev(available(btn("停止"))),false,"old GET must not reenable acknowledged stop");
+  assert.equal(await ev(`(${btn("正在停止")}).disabled`),true);
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await waitFor(available(btn("停止")),"B remains independent");
+  active=[];
+  record("停止回执不被旧状态覆盖，乙设备任务不受影响");
+
+  const hardwareWrites=requests.length;
+  phones=phones.map(p=>({...p,input_mode:p.alias==="A"?"hardware":"adb_compat",hardware_ready:false,hardware_lab:p.alias==="A"?{scope:"neutral_lab_only",production_ready:false,stages:{relative_pointer:"movement_observed_strict_pending"}}:null,status:"ready"}));
+  await go();await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await waitFor(contains("硬件待验证"),"hardware mode pending");
+  await open("高级菜单");await open("硬件能力");await waitFor(contains("触摸、中文输入、系统解锁尚未认证"),"hardware capability gate shown");
+  await waitFor(contains("实验室样本，不代表这台手机已通过认证"),"lab scope is not device certification");
+  await waitFor(contains("相对鼠标：已观察真实移动，严格回执待验证"),"real observation still lacks strict receipt");
+  await waitFor("Array.from(document.querySelectorAll('.simple-app')).length===3&&Array.from(document.querySelectorAll('.simple-app')).every(e=>e.disabled)","hardware cannot start tasks");
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await waitFor(contains("ADB 兼容"),"explicit compatible device");
+  await waitFor("Array.from(document.querySelectorAll('.simple-app')).length===3&&Array.from(document.querySelectorAll('.simple-app')).every(e=>!e.disabled)","compatible device remains runnable");
+  assert.equal(requests.length,hardwareWrites,"mode display and device selection must not submit");
+  for(const platform of ["xhs","douyin"]){
+    await go(platform);await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+    await waitFor(contains("硬件输入尚未认证"),"direct platform hardware status");
+    assert.equal(await ev(`(${btn("开始搜索")}).disabled`),true);
+    await click(btn("查看私信授权"));
+    await waitFor(contains("查看或撤销授权"),"local authorization remains accessible");
+    await open("联系人设置");await fill(label("联系人昵称","input"),"硬件待认证测试");
+    await open(platform==="xhs"?"原生评论通知（只读）":"原生互动通知（只读）");
+    for(const title of ["回复未读（一次）","绑定并授权回复","查看原生通知"])
+      assert.equal(await ev(`(${btn(title)}).disabled`),true);
+    assert.equal(requests.length,hardwareWrites,"direct route and local view must not execute");
+    await open("高级菜单");await open("历史记录与导出");
+    await waitFor(available(btn("查看历史结果")),"local history remains accessible");
+    if(platform==="xhs"){
+      await waitFor(available(row("模拟普通联系人","撤销授权")),"local authorization revoke stays available");
+    }
+  }
+  record("直达抖音和小红书：硬件不认证禁止新动作、保留本地私信授权");
+
+  record("硬件待认证禁用任务、选另一台明确兼容设备、零提交");
   assert.deepEqual(unexpected,[],"unexpected API calls");assert.deepEqual(runtimeErrors,[],"runtime exceptions");
   console.log("COMPLETE",passed.length,"scenarios",requests.length,"fixture-only mutations",JSON.stringify(passed));
 }catch(e){console.error(e);console.error("PASSED",JSON.stringify(passed));console.error("UNEXPECTED",JSON.stringify(unexpected));console.error("LAST REQUESTS",JSON.stringify(requests.slice(-10)));process.exitCode=1;}

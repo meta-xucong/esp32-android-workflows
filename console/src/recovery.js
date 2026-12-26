@@ -38,8 +38,9 @@ export function recovery(data, devices = []) {
         return {title, hint:[progress, "可以离开这个页面，稍后回来查看"].filter(Boolean).join("。")};
     }
     if (status === "interrupted") {
-        return {title: interruptions[reason] || "任务已停止", resume: available,
-            hint:(saved || (data.form ? "已保留任务设置，还没有采集结果" : "暂时没有采集结果")) + (available ? "。接着完成时会沿用原来的设置。" : "。请先连接原来的手机。")};
+        const historicalReady=data.history_resume_ready===true;
+        return {title: interruptions[reason] || "任务已停止", resume: available&&historicalReady,
+            hint:(saved || (data.form ? "已保留任务设置，还没有采集结果" : "暂时没有采集结果")) + (!historicalReady ? "。原任务配置无法核对，请新建读取任务。" : available ? "。接着完成时会沿用原来的设置。" : "。请先连接原来的手机。")};
     }
     if (status === "failed" || (reason && interruptions[reason])) {
         return {title: interruptions[reason] || "这次任务没做完", hint: saved || (data.form ? "还没采到内容，可以修改设置再试。" : "可以查看下方记录了解进度。")};

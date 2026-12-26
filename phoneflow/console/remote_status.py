@@ -79,15 +79,18 @@ def stop(app,body):
         raise RequestError('请选择正在运行的原任务。')
     current=next((r for r in view(app)['active'] if r['run_id']==rid and r['device']==alias and r['can_stop']),None)
     if not current:raise RequestError('任务已结束或尚未开始，请刷新状态。')
-    if current["workflow"]=="mobile_ai_service":
-        from .mobile_service import change
-        change(app,{"device":alias,"enabled":False})
-        return {"run_id":rid,"status":"stop_requested"}
-    if current["workflow"]=="wechat_ai_service":
-        from .wechat_service import change
-        change(app,{"device":alias,"op":"enable","enabled":False})
-        return {"run_id":rid,"status":"stop_requested"}
-    if current['workflow'].endswith('_private_once'):
+    if current["workflow"] in {"mobile_ai_service","wechat_ai_service"}:
+        from ..assistant.scheduler import Scheduler
+        unified=current["workflow"]=="mobile_ai_service"
+        with app.lock:
+            stopped=Scheduler(app.work).cancel_managed_service(rid,alias,unified=unified)
+            if stopped and hasattr(app,"session_unlocks"):app.session_unlocks.revoke(rid)
+        return {"run_id":rid,"status":"stop_requested" if stopped else "too_late"}
+    # All three social job kinds are in-memory workers registered in app.busy,
+    # not runs in the task store. Route the same exact live device/run to the
+    # worker cancellation Event advertised by view(), including read-only jobs.
+    if current['workflow'] in {f'{platform}_{kind}' for platform in ('xhs','douyin')
+                               for kind in ('private_once','notice','image_preview')}:
         from .social_private import stop as social_stop
         return social_stop(app,rid,alias)
     out=tasks.stop(app.work,rid,device=alias)

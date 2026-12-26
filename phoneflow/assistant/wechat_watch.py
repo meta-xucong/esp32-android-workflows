@@ -3,6 +3,7 @@ from pathlib import Path
 from datetime import datetime,UTC
 import json,time
 from . import model,records,knowledge,wechat_reply,reply_context,reply_engine
+from ..device.hardware_binding import plan_control_scope
 
 class Stop:
     def __init__(self,current,deadline):self.current=current;self.deadline=deadline
@@ -37,6 +38,7 @@ def make_spec(work,config,alias,scope,auto=None,*,customer_service=False,agent_m
     spec={"kind":"wechat","task":None,"name":"微信客服值守（仅拟稿）","mode":"adb","device":alias,
           "identity":device,"account":account,"names":list(names),"config":str(Path(config).resolve()),
           "knowledge_scope":scope,"reply_profile":snapshot["profile_name"],"reply_binding":snapshot}
+    spec.update(plan_control_scope(settings))
     spec["resolved_reply_profile"]=snapshot["profile_name"]
     if customer_service:spec["customer_service"]=True
     if agent_mode:spec["agent_mode"]=True
@@ -67,6 +69,10 @@ def make_spec(work,config,alias,scope,auto=None,*,customer_service=False,agent_m
 
 def unchanged(work,spec):
     settings,serial,service,device,account,names=binding(work,spec["config"],spec["device"])
+    from .scheduler import ScopeChanged
+    try:control_scope=plan_control_scope(settings)
+    except ValueError as exc:raise ScopeChanged("手机控制模式不可用") from exc
+    if control_scope.get("input_control")!=spec.get("input_control"):raise ScopeChanged("手机控制模式已变化，请重新建立计划")
     if spec.get("customer_service"):
         from ..adapters import wechat_inbox as wx
         names=wx.service_scope(work,device,account,settings.get("apps",{}).get("wechat",{}))
