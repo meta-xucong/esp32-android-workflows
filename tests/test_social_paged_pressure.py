@@ -207,9 +207,12 @@ with patch.object(ownership,'authority_path',return_value=root/'authority.sqlite
                 hidden=phone.children[10];phone.hidden.add(hidden.name)
                 for h in phone.children:h.unread=0
                 result=once.run(app,platform,'lab',send=True)
-                self.assertEqual(result['status'],'no_unread')
+                # No unread is observed, but a hidden authorized contact's
+                # unread state cannot be inferred from this bounded scan.
+                self.assertEqual(result['status'],'partial')
                 self.assertEqual(result['coverage'],'bounded_visible')
                 self.assertEqual(result['unseen_contacts'],1)
+                self.assertEqual(result['remaining_unseen'],0)
                 self.assertLessEqual(phone.swipes,once.MAX_INBOX_SWIPES)
                 self.assertEqual(phone.sends,0)
 

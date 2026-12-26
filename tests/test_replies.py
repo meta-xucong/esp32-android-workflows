@@ -67,6 +67,7 @@ class ReplyTests(unittest.TestCase):
         args = self.prepare.call_args.kwargs
         self.assertEqual(args["target"]["ref"], REQUEST["target_ref"])
         self.assertEqual(args["comment_ref"]["id"], REQUEST["comment_ref"])
+        self.assertEqual(args["comment_ref"]["screen"],1)
         self.assertEqual(args["text"], DRAFT["text"])
         self.tap.assert_called_once_with()
         self.assertEqual(self.count(), 1)
@@ -74,6 +75,33 @@ class ReplyTests(unittest.TestCase):
             data = "\n".join(store.db.iterdump())
             self.assertNotIn(DRAFT["text"], data)
             self.assertNotIn(json.dumps(DRAFT["text"])[1:-1], data)
+
+    def test_saved_source_preserves_thread_scope_and_rejects_read_only_or_orphan(self):
+        event={"platform":"xhs","target_ref":"p","comment_ref":"c"}
+        post={"platform":"xhs","ref":"p","title":"synthetic","author_name":"author","keyword":"test","search_screens":1}
+        row={"platform":"xhs","post_ref":"p","id":"c","text":"comment","depth":1,"thread_ref":"root","commenter_name":"person"}
+        db=Mock()
+        def output(r):
+            db.execute.return_value=[(json.dumps({"notes":[{**post,"comments":[r]}]}),)]
+        output(row)
+        _,args=replies.address(db,"run",event,{},"adb")
+        self.assertEqual(args["comment_ref"]["thread_ref"],"root")
+        for change in ({"thread_ref":None},{"post_ref":"different"},{"read_scope":"visible_compose_threads"},
+                       {"thread_ref":"c"},{"depth":True},{"screen":False}):
+            output({**row,**change})
+            with self.subTest(change=change), self.assertRaises(TargetUnavailable):
+                replies.address(db,"run",event,{},"adb")
+
+    def test_legacy_pending_route_with_stripped_scope_cannot_launch(self):
+        self.ask()
+        with open_store(self.root) as store, store.db:
+            args=json.loads(store.db.execute("SELECT args FROM reply_routes WHERE request_id=?",(RID,)).fetchone()[0])
+            args["comment_ref"]={k:args["comment_ref"][k] for k in ("id","text")}
+            store.db.execute("UPDATE reply_routes SET args=? WHERE request_id=?",(json.dumps(args,sort_keys=True),RID))
+        with patch("phoneflow.entry.launch") as launch, self.assertRaises(PermissionError):
+            replies.ready(self.root,DRAFT)
+        launch.assert_not_called()
+        self.assertEqual(self.count(),0)
 
     def test_same_comment_id_on_two_platforms_stays_bound_to_original_post(self):
         self.ask()

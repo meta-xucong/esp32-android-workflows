@@ -116,6 +116,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             if action=="ai-settings":
                 from .ai_settings import view
                 return self.result(view(app,qs))
+            if action=="social-local-audio-status":
+                from .. import local_audio_review
+                return self.result(local_audio_review.status(app,qs))
             if action=="social-private":
                 from .social_private import view
                 return self.result(view(app,qs))
@@ -179,12 +182,15 @@ class LocalHandler(BaseHTTPRequestHandler):
             # Human-reviewed Chinese excerpts may use three UTF-8 bytes per
             # character. Only the three explicit, bounded text forms need a
             # larger request envelope; their own schema/length checks apply.
-            body_limit=9*1024*1024 if action=="knowledge" else 64*1024 if action in {"social-private-preview","social-notification-associate","social-notification-draft"} else MAX_BODY
+            body_limit=12*1024*1024 if action=="social-local-audio-start" else 9*1024*1024 if action=="knowledge" else 64*1024 if action in {"social-private-preview","social-notification-associate","social-notification-draft"} else MAX_BODY
             if not 0 < length <= body_limit or self.headers.get_content_type() != "application/json":
                 return self.reject("请求过大或格式不正确。",400)
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise RequestError("请填写任务表单。")
+            if action in {"social-local-audio-start","social-local-audio-cancel"}:
+                from .. import local_audio_review
+                return self.result(local_audio_review.start(app,body) if action.endswith("-start") else local_audio_review.status(app,body,cancel=True))
             if action in {"social-private-bind","social-private-once","social-private-revoke","social-private-hold","social-private-resolve","social-private-notice","social-private-preview"}:
                 from . import social_private
                 if action=="social-private-revoke":return self.result(social_private.revoke(app,body))

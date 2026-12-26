@@ -178,8 +178,14 @@ def explicit_attachment(row,actor):
     if actor=='customer' and kind=='image' and '表情' not in desc:
         # The generic bounds reader may normalize negative coordinates.
         # An image leaving the visible window must never become a valid crop.
+        parents={child:parent for parent in row.iter() for child in parent}
+        def visible_image(n):
+            while n is not None:
+                if n.get('visible-to-user')=='false':return False
+                n=parents.get(n)
+            return True
         boxes={tuple(bounds(n)) for n in row.iter('node') if cls(n)=='ImageView'
-               and n.get('content-desc','').strip()==desc and valid_box(row) and valid_box(n)
+               and n.get('content-desc','').strip()==desc and valid_box(row) and valid_box(n) and visible_image(n)
                and bounds(n)[2]-bounds(n)[0]>=64 and bounds(n)[3]-bounds(n)[1]>=64
                and bounds(row)[0]<=bounds(n)[0]<bounds(n)[2]<=bounds(row)[2]
                and bounds(row)[1]<=bounds(n)[1]<bounds(n)[3]<=bounds(row)[3]}
@@ -251,9 +257,18 @@ def observed_rows(root,recipient,spec):
     view=chat_view(root,recipient,spec)
     if view is None:raise TargetUnavailable
     container,editor,w,h=view;out=[]
+    parents={child:parent for parent in root.iter() for child in parent}
     for row in container.findall('node'):
         item=dy_row(row,recipient,w) if spec==DOUYIN else xhs_row(row,w)
         if item is None:item=dict(actor='unknown',kind='unreadable')
+        # Preserve the attachment label for manual review, but do not crop
+        # an image belonging to a cached or explicitly hidden row/container.
+        if 'preview_rect' in item:
+            current=row
+            while current is not None:
+                if current.get('visible-to-user')=='false':
+                    item.pop('preview_rect');break
+                current=parents.get(current)
         if 'point' in item and not (bounds(container)[1]<item['point'][1]<bounds(container)[3]):item.pop('point')
         out.append(item)
     return out,editor

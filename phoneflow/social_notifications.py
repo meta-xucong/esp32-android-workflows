@@ -10,11 +10,30 @@ from .adapters import social_identity as native
 from .adapters.forward import option
 from .device.views import label,centre,size,bounds
 from .publishing import TargetUnavailable,unique
+import re
 
 ACTIVITY={
     'xhs':b'com.xingin.im.ui.message.msgcenter.MsgCenterActivity',
     'douyin':b'com.ss.android.ugc.aweme.socialnotice.view.activity.IntegratedInteractionActivity',
 }
+
+
+def visible_rect(node,parents,w,h,container=None,*,allow_clipped=False):
+    """Require positive native visibility; clipped rows cannot expose text."""
+    match=re.fullmatch(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',node.get('bounds',''))
+    if not match:return None
+    l,t,r,b=map(int,match.groups())
+    if not (l<r and t<b):return None
+    current=node
+    while current is not None:
+        if current.get('visible-to-user')=='false':return None
+        current=parents.get(current)
+    x1,y1,x2,y2=container or (0,0,w,h)
+    if allow_clipped:
+        l,t,r,b=max(x1,l),max(y1,t),min(x2,r),min(y2,b)
+        if l>=r or t>=b:return None
+    elif not (x1<=l<r<=x2 and y1<=t<b<=y2):return None
+    return l,t,r,b
 
 def entry_point(tree,platform):
     spec=native.SPECS[platform];w,h=size(tree);nodes=native.nodes(tree,platform)
@@ -35,9 +54,10 @@ def entry_point(tree,platform):
 
 def classify(tree,platform,component):
     if platform not in ACTIVITY or component[1]!=ACTIVITY[platform]:raise TargetUnavailable
-    spec=native.SPECS[platform];w,h=size(tree);nodes=native.nodes(tree,platform)
+    spec=native.SPECS[platform];w,h=size(tree);parents={c:n for n in tree.iter() for c in n}
+    nodes=[n for n in native.nodes(tree,platform) if visible_rect(n,parents,w,h)]
     # Do not navigate or read a foreground composer or unrelated activity.
-    if any(n.get('class','').endswith('EditText') for n in nodes):raise TargetUnavailable
+    if any(n.get('class','').endswith('EditText') for n in native.nodes(tree,platform)):raise TargetUnavailable
     header='收到的评论和@' if platform=='xhs' else '互动消息'
     unique(n for n in nodes if label(n)==header and centre(n)[1]<.14*h)
     if platform=='xhs':
@@ -55,10 +75,12 @@ def classify(tree,platform,component):
     # loading, or nonempty variants remain manual review. No inferred count.
     empty_labels={header,'返回','新关注我的','暂无消息，多发笔记可以收获评论～',
                   '你还没有收到互动消息','赶快去和朋友互动起来吧'}
-    if any(n.get('class','').endswith(('RecyclerView','ListView')) and
-           any(label(c) and label(c) not in empty_labels and c.get('package')==spec.package
-               for c in n.iter('node') if c is not n)
-           for n in nodes):confirmed=False
+    for n in tree.iter('node'):
+        if n.get('package')!=spec.package or not n.get('class','').endswith(('RecyclerView','ListView')):continue
+        pool_visible=visible_rect(n,parents,w,h,allow_clipped=True)
+        if pool_visible and any(label(c) and label(c) not in empty_labels and c.get('package')==spec.package
+                and visible_rect(c,parents,w,h,pool_visible,allow_clipped=True)
+                for c in n.iter('node') if c is not n):confirmed=False
     result={'status':'empty' if confirmed else 'needs_review',
             'scope':'native_comments_mentions' if platform=='xhs' else 'native_interactions',
             'count':0 if confirmed else None,
@@ -70,10 +92,13 @@ def classify(tree,platform,component):
         pools=[n for n in nodes if n.get('class','').endswith(('RecyclerView','ListView'))
                and bounds(n)[0]<.15*w and bounds(n)[2]>.85*w and bounds(n)[1]>.06*h]
         if len(pools)==1:
+            pool_rect=visible_rect(pools[0],parents,w,h)
             for row in pools[0].findall('node'):
+                row_rect=visible_rect(row,parents,w,h,pool_rect)
+                if not row_rect:continue
                 values=list(dict.fromkeys(label(c).strip()[:240] for c in row.iter('node')
                     if c.get('package')==spec.package and c.get('class','').endswith('TextView')
-                    and len(bounds(c))==4 and label(c).strip() and label(c) not in empty_labels))
+                    and visible_rect(c,parents,w,h,row_rect) and label(c).strip() and label(c) not in empty_labels))
                 if values:preview.append(' · '.join(values)[:480])
                 if len(preview)>=10:break
         result['visible_preview']=preview
@@ -100,7 +125,8 @@ def scan(app,platform,alias,*,stop=None,expected_binding=None,progress=lambda _:
         # Only return from the positively identified notification page; never
         # Back through an unknown modal or editor.
         phone.guard_call(force=True)
-        if phone.focused_component(spec.package)!=component:raise TargetUnavailable
+        latest=phone.layout()
+        if phone.focused_component(spec.package)!=component or classify(latest,platform,component)!=report:raise TargetUnavailable
         phone.key('BACK');phone.pause(.6);native.require_ready(phone,platform)
         returned=phone.layout()
         if names:once.inbox_rows(returned,names,spec)

@@ -25,6 +25,7 @@ GAPS = {
     "author_id_unavailable": "主页未读取到公开账号",
     "not_read": "本篇未完成读取",
     "no_visible_text": "本次未采到可见评论文字",
+    "thread_layout_unverified": "楼中楼完整范围未验证，尚未采全",
 }
 
 
@@ -51,6 +52,9 @@ def render(notes):
         parts.append(f"""<section><details open><summary>{rank:02}　{text(note.get('title'))}</summary>
 <aside>来源　{text(note.get('platform'))}　 · 　博主　{text(note.get('author_name'))}　 · 　公开账号　{text(note.get('author_ref'))}<br>
 点赞 {text(note.get('likes'))}　 · 　页面评论数 {text(note.get('comments_total'))}　 · 　采集文字 {len(rows)} 条</aside>""")
+        if note.get("comment_scope") in {"visible_top_level", "visible_compose_threads"}:
+            from .comment_sampling import stop_label
+            parts.append("<aside>" + text(stop_label(note, len(rows))) + "</aside>")
         if note.get("gaps"):
             parts.append("<em>" + "，".join(text(GAPS.get(g, g)) for g in note["gaps"]) + "</em>")
         if rows:

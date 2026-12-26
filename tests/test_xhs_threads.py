@@ -54,6 +54,45 @@ class ThreadTests(unittest.TestCase):
             if cap:
                 phone.tap.assert_called_with(389, 1160)
 
+    def test_unknown_visible_block_breaks_root_and_never_links_orphan_chain(self):
+        unknown='<node><node text="未知的新布局"/></node>'
+        panel=tree(entry("甲","根评论"), unknown, entry("乙","同意",True),
+                   entry("丙","回复 乙：可以",True), FOLD)
+        rows,folds=discussion(panel,"p")
+        self.assertEqual(len(rows),3)
+        for row in rows[1:]:
+            self.assertIsNone(row["thread_ref"]);self.assertIsNone(row["parent_id"])
+        self.assertEqual(folds,[])
+
+    def test_duplicate_root_or_ambiguous_footer_not_a_fold_parent(self):
+        rows,folds=discussion(tree(entry("甲","相同"),entry("甲","相同"),FOLD),"p")
+        self.assertEqual(folds,[])
+        bad=entry("乙","正文 回复")
+        self.assertEqual(discussion(tree(entry("甲","正常"),bad,FOLD),"p")[1],[])
+
+    def test_nested_recycler_owners_do_not_duplicate_or_attach_orphan(self):
+        inner='<node><node class="RecyclerView">'+entry("乙","孤立回复",True)+'</node></node>'
+        panel=tree(entry("甲","根评论"),inner,FOLD)
+        rows,folds=discussion(panel,"p")
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[1]["depth"],1)
+        self.assertIsNone(rows[1]["thread_ref"]);self.assertIsNone(rows[1]["parent_id"])
+        self.assertEqual(folds,[])
+
+    def test_orphan_public_reply_never_prepares_editor(self):
+        from phoneflow.adapters.composer import Composer
+        from phoneflow.publishing import TargetUnavailable
+        target={"platform":"xhs","ref":"p"}
+        c=Composer(Mock(),"xhs","com.xingin.xhs",None)
+        c.prepare=Mock()
+        for row in ({"id":"r","text":"body","depth":1,"thread_ref":None},
+                    {"id":"r","text":"body","depth":0,"thread_ref":None},
+                    {"id":"r","text":"body","post_ref":"other"},
+                    {"id":"r","text":"body","read_scope":"visible_top_level"}):
+            with self.subTest(row=row), self.assertRaises(TargetUnavailable):
+                c.reply(None,target=target,text="test",comment_ref=row)
+        c.prepare.assert_not_called()
+
     def test_same_short_reply_in_two_threads_is_not_lost(self):
         rows, _ = discussion(tree(entry("甲", "一"), entry("丙", "是", True),
                                   entry("乙", "二"), entry("丙", "是", True)), "p")

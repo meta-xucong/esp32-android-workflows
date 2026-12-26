@@ -52,7 +52,7 @@ def _matches(db, obj):
            AND s.action IN (SELECT value FROM json_each(?))
            AND s.status IN ('completed','reading','deferred') AND s.output IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM steps p WHERE p.run_id=r.run_id AND p.action LIKE 'wechat.%')
-         GROUP BY r.rowid ORDER BY r.created_at DESC,r.rowid DESC"""
+         GROUP BY r.rowid ORDER BY r.rowid DESC"""
     presets = [key for key in presets_for("skill") if not key.startswith(("wechat_", "open_"))]
     actions = [platform + ".search" for platform in SOURCES]
     for row in db.execute(sql, (device, device, json.dumps(presets), json.dumps(actions))):

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from uuid import uuid4
 from .adapters.social_private_view import DOUYIN, XHS
 from .adapters.social_private_native import observed_rows, editor_busy
 from .device import screen
@@ -27,8 +28,14 @@ def state(work,write=False):
     with closing(sqlite3.connect(path/'social-media-pending.sqlite3',timeout=3)) as db:
         db.row_factory=sqlite3.Row
         db.execute("""CREATE TABLE IF NOT EXISTS pending(platform TEXT,device TEXT,account TEXT,conversation TEXT,
-                    status TEXT NOT NULL,unread INTEGER,source TEXT,evidence TEXT,updated TEXT NOT NULL,
+                    status TEXT NOT NULL,unread INTEGER,source TEXT,evidence TEXT,updated TEXT NOT NULL,review_epoch TEXT,
                     PRIMARY KEY(platform,device,account,conversation))""")
+        if "review_epoch" not in {row[1] for row in db.execute("PRAGMA table_info(pending)")}:
+            db.execute("BEGIN IMMEDIATE")
+            if "review_epoch" not in {row[1] for row in db.execute("PRAGMA table_info(pending)")}:
+                db.execute("ALTER TABLE pending ADD COLUMN review_epoch TEXT")
+                db.execute("UPDATE pending SET review_epoch=lower(hex(randomblob(16))) WHERE status='media_review'")
+            db.commit()
         with db:
             if write:db.execute('BEGIN IMMEDIATE')
             yield db
@@ -39,7 +46,7 @@ def remember_unread(work,scope,unread,*,identity_verified):
     key=scope_key(scope)
     if identity_verified is not True or type(unread) is not int or unread<1:raise TargetUnavailable
     with state(work,True) as db:
-        db.execute("""INSERT INTO pending VALUES(?,?,?,?,?,?,NULL,NULL,?)
+        db.execute("""INSERT INTO pending(platform,device,account,conversation,status,unread,source,evidence,updated) VALUES(?,?,?,?,?,?,NULL,NULL,?)
                     ON CONFLICT(platform,device,account,conversation) DO UPDATE SET
                     status='pending',unread=excluded.unread,
                     source=CASE WHEN pending.status IN ('confirmed','manual_handled','manual_closed') THEN pending.source ELSE NULL END,
@@ -70,12 +77,53 @@ def pending_snapshot(work,scopes):
 
 
 def mark(work,scope,status,source=None,evidence=None):
-    if status not in {'pending','reading','understood','needs_review','submitting','submitted','unknown','confirmed','manual_handled','manual_closed','media_review','revoked'}:raise ValueError('invalid state')
+    if status not in {'pending','reading','understood','needs_review','submitting','submitted','unknown','confirmed','manual_handled','manual_closed','media_review'}:raise ValueError('invalid state')
     with state(work,True) as db:
-        count=db.execute("""UPDATE pending SET status=?,source=?,evidence=?,updated=?
-                    WHERE platform=? AND device=? AND account=? AND conversation=?""",
-                    (status,source,evidence,timestamp(),*scope_key(scope))).rowcount
+        # Stale drafting/reading work can't erase a receipt or revive revoked
+        # work. A genuinely new unread turn enters via remember_unread.
+        local=status in {'pending','reading','understood','needs_review','media_review','submitting'}
+        allowed=(" AND status NOT IN ('submitting','submitted','unknown','confirmed','manual_handled','manual_closed','revoked')"
+                 if local else " AND status<>'revoked'")
+        count=db.execute("""UPDATE pending SET status=?,source=?,evidence=?,updated=?,review_epoch=?
+                    WHERE platform=? AND device=? AND account=? AND conversation=?"""+allowed,
+                    (status,source,evidence,timestamp(),uuid4().hex if status=='media_review' else None,*scope_key(scope))).rowcount
         if count!=1:raise TargetUnavailable
+
+
+def revoke_pending(work,scope):
+    """Atomically revoke only unfinished local work, never a send receipt."""
+    with state(work,True) as db:
+        return db.execute("""UPDATE pending SET status='revoked',updated=?
+            WHERE platform=? AND device=? AND account=? AND conversation=?
+            AND status IN ('pending','reading','understood','needs_review','media_review')""",
+            (timestamp(),*scope_key(scope))).rowcount
+
+
+def review_followup(work,scope,expected,evidence):
+    """Update just the held review's follow-up metadata; never transition its ledger."""
+    if expected.get('status')!='media_review' or not isinstance(evidence,dict):raise TargetUnavailable
+    fields={'followup_pending','followup_source','followup_anchor','followup_draft','followup_agent_preview','followup_direct_preview'}
+    try:old=json.loads(expected['evidence'])
+    except (KeyError,TypeError,ValueError):raise TargetUnavailable from None
+    if (not isinstance(old,dict) or {k:v for k,v in old.items() if k not in fields}!={k:v for k,v in evidence.items() if k not in fields}
+            or type(evidence.get('followup_pending')) is not bool
+            or 'followup_source' in evidence and not isinstance(evidence['followup_source'],str)
+            or 'followup_draft' in evidence and (not isinstance(evidence['followup_draft'],str) or not 0<len(evidence['followup_draft'])<=500)
+            or any(k in evidence and not isinstance(evidence[k],dict) for k in ('followup_agent_preview','followup_direct_preview'))):
+        raise TargetUnavailable
+    if evidence.get('followup_source')!=old.get('followup_source'):
+        from .social_private_once import appended_review_text
+        from .social_followup_receipts import canonical
+        anchor=old.get('followup_source') or expected.get('source')
+        if evidence.get('followup_anchor')!=anchor or not appended_review_text(anchor,canonical(evidence.get('followup_source'))):raise TargetUnavailable
+    elif evidence.get('followup_anchor')!=old.get('followup_anchor'):raise TargetUnavailable
+    raw=json.dumps(evidence,ensure_ascii=False)
+    with state(work,True) as db:
+        changed=db.execute("UPDATE pending SET evidence=?,updated=? WHERE platform=? AND device=? AND account=? AND conversation=? "
+            "AND status='media_review' AND source IS ? AND evidence IS ? AND review_epoch IS ?",
+            (raw,timestamp(),*scope_key(scope),expected['source'],expected['evidence'],expected.get('review_epoch'))).rowcount
+        if changed!=1:raise TargetUnavailable
+    return {**expected,'evidence':raw}
 
 
 def save_agent_preview(work,scope,expected,source,evidence):
@@ -303,27 +351,40 @@ def collect(phone,platform,selected,understand,*,sample_count=3,interval=3,read_
     else:
         delays=(timing.sampling_delays(None,sample_count,interval) if first is None else
                 timing.sampling_delays(first,sample_count,interval,available_seconds=phone.control.remaining()-20))
+        last_clock=first
+        duration=first.duration if first is not None else None
+        def check_clock(current):
+            nonlocal last_clock,duration
+            if current is None:return True
+            if duration is not None and current.duration!=duration:raise TargetUnavailable
+            duration=current.duration
+            if last_clock is not None and current.current<last_clock.current:return False
+            last_clock=current
+            return True
         for i,delay in enumerate(delays):
-            if first is not None and time.monotonic()+delay>=passive_deadline:break
+            if time.monotonic()+delay>=passive_deadline:break
             if delay:phone.pause(delay)
             phone.guard_call(force=True);phone.require_focus(spec.package)
-            current=first if i==0 else position(optional_tree()) if first is not None else None
-            if first is not None and time.monotonic()>=passive_deadline:break
-            if current is not None and current.duration!=first.duration:raise TargetUnavailable
-            prior=next((p for p in reversed(positions) if p is not None),None)
-            # A loop/backward jump means the planned later frame is no longer at
-            # the intended stage. Keep already verified samples, never follow it.
-            if current is not None and prior is not None and current.current<prior.current:break
-            if first is not None and current is None and i>=sample_count:break
-            frames.append(phone.capture(spec.package));positions.append(current)
-            if current is not None and current.current>=current.duration-1 and len(frames)>=2:break
+            before=first if i==0 else position(optional_tree())
+            if time.monotonic()>=passive_deadline or not check_clock(before):break
+            if first is not None and before is None and i>=sample_count:break
+            raw=phone.capture(spec.package)
+            phone.guard_call(force=True);phone.require_focus(spec.package)
+            after=position(optional_tree())
+            if time.monotonic()>=passive_deadline or not check_clock(after):break
+            # The native clock and screenshot are separate calls. Attribute a
+            # discrete timestamp only if both original-player observations
+            # agree. A drifting/hidden clock leaves this frame untimed.
+            current=before if before is not None and before==after else None
+            frames.append(raw);positions.append(current)
+            if after is not None and after.current>=after.duration-1 and len(frames)>=2:break
     if len(frames)<2:raise TargetUnavailable
     native=optional_tree()
     # The callback must verify EACH frame against the original title/author,
     # not merely describe the currently playing recommendation.
     source={'title':selected.title,'author':selected.author,'kind_hint':selected.kind,'frames':frames,'native_tree':native}
     timeline=timing.timeline_evidence(positions,len(frames))
-    if timeline.get('time_coverage')=='timed_samples':
+    if timeline.get('time_coverage') in {'timed_samples','partial_timing'}:
         source.update(frame_positions=timeline['sample_positions_seconds'],duration_seconds=timeline['duration_seconds'])
     result=understand(source)
     evidence=validate_evidence(selected,result,platform=platform,positions=positions,capture_count=len(frames))
@@ -390,13 +451,14 @@ class MediaModel:
         import re
         import time
         from .assistant import model
-        from .video_media_evidence import MAX_FRAMES
+        from .video_media_evidence import MAX_FRAMES,MAX_DURATION_SECONDS
         if time.monotonic()>=self.deadline:raise model.ModelTimeout()
         frames=source['frames']
         if not isinstance(frames,(list,tuple)) or not 1<=len(frames)<=MAX_FRAMES:raise model.ModelInvalid('Use a bounded sequence of at most eight frames.')
         duration=source.get('duration_seconds');positions=source.get('frame_positions')
-        if positions is not None and (type(duration) is not int or duration<=0 or not isinstance(positions,(list,tuple)) or len(positions)!=len(frames)
-            or any(type(p) is not int or not 0<=p<=duration for p in positions) or list(positions)!=sorted(positions)):
+        if positions is not None and (type(duration) is not int or not 0<duration<=MAX_DURATION_SECONDS or not isinstance(positions,(list,tuple)) or len(positions)!=len(frames)
+            or any(p is not None and (type(p) is not int or not 0<=p<=duration) for p in positions)
+            or not any(p is not None for p in positions) or [p for p in positions if p is not None]!=sorted(p for p in positions if p is not None)):
             raise model.ModelInvalid('Invalid local media timing metadata.')
         try:
             if self.encode is None:
@@ -425,7 +487,7 @@ class MediaModel:
                               'verify_only':bool(source.get('verify_only')),
                               **({'playback_position_seconds':positions[index],'video_duration_seconds':duration} if positions is not None else {})}
                              for i,index in enumerate(indices,1)],
-                    'rule':'Independently verify the visible author and title and report concrete scene or visible subtitle for each frame. A failed match is not evidence. These are screenshots only, not audio or continuous playback. Do not assert speech, events between samples, or complete coverage.'}
+                    'rule':'Independently verify the visible author and title and report concrete scene or visible subtitle for each frame. A failed match is not evidence. These are screenshots only, not audio or continuous playback. A null position means unknown timing; never infer its exact time. Do not assert speech, events between samples, or complete coverage.'}
         def size(batch):
             return len(json.dumps(request(batch),ensure_ascii=False).encode('utf-8'))
         batches=[];batch=[]
@@ -546,6 +608,8 @@ def dispatch_reply(work,scope,phone,binding,selected,grant,*,verify_identity,res
     from .ownership import Fence
     from .publishing import Permit
     platform,device,account,ref=scope_key(scope)
+    from . import social_followup_receipts as child
+    if child.active(work,scope) is not None:raise TargetUnavailable
     if not binding.get('stable') or binding.get('device_id')!=device or not isinstance(grant,Permit) or not callable(verify_identity):raise TargetUnavailable
     if not isinstance(grant.args,dict):raise TargetUnavailable
     text=grant.args.get('text')
@@ -557,6 +621,7 @@ def dispatch_reply(work,scope,phone,binding,selected,grant,*,verify_identity,res
     fence=Fence(work,binding,grant)
     if not fence.available():raise TargetUnavailable
     def identity(tree):
+        if child.active(work,scope) is not None:return None
         return ref if verify_identity(tree)==(account,ref) else None
     if evidence.get('prepared_text') not in (None,text) or resume_draft and evidence.get('prepared_text')!=text:raise TargetUnavailable
     if prepared_context is not None:

@@ -417,6 +417,7 @@ class NativeJointTests(unittest.TestCase):
                         self.assertEqual(sch.get(plan["id"])["last"]["used_calls"],len(calls))
                         self.assertEqual(len(dismissals),int(variant!="reference"));self.assertEqual(phone.sends,0)
                         paired[variant]=(evidence["agent_preview"]["text"],len(calls))
+                self.assertEqual(set(paired),{"reference","known","novel"} if platform=="xhs" else {"reference","novel"},"each separate native fixture must produce its own receipt")
                 if platform=="xhs":self.assertEqual(paired["reference"],paired["known"])
                 self.assertEqual(paired["reference"][0],paired["novel"][0])
                 self.assertEqual(paired["novel"][1],paired["reference"][1]+1)

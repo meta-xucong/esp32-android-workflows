@@ -343,8 +343,8 @@ def confirmed_draft_request(platform,source,supplied,profile):
     }
 
 
-def draft_confirmed_attachments(app,platform,alias,account,contact,supplied,*,expected_source=None,stop=None,expected_binding=None,progress=lambda _:None):
-    """Draft once from human-read material on the currently matched conversation."""
+def draft_confirmed_attachments(app,platform,alias,account,contact,supplied,*,expected_source=None,stop=None,expected_binding=None,progress=lambda _:None,machine_job=None):
+    """Draft only from operator material or an exact local machine receipt."""
     if platform not in native.SPECS:raise TargetUnavailable
     spec=native.SPECS[platform]
     with once.session(app,alias,stop,expected_binding=expected_binding) as (phone,binding,lease):
@@ -353,6 +353,16 @@ def draft_confirmed_attachments(app,platform,alias,account,contact,supplied,*,ex
         if not pending or pending['status']!='media_review' or not pending.get('source'):raise TargetUnavailable
         ref=review_ref(pending['source'],item.scope,pending.get('updated'))
         if ref is None or type(expected_source) is not str or expected_source!=ref:raise TargetUnavailable
+        if machine_job is not None:
+            from . import local_audio_review
+            machine_scope={'device':alias,'platform':platform,'account':account,'contact':contact,'id':machine_job}
+            def verify_machine():
+                value=local_audio_review.status(app,machine_scope)
+                if value['state']!='completed' or not value['result']:raise TargetUnavailable
+                return value
+            machine=verify_machine()
+            supplied=[{'number':machine['number'],'kind':machine['kind'],'source':MANUAL_SOURCES[machine['kind']],
+                       'text':machine['result'],'confirmed':True}]
         source,start,known,unresolved=confirmed_attachment_evidence(pending['source'],supplied)
         cfg=model.load_settings(app.work);model.require_social_private(cfg)
         progress('核对人工提供材料的原会话')
@@ -371,6 +381,19 @@ def draft_confirmed_attachments(app,platform,alias,account,contact,supplied,*,ex
         snapshot=reply_context.resolve(app.work,settings)
         profile=snapshot['profile']
         request=confirmed_draft_request(platform,source,supplied,profile)
+        if machine_job is not None:
+            data=request['items'][0]
+            data.pop('operator_confirmed_attachments')
+            data['local_machine_audio']=[{'number':machine['number'],'kind':machine['kind'],'text':machine['result'],
+                                          'source':'operator_bound_codex_audio' if machine.get('processor')=='codex' else 'operator_bound_local_pcm',
+                                          'coverage':'unverified_native_audio_understanding' if machine.get('processor')=='codex' else 'unverified_partial_transcript',
+                                          **({'observed_media':machine['media_evidence']} if isinstance(machine.get('media_evidence'),dict) else {})}]
+            data['coverage']='unverified_native_media_understanding' if machine.get('processor')=='codex' else 'unverified_local_machine_transcript'
+            for r in data['context']:
+                if r.get('number')==machine['number']:r['text']='（本地机器转写见附件材料，未人工校对）'
+            request.pop('social_attachment_manual_review')
+            request['social_attachment_local_audio_review']=True
+            request['goal']='依据操作者绑定的本地音轨或抽样画面机器理解及当前文字拟稿。输出可能有误，未经人工校对且不代表完整音频/视频；不得声称已读平台原音频、完整内容或确认事实。若缺少证据，返回 skip 或明确澄清。仅拟稿，不发送。'
         if len(json.dumps(request,ensure_ascii=False).encode('utf-8'))>model.MAX_INPUT-4096:raise TargetUnavailable
         def check_policy():
             try:
@@ -379,21 +402,22 @@ def draft_confirmed_attachments(app,platform,alias,account,contact,supplied,*,ex
             except (LookupError,ValueError) as exc:raise TargetUnavailable from exc
             if (model.load_settings(app.work)!=cfg or current.get('_binding')!=binding or
                 current_profile!=snapshot or not once.still_allowed(app.work,item)):raise TargetUnavailable
-        progress('根据人工确认内容拟稿')
+            if machine_job is not None and verify_machine()!=machine:raise TargetUnavailable
+        progress('依据本地机器转写拟稿' if machine_job is not None else '根据人工确认内容拟稿')
         provider=once.YieldingProvider(model.create_provider(app.work,cfg,active=lambda:not phone.control.stop.is_set()),phone,lease,check_policy)
         answer,refs=reply_engine.decide(app.work,reply_engine.prepare(request,profile),provider,time.monotonic()+min(210,phone.control.remaining()-5),snapshot['knowledge_scope'],lambda:True,lambda _:None,lambda:not phone.control.stop.is_set(),audience='private')
         check_policy()
         if media.get_pending(app.work,item.scope)!=pending:raise TargetUnavailable
         verify(phone.layout())
-        detail={'operator_confirmed_count':len(known),'unresolved_items':unresolved,
+        detail={'operator_confirmed_count':0 if machine_job is not None else len(known),'unresolved_items':unresolved,
                 'unresolved_types':list(dict.fromkeys(item['kind'] for item in unresolved)),
                 'coverage':request['items'][0]['coverage']}
         missing='；其它未读取附件仍待核对' if unresolved else ''
         if 'text' not in answer:
             once.go_inbox(phone,item)
             return {'status':'needs_review','name':item.name,**detail,
-                    'reason':'人工确认内容不足以拟稿，原待办保留'+missing+'；未发送。'}
+                    'reason':('本地机器转写不足以拟稿' if machine_job is not None else '人工确认内容不足以拟稿')+'，原待办保留'+missing+'；未发送。'}
         reply=once.reply_text(answer,item)
         once.go_inbox(phone,item)
         return {'status':'drafted','name':item.name,'text':reply,'knowledge_refs':refs,**detail,
-                'reason':f'依据操作者确认的 {len(known)} 项材料拟稿（非程序直接读取附件）'+missing+'；未发送。'}
+                'reason':('依据本地机器转写拟稿（未经人工校对）' if machine_job is not None else f'依据操作者确认的 {len(known)} 项材料拟稿（非程序直接读取附件）')+missing+'；未发送。'}

@@ -22,7 +22,7 @@ def latest(work_dir, *, device=None):
                (SELECT 1 FROM steps s WHERE s.run_id=r.run_id
                 AND (s.status='completed' OR (s.status IN ('reading','deferred') AND s.output IS NOT NULL))
                 AND (s.action LIKE '%.review' OR s.action LIKE '%.comments' OR s.action='data.research'))
-               ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1""", (device, device)).fetchone()
+               ORDER BY r.rowid DESC LIMIT 1""", (device, device)).fetchone()
         if not row:
             raise LookupError
         return row[0]
@@ -33,15 +33,18 @@ def history(work_dir, *, limit=10, status=None, gaps=False, before=None, device=
         raise ValueError("Expected 1 to 200 history entries")
     runs = []
     with open_store(work_dir) as store:
+        # Resolve the stable run-id cursor and its current local row position
+        # within the same SQLite read snapshot. The ordinal is not an identity.
+        store.db.execute("BEGIN")
         where, params = [], []
         if device is not None:
             where.append("r.device=?")
             params.append(device)
         if before is not None:
-            cursor = store.db.execute("SELECT created_at,rowid FROM runs WHERE run_id=?", (before,)).fetchone()
+            cursor = store.db.execute("SELECT rowid FROM runs WHERE run_id=?", (before,)).fetchone()
             if not cursor:
                 raise LookupError("Unknown history cursor")
-            where.append("(r.created_at,r.rowid) < (?,?)")
+            where.append("r.rowid < ?")
             params.extend(cursor)
         if status and status not in {"running", "interrupted", "stop_requested"}:
             where.append("r.status=?")
@@ -54,7 +57,7 @@ def history(work_dir, *, limit=10, status=None, gaps=False, before=None, device=
                        AND (s.status='completed' OR (s.status IN ('reading','deferred') AND s.output IS NOT NULL))
                        AND (s.action LIKE '%.review' OR s.action LIKE '%.comments'))
                FROM runs r LEFT JOIN run_control c ON c.run_id=r.run_id""" + clause +
-            " ORDER BY r.created_at DESC, r.rowid DESC", params)
+            " ORDER BY r.rowid DESC", params)
         for rid, flow, created, state, summary, alias, mode, saved in rows:
             if state == "running":
                 state = next(tasks.records(store, work_dir, rid))[0]["status"]

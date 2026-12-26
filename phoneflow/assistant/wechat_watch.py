@@ -3,6 +3,7 @@ from pathlib import Path
 from datetime import datetime,UTC
 import json,time
 from . import model,records,knowledge,wechat_reply,reply_context,reply_engine
+from ..device.hardware_binding import plan_control_scope
 
 class Stop:
     def __init__(self,current,deadline):self.current=current;self.deadline=deadline
@@ -37,6 +38,7 @@ def make_spec(work,config,alias,scope,auto=None,*,customer_service=False,agent_m
     spec={"kind":"wechat","task":None,"name":"微信客服值守（仅拟稿）","mode":"adb","device":alias,
           "identity":device,"account":account,"names":list(names),"config":str(Path(config).resolve()),
           "knowledge_scope":scope,"reply_profile":snapshot["profile_name"],"reply_binding":snapshot}
+    spec.update(plan_control_scope(settings))
     spec["resolved_reply_profile"]=snapshot["profile_name"]
     if customer_service:spec["customer_service"]=True
     if agent_mode:spec["agent_mode"]=True
@@ -67,6 +69,10 @@ def make_spec(work,config,alias,scope,auto=None,*,customer_service=False,agent_m
 
 def unchanged(work,spec):
     settings,serial,service,device,account,names=binding(work,spec["config"],spec["device"])
+    from .scheduler import ScopeChanged
+    try:control_scope=plan_control_scope(settings)
+    except ValueError as exc:raise ScopeChanged("手机控制模式不可用") from exc
+    if control_scope.get("input_control")!=spec.get("input_control"):raise ScopeChanged("手机控制模式已变化，请重新建立计划")
     if spec.get("customer_service"):
         from ..adapters import wechat_inbox as wx
         names=wx.service_scope(work,device,account,settings.get("apps",{}).get("wechat",{}))
@@ -417,6 +423,7 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
         since=sch.call_wait_since(run)
         seen_since=min(scan_started,datetime.fromtimestamp(since,UTC).isoformat(timespec="seconds")) if since is not None else scan_started
         scan_found=do_phone(sch.work,spec,stop,deadline-time.monotonic(),**({"recovery":recovery} if recovery is not None else {}))
+        if stats is not None:stats["scan_coverage"]=("unavailable" if not isinstance(scan_found,dict) else "limited" if scan_found.get("partial") else "verified")
         # The current plan's discoveries survive reading the unread badge,
         # model timeout and process restart. Do not adopt pre-plan history.
         activated=datetime.fromtimestamp(spec.get("activated_at") or spec["start"],UTC).isoformat(timespec="seconds")
@@ -531,7 +538,8 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
                         profile=profile,inspect=None,provider=scoped,active=scoped.active,deadline=deadline,
                         scope=spec.get("knowledge_scope"),automatic_policy=request.get("automatic_reply_policy") if policy else None,
                         allow_clarification=True,attachments=wechat_agent_media.options(current),
-                        inspect_attachment=lambda index:wechat_agent_media.inspect(sch,run,stop,name,current,index,scoped,deadline))
+                        inspect_attachment=lambda index:wechat_agent_media.inspect(sch,run,stop,name,current,index,scoped,deadline),
+                        **({"owner_goal":run["parent_spec"]["goal"]} if run.get("parent_spec",{}).get("goal") else {}))
                 finally:scoped.close()
             except agent_cycle.BudgetExhausted:break
             used=occurrence.model_calls
@@ -576,7 +584,9 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
         sch.commit(run,save)
         drafted+=1
         if eligible:submit_candidate(name,current,answer,refs)
-    if stats is not None:stats.update(processed=processed,drafted=drafted,sent=commits["submitted"],review=review+commits["unknown"])
+    if stats is not None:
+        stats.update(processed=processed,drafted=drafted,sent=commits["submitted"],review=review+commits["unknown"])
+        if candidates and (len(candidates)>processed or drafted+resumed+review<processed) and stats.get("scan_coverage")=="verified":stats["scan_coverage"]="limited"
     remaining=max(0,drafted+resumed-sum(commits.values()))
     reason=f"本轮拟稿 {drafted} 条，需补充或核对 {review} 条"
     if resumed:reason+=f"，接续未提交草稿 {resumed} 条"
@@ -586,7 +596,7 @@ def _drive(sch,run,provider,occurrence,deadline,stop,limit,stats,recovery):
     return "partial",reason
 
 
-def park_for_other_platform(sch,run,deadline):
+def park_for_other_platform(sch,run,deadline,*,verify_home=False):
     """Release WeChat only when the original account is on an idle safe list."""
     from ..device import screen
     from ..device.commands import PhoneOwnerObserve,PhoneOwnerActive,PhoneCallActive,PhoneCallStateUnknown,CommandError,BudgetExpired,StopRequested
@@ -613,6 +623,10 @@ def park_for_other_platform(sch,run,deadline):
             if owner is None:raise PhoneOwnerObserve()
             if admission(phone,owner,visual.PKG).status!="ready":return False
             phone.guard_call(force=True)
+            if verify_home:
+                from ..device.goal_parking import home_target,send_home_once
+                home=home_target(phone)
+                if home is None:return False
             phone.require_focus(visual.PKG,activity="LauncherUI")
             from ..adapters.wechat import expected_android_user
             expected=expected_android_user(settings.get("apps",{}).get("wechat",{}))
@@ -635,6 +649,12 @@ def park_for_other_platform(sch,run,deadline):
             if stop.is_set():return False
             phone.require_focus(visual.PKG,activity="LauncherUI")
             if phone.focused_component(visual.PKG)!=component or phone.keyboard_visible() is not False:return False
+            if verify_home:
+                def confirm_empty():
+                    if stop.is_set():return False
+                    phone.require_focus(visual.PKG,activity="LauncherUI")
+                    return phone.focused_component(visual.PKG)==component and phone.keyboard_visible() is False
+                return send_home_once(phone,home,visual.PKG,confirm_empty=confirm_empty)
             phone.key("HOME")
             return True
     except (PhoneOwnerObserve,PhoneOwnerActive,PhoneCallActive,PhoneCallStateUnknown):raise

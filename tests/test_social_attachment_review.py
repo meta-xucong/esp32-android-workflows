@@ -186,6 +186,31 @@ class MultiImageDraftTests(unittest.TestCase):
             self.assertFalse(plan.previews)
             self.assertEqual(plan.unresolved[0][2],'image_not_fully_visible')
 
+    def test_hidden_native_image_or_ancestor_never_cropped(self):
+        for platform in ('douyin','xhs'):
+            for level in ('image','parent','row'):
+                with self.subTest(platform=platform,level=level),tempfile.TemporaryDirectory() as d,ExitStack() as stack:
+                    root=Path(d)
+                    app,ph,item,plan,provider=self.setup_case(root,stack,platform,[customer('direct','图片消息')],['image'])
+                    self.assertEqual(len(plan.previews),1)
+                    original=ph.layout
+                    def hidden(*args,**kwargs):
+                        tree=original(*args,**kwargs)
+                        if ph.page=='chat':
+                            image=next(n for n in tree.iter('node') if n.get('content-desc')=='图片消息')
+                            parents={c:n for n in tree.iter() for c in n}
+                            row=review.chat_view(tree,TARGET,native.SPECS[platform])[0].findall('node')[0]
+                            chosen={'image':image,'parent':parents[image],'row':row}[level]
+                            chosen.set('visible-to-user','false')
+                        return tree
+                    with patch.object(ph,'layout',side_effect=hidden),patch.object(review,'crop_visible') as crop,patch.object(review,'crop_many_visible') as many:
+                        result=review.draft_image(app,platform,'lab',item.account,item.contact)
+                    self.assertEqual((result['status'],result['image_count'],result['coverage']),('needs_review',0,'unverified_content'))
+                    self.assertEqual(result['unresolved_items'],[{'number':1,'kind':'image','reason':'image_not_fully_visible'}])
+                    crop.assert_not_called();many.assert_not_called();provider.complete.assert_not_called()
+                    self.assertEqual((ph.page,ph.sent),('inbox',[]))
+                    self.assertEqual(media.get_pending(root,item.scope)['status'],'media_review')
+
     def test_crop_many_uses_one_capture_and_validated_rectangles(self):
         # Use a tiny synthetic source image and mock only WinRT decoding/encoding.
         ph=Mock()
@@ -260,6 +285,35 @@ class MultiImageDraftTests(unittest.TestCase):
                 result=review.draft_confirmed_attachments(app,platform,'lab',item.account,item.contact,supplied[:1],expected_source=ref)
                 self.assertEqual(result['coverage'],'partial_operator_confirmed')
                 self.assertEqual(result['unresolved_types'],['file','video_attachment'])
+
+    def test_local_machine_audio_draft_both_platforms_never_claims_operator_or_native(self):
+        from phoneflow import local_audio_review as audio
+        from phoneflow.console import social_private
+        from test_m75_local_audio import wav
+        from threading import Event
+        import time
+        for platform in ('douyin','xhs'):
+            with self.subTest(platform=platform),tempfile.TemporaryDirectory() as d,ExitStack() as stack:
+                root=Path(d)
+                app,ph,item,plan,provider=self.setup_case(root,stack,platform,[{'actor':'operator','kind':'text','text':'前一句'},customer('direct','语音消息，3秒')],['voice'])
+                stack.enter_context(patch.object(social_private,'binding',return_value=BIND))
+                stack.enter_context(patch.object(audio,'runtime_root',return_value=Path('fixture')))
+                from phoneflow.device.queue import Foreground
+                stack.enter_context(patch.object(audio,'Foreground',side_effect=lambda identity:Foreground(identity,root/'.local'/'fixture-locks')))
+                stack.enter_context(patch.object(audio,'recognize',return_value='机器转写 未确认'))
+                p=media.get_pending(root,item.scope);ref=review.review_ref(p['source'],item.scope,p['updated'])
+                scope={'device':'lab','platform':platform,'account':item.account,'contact':item.contact}
+                job=audio.start(app,{**scope,'review_ref':audio.binding_ref(p,item),'number':1,'confirmed':True,'audio':wav()})
+                end=time.monotonic()+5
+                while time.monotonic()<end:
+                    if audio.status(app,{**scope,'id':job['id']})['state']=='completed':break
+                    time.sleep(.02)
+                r=review.draft_confirmed_attachments(app,platform,'lab',item.account,item.contact,None,expected_source=ref,machine_job=job['id'])
+                self.assertEqual(r['status'],'drafted');self.assertEqual(r['operator_confirmed_count'],0);self.assertEqual(r['coverage'],'unverified_local_machine_transcript')
+                req=provider.complete.call_args.args[0];self.assertTrue(req['social_attachment_local_audio_review']);self.assertNotIn('operator_confirmed_attachments',req['items'][0]);self.assertEqual(req['items'][0]['local_machine_audio'][0]['coverage'],'unverified_partial_transcript')
+                self.assertEqual(ph.sent,[]);self.assertEqual(p,media.get_pending(root,item.scope))
+                with self.assertRaises(TargetUnavailable):review.draft_confirmed_attachments(app,platform,'lab',item.account,item.contact,None,expected_source=ref,machine_job='0'*32)
+                self.assertEqual(provider.complete.call_count,1)
 
     def test_manual_evidence_rejects_stale_source_wrong_kind_unconfirmed_and_duplicates(self):
         root=Path('.')

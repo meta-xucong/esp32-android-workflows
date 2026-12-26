@@ -1,6 +1,8 @@
 # PhoneFlow · ESP32 与 Android 手机自动化
 
-**1.1.0.dev7 · M52 发布候选（未发布）**　统一一机三平台的 AI 托管与决策、独立设备授权/人设、人工优先、微信可见视频抽样及共享异常恢复。M52-K 干净源码 Windows 回归 1270 项（1268 通过、2 项既有环境跳过）；从干净源码包解压重新安装并构建，87项前端、4项站点打包、27组生产构建 Chromium 隔离场景（49次合成写入）通过。新版实机验收中的双实体设备、三平台轮转与在线独立模型尚待完成；默认不启用托管或长期无人值守。公开主分支此前基线为 M38（f094d86）。[安装、升级与回退](docs/m52-agent-orchestrator/16-release-candidate.md) · [开发与验收](docs/roadmap.md) · [实际新增能力](docs/m52-agent-orchestrator/README.md)
+**1.1.0.dev8 · M53–M78 开发预览**　统一设备级 AI 总控、双平台只读讨论与精确授权回执；收到旧媒体未完成时独立新文字仍可以处理。明确授权的本地 WAV/MP4 可由具备音频/图像能力的官方 Codex 原生理解；仅提交前明确不可用时才使用已同意的本地语音识别。实际原生理解通过自有素材测试，不是平台原始音轨获取或完整视频。ESP32 中立标准 F8/指针已有分项真实证据，其他具体 HID 能力及一芯多机物理轮转尚未认证；默认仍为 ADB 兼容，不自动开启托管。[当前边界与验收矩阵](docs/m57-product-delivery-matrix.md) · [M77 本地媒体](docs/m77-native-multimodal-owned-media.md) · [发布前综审](docs/m78-release-audit.md)。
+
+**1.1.0.dev7 · M52 历史发布（GitHub main b1e14f9）**　统一一机三平台 AI 托管与决策、设备授权/人设、人工优先及微信可见视频抽样。真实单机已通过两轮三平台变序、Dot 信箱拟稿、人工让权和暗色微信列表安全停车；1272 项本机回归（1270 通过、2项环境跳过）。双实体、长期无人值守及独立商业模型未实测，默认不启用托管。[安装、升级与回退](docs/m52-agent-orchestrator/16-release-candidate.md) · [开发与验收](docs/roadmap.md) · [实际新增能力](docs/m52-agent-orchestrator/README.md)
 
 以下为历次开发记录，保留历史版本的当时状态，不代表当前验收结果。
 

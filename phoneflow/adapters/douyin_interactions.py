@@ -4,7 +4,7 @@ import re
 
 from ..device.text_input import prepare_text
 from ..device.views import bounds, centre, size, label
-from ..publishing import TargetUnavailable, unique
+from ..publishing import TargetUnavailable, unique, comment_address, comment_addressable
 from ..runner import Action
 from . import douyin_ui as ui
 from .composer import open_editor, reply_target
@@ -24,8 +24,9 @@ def address(work_dir, run_id, post_ref, comment_id=None):
     if comment_id is not None:
         row = unique(r for r in data["rows"] if r["platform"] == "douyin"
                      and r["post_ref"] == post_ref and r.get("id") == comment_id)
-        args["comment_ref"] = {k: row[k] for k in ("id", "text", "post_ref", "screen", "thread_ref",
-                                                     "depth", "commenter_name") if k in row}
+        if not comment_addressable(row, target):
+            raise TargetUnavailable
+        args["comment_ref"] = comment_address(row)
     return args
 
 
@@ -141,9 +142,7 @@ class Interactions:
 
     def reply(self, ctx, *, target, text, comment_ref):
         check_target(target)
-        if (not isinstance(comment_ref, dict) or not comment_ref.get("id") or not comment_ref.get("text")
-                or comment_ref.get("post_ref", target["ref"]) != target["ref"]
-                or comment_ref.get("depth") and not comment_ref.get("thread_ref")):
+        if not comment_addressable(comment_ref, target):
             raise TargetUnavailable
         return self.prepare(target, text, comment_ref)
 

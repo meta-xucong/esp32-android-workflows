@@ -50,6 +50,7 @@ def research(ctx, *, groups, coverage=False):
                 previous["keywords"].append(word)
             if note is not None:
                 previous["read"] = True
+                quality.update_comment_scope(previous, record.get("comment_scope"))
                 for field in ("author_name", "author_ref", "comments_total", "kind", "comment_limit", "comment_stop"):
                     if previous.get(field) in (None, "") and record.get(field) is not None:
                         previous[field] = record[field]
@@ -78,7 +79,7 @@ def research(ctx, *, groups, coverage=False):
 def gap_targets(ctx, *, items, rows, platform, limit):
     from .entry import review_target
     notes = quality.notes({"items": items or [], "rows": rows or []})
-    eligible = [n for n in notes if n["platform"] == platform and n["gaps"]]
+    eligible = [n for n in notes if n["platform"] == platform and quality.repairable_issues(n["gaps"])]
     return {"items": [review_target(n, device=None) for n in eligible[:max(0, limit)]]}
 
 

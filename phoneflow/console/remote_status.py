@@ -1,6 +1,7 @@
 """Small read-only remote-control activity view; no message or report payload."""
 from .. import tasks
 from ..storage import open_store
+from ..device.queue import Foreground
 from .catalog import RequestError,NAMES,EXTRA
 
 
@@ -17,6 +18,7 @@ def label_for(workflow,snapshot):
 
 
 def view(app):
+    from .. import live
     rows=[]
     with open_store(app.work) as store:
         for info,generation in tasks.records(store,app.work,active=True):
@@ -61,7 +63,6 @@ def view(app):
         phase=("正在停止" if not plan["enabled"] else ((plan.get("last") or {}).get("reason") or "自动处理消息") if plan["state"]=="running" else
                "等待手机恢复" if (plan.get("last") or {}).get("status")=="device_wait" else "等待新消息")
         from ..device.human_priority import current_state
-        from .. import live
         try:
             owner=current_state(live.binding(app.devices[alias][0],alias)[0]["_lock_key"])
             if plan["enabled"] and owner!="clear":phase="人工使用 · 已暂停" if owner=="human" else "短暂停顿 · 正在观察"
@@ -70,6 +71,25 @@ def view(app):
         rows.append({"run_id":plan["id"],"device":alias,"device_label":app.device_labels.get(alias,alias),
                      "workflow":"mobile_ai_service" if unified else "wechat_ai_service","platform":"" if unified else "wechat","title":"手机 AI 托管" if unified else "微信 AI 客服","status":state,"state":state,
                      "phase":phase,"steps_done":plan["runs"],"can_stop":bool(plan["enabled"]),"detail_available":False})
+    # The global per-physical-device lease is shared by different PhoneFlow
+    # work directories and entry points. If no local row owns this alias, do
+    # not assert idle while another participant actually owns its screen.
+    # This is a point-in-time observation, NOT discovery of arbitrary apps.
+    known={r['device'] for r in rows}
+    for alias, configured in app.devices.items():
+        if alias in known or not configured:continue
+        try:
+            settings=live.binding(configured[0],alias)[0]
+            metadata=getattr(app,"device_metadata",{}).get(alias,{})
+            if not settings["_binding"]["stable"] or metadata.get("identity",settings["_binding"])!=settings["_binding"]:
+                state="unknown"  # do not inspect a possibly reassigned identity
+            else:state=Foreground(settings["_lock_key"]).observed_state()
+        except (OSError,ValueError,KeyError,TypeError,live.DeviceNotConfigured):
+            state="unknown"
+        if state=="clear":continue
+        rows.append({'run_id':'shared-device/'+alias,'device':alias,'device_label':app.device_labels.get(alias,alias),
+                     'workflow':'shared_device_lease','platform':'','title':'其他控制入口占用手机' if state=='occupied' else '手机占用状态暂不可确认',
+                     'status':'running','state':'running','external_lease':state,'can_stop':False,'detail_available':False})
     return {'active':rows}
 
 
@@ -79,15 +99,18 @@ def stop(app,body):
         raise RequestError('请选择正在运行的原任务。')
     current=next((r for r in view(app)['active'] if r['run_id']==rid and r['device']==alias and r['can_stop']),None)
     if not current:raise RequestError('任务已结束或尚未开始，请刷新状态。')
-    if current["workflow"]=="mobile_ai_service":
-        from .mobile_service import change
-        change(app,{"device":alias,"enabled":False})
-        return {"run_id":rid,"status":"stop_requested"}
-    if current["workflow"]=="wechat_ai_service":
-        from .wechat_service import change
-        change(app,{"device":alias,"op":"enable","enabled":False})
-        return {"run_id":rid,"status":"stop_requested"}
-    if current['workflow'].endswith('_private_once'):
+    if current["workflow"] in {"mobile_ai_service","wechat_ai_service"}:
+        from ..assistant.scheduler import Scheduler
+        unified=current["workflow"]=="mobile_ai_service"
+        with app.lock:
+            stopped=Scheduler(app.work).cancel_managed_service(rid,alias,unified=unified)
+            if stopped and hasattr(app,"session_unlocks"):app.session_unlocks.revoke(rid)
+        return {"run_id":rid,"status":"stop_requested" if stopped else "too_late"}
+    # All three social job kinds are in-memory workers registered in app.busy,
+    # not runs in the task store. Route the same exact live device/run to the
+    # worker cancellation Event advertised by view(), including read-only jobs.
+    if current['workflow'] in {f'{platform}_{kind}' for platform in ('xhs','douyin')
+                               for kind in ('private_once','notice','image_preview')}:
         from .social_private import stop as social_stop
         return social_stop(app,rid,alias)
     out=tasks.stop(app.work,rid,device=alias)

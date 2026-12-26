@@ -54,6 +54,22 @@ class DiscussionTests(unittest.TestCase):
         self.assertIsNone(orphan[0][0]["thread_ref"])
         self.assertIsNone(orphan[0][0]["parent_id"])
 
+    def test_unknown_row_breaks_legacy_thread_and_fold(self):
+        broken='<node class="android.widget.FrameLayout" content-desc="未知行"><node text="未确认"/></node>'
+        entries, folds = ui.discussion(screen(ROOT + broken + CHILD + FOLD), "sample")
+        self.assertEqual(len(entries),2)
+        self.assertIsNone(entries[1][0]["thread_ref"])
+        self.assertIsNone(entries[1][0]["parent_id"])
+        self.assertEqual(folds,[])
+
+    def test_duplicate_root_and_multi_comment_container_never_authorize_fold(self):
+        rows,folds=ui.discussion(screen(ROOT+ROOT+FOLD),"sample")
+        self.assertEqual(folds,[])
+        wrapper='<node class="FrameLayout" content-desc="container">'+ROOT+block("另一个","正文")+'</node>'
+        rows,folds=ui.discussion(screen(wrapper+FOLD),"sample")
+        self.assertEqual(len(rows),2)
+        self.assertEqual(folds,[])
+
     def test_only_dedicated_expanders_once_across_pages(self):
         phone = Mock(control=Control())
         app = Douyin(phone, {})

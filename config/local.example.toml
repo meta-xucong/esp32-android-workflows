@@ -2,6 +2,9 @@
 [device]
 alias = "lab"
 driver = "mock"
+# Existing ADB profiles default to explicit compatibility. Hardware mode is pending certification in M54-A.
+# input_mode = "adb_compat" # or "hardware" (observation only; no input until certified)
+# input_generation = 1 # change only with stopped plans and reviewed mode transition
 # Optional existing persona name for this phone; otherwise use the common default.
 # reply_profile = "客服 A"
 # label = "前台手机"

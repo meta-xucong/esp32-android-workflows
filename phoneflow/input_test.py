@@ -1,5 +1,6 @@
 """Standalone Settings exercise. No user-supplied text, app, or publish step."""
 
+from .device.input_port import mode_options
 from .device.android import Android
 from .device.commands import BudgetExpired, CommandError, Control, StopRequested
 from .device.queue import Foreground
@@ -16,7 +17,7 @@ def run(config, alias, *, stop=None):
     control = Control(run_timeout=55, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
                       stop=stop)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
-                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"), **mode_options(settings))
     lock = Foreground(settings["_lock_key"])
     if not lock.try_acquire():
         return {"status": "failed", "error": "DeviceBusy"}

@@ -70,7 +70,7 @@ class SessionTest(unittest.TestCase):
         from phoneflow.device.queue import Foreground
         access=Access({"lab":(self.work/"phone.toml",None)})
         locked=SimpleNamespace(status="locked",awake=True,locked=True,obstructed=False)
-        spec={"_binding":self.binding,"_lock_key":"test-phone"}
+        spec={"_binding":self.binding,"_lock_key":"test-phone","device":{"input_mode":"adb_compat"}}
         with patch.object(wechat_watch,"unchanged",return_value=(spec,"fake",None)), \
              patch("phoneflow.console.access.live.binding",return_value=(spec,"fake",None)), \
              patch("phoneflow.console.access.Foreground",side_effect=lambda key:Foreground(key,self.work/"locks")), \

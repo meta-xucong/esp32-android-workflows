@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from phoneflow import archive, live, runtime, tasks
+from phoneflow import archive, entry, live, runtime, tasks
 from phoneflow.__main__ import dispatch, parse_args
 from phoneflow.device.android import Android, bound_service
 from phoneflow.device.commands import Control, DeviceOffline, Scripted, StopRequested
@@ -118,6 +118,26 @@ class OperationsTests(unittest.TestCase):
         phone = Android(Scripted(b"<hierarchy><node/></hierarchy>"), control)
         phone.layout()
         self.assertEqual(dict(control.metrics), {"device_calls": 1, "layout_reads": 1})
+
+    def test_clock_rollback_never_selects_older_task_or_report(self):
+        # Actual offline runs persist wall timestamps for display but latest
+        # means insertion order even if Windows/WSL adjusts its clock.
+        with patch("phoneflow.storage.timestamp",return_value="2026-12-26T08:00:00+00:00"):
+            first=entry.launch(self.root,preset="xhs_note_review")["run_id"]
+        with patch("phoneflow.storage.timestamp",return_value="2026-12-26T07:59:00+00:00"):
+            second=entry.launch(self.root,preset="xhs_note_review")["run_id"]
+        with patch("phoneflow.storage.timestamp",return_value="2026-12-26T07:58:00+00:00"):
+            third=entry.launch(self.root,preset="xhs_note_review",mock_alias="mock/other")["run_id"]
+        self.assertEqual(tasks.status(self.root)["run_id"],third)
+        self.assertEqual(tasks.status(self.root,brief=True)["run_id"],third)
+        self.assertEqual(tasks.status(self.root,device="mock")["run_id"],second)
+        self.assertEqual(archive.latest(self.root),third)
+        self.assertEqual(archive.latest(self.root,device="mock"),second)
+        page=archive.history(self.root,limit=2)["runs"]
+        self.assertEqual([r["run_id"] for r in page],[third,second])
+        self.assertEqual(page[0]["created_at"],"2026-12-26T07:58:00+00:00")
+        self.assertEqual([r["run_id"] for r in archive.history(self.root,before=second)["runs"]],[first])
+        self.assertEqual([r["run_id"] for r in archive.history(self.root,device="mock")["runs"]],[second,first])
 
     def test_skill_cli_and_shortcut_return_same_offline_counts(self):
         skill = install(self.root / "codex") / "scripts" / "phone.py"

@@ -5,6 +5,7 @@ import re
 
 from .adapters import douyin_live, xhs_live
 from .adapters.composer import open_editor, reply_target
+from .device.input_port import mode_options
 from .device.android import Android
 from .device.commands import BudgetExpired, CommandError, Control, DeviceOffline, StopRequested
 from .device.queue import Foreground
@@ -78,7 +79,7 @@ def run(config, alias, *, platform, kind, keyword=None, target_file=None, locate
     control = Control(run_timeout=65, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
                       stop=stop)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
-                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"), **mode_options(settings))
     lock = Foreground(settings["_lock_key"])
     result = {"platform": platform, "kind": kind, "draft": "untouched"}
     if not lock.try_acquire():

@@ -25,11 +25,14 @@ def validate(limit):
 
 def stop_label(post, count):
     limit = post.get("comment_limit")
+    scope = {"visible_top_level": "仅可见一级评论，楼中楼未验证",
+             "visible_compose_threads": "可见评论及已关联楼中楼，未确认采全"}.get(post.get("comment_scope"), "")
     if not limit:
-        return ""
-    if limit > 0 and count >= limit:
-        return REASONS["limit"]
-    return REASONS.get(post.get("comment_stop"), "")
+        return scope
+    reason = REASONS["limit"] if limit > 0 and count >= limit else REASONS.get(post.get("comment_stop"), "")
+    if limit == ALL and scope and reason in (REASONS["visible"], REASONS["end"]):
+        return scope
+    return " · ".join(value for value in (reason, scope) if value)
 
 
 def offline_rows(post, source, platform, limit):
@@ -54,6 +57,7 @@ def previous_note(post, context):
             if note.get("ref") == post.get("ref") and note.get("platform") == post.get("platform"):
                 if note.get("author_ref") and not post.get("author_ref"):
                     post["author_ref"] = note["author_ref"]
+                quality.update_comment_scope(post, note.get("comment_scope"))
                 return note.get("comments", [])
     return []
 
@@ -98,6 +102,7 @@ def scan(app, post, *, scroll, parse, context=None, pause=.6, on_progress=None):
     # Re-opening a saved work starts at the top. Old pages count as progress
     # on this visit, but never count twice toward the user's quota.
     for row in previous_note(post, context):
+        quality.update_comment_scope(post, row.get("read_scope"))
         records[row["id"]] = row
         if row.get("depth") and row.get("thread_ref"):
             linked.add((row.get("commenter_name"), row["text"]))
@@ -128,6 +133,7 @@ def scan(app, post, *, scroll, parse, context=None, pause=.6, on_progress=None):
                 saved = len(records)
                 visible = set()
                 for row in rows:
+                    quality.update_comment_scope(post, row.get("read_scope"))
                     visible.add(row["text"])
                     key = row.get("commenter_name"), row["text"]
                     if row.get("depth"):
@@ -155,7 +161,9 @@ def scan(app, post, *, scroll, parse, context=None, pause=.6, on_progress=None):
                     return finish(reason)
                 # Some panels reveal one batch per tap. Only expand the same root
                 # again if that discussion actually produced new replies.
-                fold = next((p for p in folds if replies[p[0]] > expanded.get(p[0], -1)), None)
+                fold = next((p for p in folds if replies[p[0]] > expanded.get(p[0], -1)
+                             and (post.get("comment_scope") not in quality.LIMITED_COMMENT_SCOPES
+                                  or p[0] not in expanded)), None)
                 if not fold or taps >= MAX_EXPANSIONS:
                     break
                 expanded[fold[0]] = replies[fold[0]]

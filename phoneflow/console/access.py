@@ -24,11 +24,13 @@ class AccessError(RequestError):
 
 
 class Access:
-    def __init__(self, devices, *, identities=None, profiles=None, reply_profiles=None):
+    def __init__(self, devices, *, identities=None, profiles=None, reply_profiles=None, input_modes=None, input_generations=None):
         self.devices = devices
         self.identities=identities or {}
         self.profiles=profiles or {}
         self.reply_profiles=reply_profiles or {}
+        self.input_modes=input_modes or {}
+        self.input_generations=input_generations or {}
         self.lock = Lock()
         self.prompts = {}
         self.device_unlocks = None
@@ -45,6 +47,9 @@ class Access:
 
     def check_profile(self,alias,settings,*,read_only=False):
         if alias in self.identities and settings["_binding"]!=self.identities[alias]:raise runtime.DeviceMismatch
+        from ..device.input_port import execution_mode, mode_generation
+        if alias in self.input_modes and execution_mode(settings["device"])!=self.input_modes[alias]:raise runtime.DeviceMismatch
+        if alias in self.input_generations and mode_generation(settings["device"])!=self.input_generations[alias]:raise runtime.DeviceMismatch
         if read_only:return
         if alias in self.profiles:
             current={k:v["profile"] for k,v in settings.get("apps",{}).items() if k in {"wechat","xhs","douyin"} and isinstance(v,dict) and "profile" in v}
@@ -63,6 +68,9 @@ class Access:
             if original is not None:
                 runtime.check_binding(original, identity)
             if writing:
+                from ..device.input_port import require_input_ready, CapabilityUnavailable
+                try:require_input_ready(settings)
+                except CapabilityUnavailable:raise AccessError("hardware_pending","硬件输入尚未认证") from None
                 lease = Foreground(settings["_lock_key"])
                 if not lease.try_acquire():
                     raise RequestError("手机正在执行其他任务，请稍后再试。")

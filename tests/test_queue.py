@@ -40,6 +40,9 @@ class QueueTests(unittest.TestCase):
                 self.assertIsNone(owner.poll())
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.02)
+            self.assertEqual(same.observed_state(), "occupied")
+            self.assertEqual(other.observed_state(), "clear")
+            self.assertFalse(other.path.exists())
             other.acquire(Control(run_timeout=1))
             other.release()
             with self.assertRaises(BudgetExpired):
@@ -55,8 +58,21 @@ class QueueTests(unittest.TestCase):
             owner.wait(timeout=3)
             other.release()
             same.release()
+        # A killed Windows owner can still be closing its OS handles.
+        # Do not assert that its lease is clear until acquisition proves release.
         same.acquire(Control(run_timeout=1))
         same.release()
+        self.assertEqual(same.observed_state(), "clear")
+
+    def test_lease_observation_never_claims_or_repairs_an_unknown_lock(self):
+        lock=Foreground("broken", self.root)
+        self.assertEqual(lock.observed_state(), "clear")
+        self.assertFalse(lock.path.exists())
+        lock.path.write_bytes(b"not a SQLite database")
+        original=lock.path.read_bytes()
+        self.assertEqual(lock.observed_state(), "unknown")
+        self.assertEqual(lock.path.read_bytes(), original)
+        self.assertIsNone(lock.owner)
 
     def test_navigation_and_read_hold_the_screen_but_export_does_not(self):
         contender = Foreground("one", self.root)

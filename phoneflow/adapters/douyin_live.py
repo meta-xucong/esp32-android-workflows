@@ -3,6 +3,7 @@
 import time
 from urllib.parse import quote
 
+from ..quality import update_comment_scope
 from ..comment_sampling import empty_panel, scan, validate
 from ..device.android import LayoutUnavailable
 from ..device.commands import BudgetExpired, CommandError, CommandTimeout, DeviceOffline
@@ -172,7 +173,7 @@ class Douyin(SearchList):
         if post.get("comment_limit"):
             def parse(tree, page):
                 self.width, self.height = ui.size(tree)
-                entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"))
+                entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"), allow_compose_folds=True)
                 rows = (dict(row, screen=page + 1, author_name=post.get("author_name"),
                              post_title=post.get("title")) for row, _, _ in entries)
                 return rows, folds
@@ -195,9 +196,10 @@ class Douyin(SearchList):
                     rows = ui.comments(tree, post["ref"], post.get("legacy_ref"))
                     folds = []
                 else:
-                    entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"))
+                    entries, folds = ui.discussion(tree, post["ref"], post.get("legacy_ref"), allow_compose_folds=True)
                     rows = (r for r, _, _ in entries)
                 for row in rows:
+                    update_comment_scope(post, row.get("read_scope"))
                     key = (row.get("commenter_name"), row["text"])
                     if row.get("depth") and row["thread_ref"]:
                         linked.add(key)

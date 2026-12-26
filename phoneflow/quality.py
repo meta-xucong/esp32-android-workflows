@@ -5,7 +5,18 @@ from collections import Counter, defaultdict
 
 from .runner import item_ref
 
-DISCUSSION_FIELDS = ("commenter_name", "commenter_ref", "reply_to", "parent_id", "thread_ref", "depth")
+DISCUSSION_FIELDS = ("commenter_name", "commenter_ref", "reply_to", "parent_id", "thread_ref", "depth", "read_scope")
+UNVERIFIED_THREADS = "thread_layout_unverified"
+LIMITED_COMMENT_SCOPES = {"visible_top_level", "visible_compose_threads"}
+
+
+def update_comment_scope(post, value):
+    if value == "visible_compose_threads" or (value == "visible_top_level" and post.get("comment_scope") != "visible_compose_threads"):
+        post["comment_scope"] = value
+
+
+def repairable_issues(gaps):
+    return [gap for gap in gaps if gap != UNVERIFIED_THREADS]
 
 
 def referenced(items):
@@ -57,6 +68,8 @@ def issues(post, sampled):
         missing.append("author_id_unavailable")
     if not sampled and post.get("comments_total") != 0:
         missing.append("no_visible_text")
+    if post.get("comment_limit") == -1 and post.get("comment_scope") in LIMITED_COMMENT_SCOPES:
+        missing.append(UNVERIFIED_THREADS)
     return missing
 
 
@@ -67,7 +80,10 @@ def notes(data):
     result = []
     for post in data["items"]:
         rows = grouped[post["platform"], post["ref"]]
-        result.append({**post, "comments": rows, "gaps": issues(post, len(rows))})
+        record = dict(post)
+        for row in rows:
+            update_comment_scope(record, row.get("read_scope"))
+        result.append({**record, "comments": rows, "gaps": issues(record, len(rows))})
     return result
 
 
@@ -164,6 +180,7 @@ def merge_changes(data, batches):
                 post["comment_limit"] = change["comment_limit"]
             if change.get("comment_stop") and change.get("comments"):
                 post["comment_stop"] = change["comment_stop"]
+            update_comment_scope(post, change.get("comment_scope"))
             comments = change.get("comments", [])
             if not isinstance(comments, list):
                 unmatched += 1
