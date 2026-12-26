@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .. import archive, live, ownership, runtime
-from ..publishing import Permit
+from ..publishing import Permit, comment_address, comment_addressable
 from ..storage import open_store
 from .catalog import RequestError
 
@@ -81,11 +81,11 @@ def source(app,body,*,report=None):
             raise RequestError("请选择原评论。")
         rows=[r for r in data["rows"] if r.get("platform")==platform and r.get("post_ref")==ref and r.get("id")==comment_id]
         # Exact repeated observations are okay; different contents with same ID are not.
-        identities={json.dumps({k:r.get(k) for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to")},sort_keys=True) for r in rows}
+        identities={json.dumps({k:v for k,v in comment_address(r).items() if k!="screen"},sort_keys=True) for r in rows}
         if len(identities)!=1 or not rows[0].get("text"):
             raise RequestError("找不到能明确识别的原评论，不能改成普通评论。")
         row=rows[0]
-        args["comment_ref"]={k:row[k] for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to","screen") if k in row}
+        args["comment_ref"]=comment_address(row)
     elif comment_id:
         raise RequestError("当前动作不接受评论对象。")
     recipient=body.get("recipient")
@@ -123,7 +123,8 @@ def source_context(args):
     target=args["target"]
     comment=args.get("comment_ref")
     return json.dumps({"target":{k:target.get(k) for k in ("platform","ref","title","detail_title","author_name","author_ref")},
-        "comment":{k:comment.get(k) for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to")} if comment else None},ensure_ascii=False,sort_keys=True)
+        "comment":({k:comment.get(k) for k in ("id","text","commenter_name","commenter_ref","post_ref","thread_ref","depth","parent_id","reply_to")}
+                   | ({"read_scope":comment["read_scope"]} if comment.get("read_scope") is not None else {})) if comment else None},ensure_ascii=False,sort_keys=True)
 
 
 def references_valid_for_public(work,refs,ai_binding):
@@ -151,6 +152,7 @@ def get(app,body):
     from ..assistant import reply_context
     from .one_shot import model_view
     return {"key":key,"platform":platform,"kind":kind,
+            "submission_available":kind!="reply" or comment_addressable(comment,post),
             "target":{"title":post["title"],"author":post["author_name"],
                       **({"comment":comment["text"],"commenter":comment.get("commenter_name") or ""} if comment else {}),
                       **({"recipient":args["recipient"],"note":args.get("note","")} if kind=="forward" else {})},
@@ -200,6 +202,8 @@ def start(app,body):
     opts,original,binding,key,platform,kind,args=source(app,body)
     saved=current(app,key,kind,args)
     if kind=="reply":
+        if not comment_addressable(args.get("comment_ref"),args["target"]):
+            raise RequestError("这条评论仅支持查看与拟稿，原回复位置尚未可靠识别。")
         from .social_comments import manual_hold
         if manual_hold(app,key,args,platform):raise RequestError("原评论已转人工或标记无需回复，请先恢复待处理。")
     if (body.get("confirm") is not True or body.get("revision")!=saved["revision"]

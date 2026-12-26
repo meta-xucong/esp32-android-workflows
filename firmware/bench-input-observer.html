@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PhoneFlow 中立输入观察</title>
+<style>body{margin:0;padding:16px;font:17px system-ui,sans-serif;background:#eef4ff;color:#173452}main{max-width:520px;margin:auto;background:white;border-radius:16px;padding:20px}select,input,button{font:inherit;margin:8px 0;padding:8px}#targets{display:flex;gap:12px;margin:16px 0;touch-action:none}.target{flex:1;display:grid;place-items:center;min-height:90px;border:2px solid #7d9bc7;border-radius:12px;user-select:none}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #ccd6e4;border-radius:12px;font-size:14px}small{color:#52657c}</style>
+<main><h1>中立输入观察</h1><p>只记录当前页面收到的事件，不发出任何硬件指令，不操作其他应用。</p>
+<label>固定样本 <select id="mode"><option value="mouse_click">鼠标短点 A</option><option value="mouse_hold">鼠标按住 A（0.5–2秒）</option><option value="mouse_drag">鼠标从 A 拖到 B</option><option value="mouse_wheel">向下滚轮（仅浏览器观察）</option><option value="direct_touch">触点 A（不证明原生触屏）</option><option value="ascii_sample">键盘文字 A1</option><option value="ime_sample">输入法文字 你好（不证明IME来源）</option></select></label>
+<div id="targets"><div class="target" id="a">A</div><div class="target" id="b">B</div></div>
+<label id="editor-label" hidden>固定文字样本 <input id="editor" maxlength="2" autocomplete="off" autocorrect="off" spellcheck="false"></label>
+<button id="reset" type="button">清零</button>
+<output id="result">等待观察</output><p><small>清零后机主只执行一个选定样本。浏览器事件并非原生Android输入源证明；网页滚轮、触点、中文均须另做 native/IME 认证。结果只保留本页计数，不保存文本内容、坐标或设备标识。</small></p></main>
+<script>
+const modes=new Set(["mouse_click","mouse_hold","mouse_drag","mouse_wheel","direct_touch","ascii_sample","ime_sample"]);
+const selector=document.querySelector("#mode"),editor=document.querySelector("#editor"),editorLabel=document.querySelector("#editor-label"),out=document.querySelector("#result");
+const fresh=()=>({device_bound:0,ime_selected:0,candidate_confirmed:0,down:0,up:0,same_target:0,source_target:0,dest_target:0,moves:0,moved:0,hold_ms:0,wheel_positive:0,matches:0,composing:0,unexpected:0,cancel:0,synthetic:0});
+let counts=fresh(),active=null,mode="mouse_click";
+const textMode=()=>mode==="ascii_sample"||mode==="ime_sample";
+const keys={
+ mouse_click:["down","up","same_target","moved","hold_ms"],mouse_hold:["down","up","same_target","moved","hold_ms"],
+ mouse_drag:["down","up","source_target","dest_target","moves"],mouse_wheel:["down","up","wheel_positive"],
+ direct_touch:["down","up","same_target","device_bound"],ascii_sample:["matches","composing"],
+ ime_sample:["matches","composing","ime_selected","candidate_confirmed"]
+};
+const evidenceSource=()=>mode==="direct_touch"?"browser_touch":mode==="mouse_wheel"?"browser_wheel":textMode()?"browser_text":"mouse";
+function render(){
+ const evidence=Object.fromEntries(["unexpected","cancel","synthetic",...keys[mode]].map(k=>[k,counts[k]]));
+ out.textContent=JSON.stringify({scenario:mode,kind:"browser",source:evidenceSource(),counts:evidence,certified:false},null,1);
+}
+function reset(){counts=fresh();active=null;editor.value="";mode=modes.has(selector.value)?selector.value:"mouse_click";editorLabel.hidden=!textMode();editor.disabled=!textMode();render();}
+function target(e){return e?.target?.id==="a"?"A":e?.target?.id==="b"?"B":"";}
+function trusted(e){if(e.isTrusted!==true){counts.synthetic++;render();return false;}return true;}
+function expected(e){return mode==="direct_touch"?e.pointerType==="touch":e.pointerType==="mouse";}
+function bad(){counts.unexpected++;render();}
+function validPoint(e){return Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)&&Number.isFinite(e.timeStamp)&&e.timeStamp>=0;}
+function moved(e,held){return Math.abs(e.clientX-held.x)>4||Math.abs(e.clientY-held.y)>4;}
+function correctButtons(e,down){return mode==="direct_touch"||e.buttons===(down?1:0);}
+addEventListener("pointerdown",e=>{
+ if(textMode())return;
+ if(!target(e))return; // physical interaction with controls outside test area is not a sample
+ if(!trusted(e))return;
+ if(mode==="mouse_wheel"||active||!expected(e)||target(e)!=="A"||!Number.isInteger(e.pointerId)||e.button!==0||!validPoint(e)||!correctButtons(e,true)){bad();return;}
+ active={id:e.pointerId,x:e.clientX,y:e.clientY,ts:e.timeStamp};
+ counts.down++;counts.source_target++;render();
+});
+addEventListener("pointermove",e=>{
+ if(!active){if(target(e)&&!textMode()&&e.buttons!==0&&trusted(e))bad();return;}
+ if(!trusted(e))return;
+ if(!expected(e)||e.pointerId!==active.id||!validPoint(e)||e.timeStamp<active.ts||!correctButtons(e,true)){bad();return;}
+ if(moved(e,active)){counts.moved=1;counts.moves++;}
+ render();
+});
+addEventListener("pointerup",e=>{
+ if(textMode())return;
+ if(!active){if(target(e)&&trusted(e))bad();return;}
+ if(!trusted(e))return;
+ const held=active;active=null;
+ if(!expected(e)||e.pointerId!==held.id||e.button!==0||!validPoint(e)||e.timeStamp<held.ts||!correctButtons(e,false)){bad();return;}
+ if(moved(e,held))counts.moved=1;
+ counts.up++;counts.same_target+=target(e)==="A"?1:0;counts.dest_target+=target(e)==="B"?1:0;
+ counts.hold_ms=Math.max(0,Math.round(e.timeStamp-held.ts));if(!target(e))counts.unexpected++;
+ render();
+});
+function cancel(){counts.cancel++;active=null;counts.composing=0;render();}
+addEventListener("pointercancel",e=>{if(active||target(e))cancel();});
+addEventListener("blur",cancel);
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible")cancel();});
+addEventListener("wheel",e=>{
+ if(!target(e))return;
+ if(!trusted(e))return;
+ if(mode!=="mouse_wheel"||!Number.isFinite(e.deltaY)||!Number.isFinite(e.deltaX)||e.deltaX!==0||e.ctrlKey===true||e.shiftKey===true||e.altKey===true||e.metaKey===true){bad();return;}
+ if(e.deltaY>0)counts.wheel_positive++;else counts.unexpected++;
+ render();
+});
+for(const kind of ["paste","drop"])editor.addEventListener(kind,e=>{if(textMode()&&trusted(e))bad();});
+editor.addEventListener("compositionstart",e=>{if(!textMode()||!trusted(e))return;counts.composing=1;counts.matches=0;render();});
+editor.addEventListener("compositionend",e=>{if(!textMode()||!trusted(e))return;counts.composing=0;counts.matches=editor.value===(mode==="ascii_sample"?"A1":"你好")?1:0;render();});
+editor.addEventListener("input",e=>{if(!textMode()||!trusted(e))return;if(["insertFromPaste","insertFromPasteAsQuotation","insertFromDrop"].includes(e.inputType))bad();counts.composing=e.isComposing?1:0;counts.matches=!counts.composing&&editor.value===(mode==="ascii_sample"?"A1":"你好")?1:0;render();});
+selector.onchange=reset;document.querySelector("#reset").onclick=reset;reset();
+</script></html>

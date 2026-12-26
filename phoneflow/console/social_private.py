@@ -70,7 +70,11 @@ def view(app,qs):
     alias,platform=qs.get('device'),qs.get('platform');actual=binding(app,alias,platform)
     records=once.contacts(app.work,platform,actual)
     contacts=[]
+    from .. import local_audio_review
+    audio_capability=local_audio_review.capability(app.work)
     snapshot=media.pending_snapshot(app.work,[c.scope for c in records])
+    from .. import social_followup_receipts as child
+    unresolved=child.record_snapshot(app.work,[c.scope for c in records],active_only=False)
     for c in records:
         pending=snapshot.get(c.scope)
         status=pending['status'] if pending else 'idle'
@@ -92,7 +96,8 @@ def view(app,qs):
                 request=json.loads(pending['evidence'] or '{}').get('request_id')
                 if not isinstance(request,str):request=None
             except (ValueError,TypeError,AttributeError):pass
-        contacts.append({'id':c.contact,'account':c.account,'name':c.name,'enabled':c.enabled,'test':c.test,'held':c.held,'status':status,'review_types':types,'review_choices':choices,'review_ref':review_ref,'resolution_request':request})
+        audio_jobs=local_audio_review.latest(app,c) if choices else {}
+        contacts.append({'id':c.contact,'account':c.account,'name':c.name,'enabled':c.enabled,'test':c.test,'held':c.held,'status':status,'review_types':types,'review_choices':choices,'review_ref':review_ref,'local_audio_enabled':bool(audio_capability or audio_jobs),'local_audio_processor':audio_capability,'local_audio_ref':local_audio_review.binding_ref(pending,c) if choices else None,'local_audio':audio_jobs,'resolution_request':request,**({'followup_receipt_state':unresolved[c.scope]['state'],**({'followup_resolution_request':unresolved[c.scope]['request_id']} if unresolved[c.scope]['state'] in child.ACTIVE else {})} if c.scope in unresolved else {})})
     with app.lock:
         job_id=app.social_last.get((alias,platform));job=app.social_jobs.get(job_id)
         job={k:v for k,v in job.items() if k!='stop'} if job else None
@@ -115,8 +120,9 @@ def start(app,body,operation):
         if set(body)!={'device','platform'}:raise RequestError('请选择当前设备和平台。')
     elif operation=='preview':
         fieldset={'device','platform','account','contact'}
-        if set(body) not in (fieldset,fieldset|{'supplied','review_ref'}) or not any(c.enabled and not c.held and c.account==body['account'] and c.contact==body['contact'] for c in once.contacts(app.work,platform,actual)):
+        if set(body) not in (fieldset,fieldset|{'supplied','review_ref'},fieldset|{'local_audio_id','review_ref'}) or not any(c.enabled and not c.held and c.account==body['account'] and c.contact==body['contact'] for c in once.contacts(app.work,platform,actual)):
             raise RequestError('请选择当前已授权的附件联系人。')
+        if 'local_audio_id' in body and (not isinstance(body['local_audio_id'],str) or not isinstance(body['review_ref'],str) or not body['review_ref']):raise RequestError('请选择本轮本地转写。')
         if 'supplied' in body and (not isinstance(body['supplied'],list) or not 1<=len(body['supplied'])<=8 or not isinstance(body['review_ref'],str) or not body['review_ref']):
             raise RequestError('请补充当前已核对的附件内容。')
     else:raise RequestError('未识别的私信操作。')
@@ -155,7 +161,10 @@ def start(app,body,operation):
                 status='partial' if result['status']=='needs_review' else 'completed'
             elif operation=='preview':
                 from .. import social_attachment_review
-                if 'supplied' in body:
+                if 'local_audio_id' in body:
+                    result=social_attachment_review.draft_confirmed_attachments(app,platform,alias,body['account'],body['contact'],None,
+                        expected_source=body['review_ref'],stop=stop,progress=progress,expected_binding=verified,machine_job=body['local_audio_id'])
+                elif 'supplied' in body:
                     result=social_attachment_review.draft_confirmed_attachments(app,platform,alias,body['account'],body['contact'],body['supplied'],
                         expected_source=body['review_ref'],stop=stop,progress=progress,expected_binding=verified)
                 else:

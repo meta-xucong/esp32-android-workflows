@@ -43,8 +43,11 @@ def capture(raw,devices):
         if not binding["stable"] or settings["_lock_key"] in seen:
             raise RequestError("只能选择身份明确且互不重复的实体手机。")
         seen.add(settings["_lock_key"])
+        from .device.input_port import execution_mode, mode_generation
         targets.append({"alias":alias,"config":str(path.resolve()),"binding":binding,
-                        "profiles":account_profiles(settings)})
+                        "profiles":account_profiles(settings),
+                        "input":{"mode":execution_mode(settings["device"]),
+                                 "generation":mode_generation(settings["device"])}})
     return {"mode":mode,"targets":targets}
 
 
@@ -53,7 +56,8 @@ def stored(raw):
         raise RequestError("开发板设备绑定不完整。")
     rows=raw["targets"]
     for t in rows:
-        if not isinstance(t,dict) or set(t)!={"alias","config","binding","profiles"}:
+        if (not isinstance(t,dict) or set(t) not in ({"alias","config","binding","profiles"},
+                                                     {"alias","config","binding","profiles","input"})):
             raise RequestError("开发板设备绑定不完整。")
         if not isinstance(t["config"],str) or not Path(t["config"]).is_absolute():
             raise RequestError("开发板设备配置不完整。")
@@ -63,6 +67,13 @@ def stored(raw):
         if (not isinstance(t["profiles"],dict) or set(t["profiles"])!={"wechat","xhs","douyin"}
                 or any(not isinstance(v,str) for v in t["profiles"].values())):
             raise RequestError("手机应用账号配置不完整。")
+        if "input" in t:
+            from .device.input_port import ADB_COMPAT, HARDWARE
+            scope=t["input"]
+            if (type(scope) is not dict or set(scope)!={"mode","generation"}
+                    or type(scope["mode"]) is not str or scope["mode"] not in {ADB_COMPAT,HARDWARE}
+                    or type(scope["generation"]) is not int or scope["generation"]<1):
+                raise RequestError("手机控制模式绑定不完整。")
     selection({"mode":raw["mode"],"targets":[t["alias"] for t in rows]})
     if len({t["binding"]["device_id"] for t in rows})!=len(rows):
         raise RequestError("不能重复选择同一实体手机。")
@@ -75,7 +86,9 @@ def public(raw):
 
 def public_profile(profile):
     out={k:v for k,v in profile.items() if k!="routing"}
-    if "routing" in profile:out["routing"]=public(profile["routing"])
+    if "routing" in profile:
+        out["routing"]=public(profile["routing"])
+        out["requires_rebind"]=any("input" not in target for target in profile["routing"]["targets"])
     return out
 
 
@@ -171,7 +184,10 @@ class Dispatch:
             try:
                 config=Path(target["config"])
                 current,_,_=live.binding(config,target["alias"])
-                if current["_binding"]!=target["binding"] or account_profiles(current)!=target["profiles"]:
+                from .device.input_port import execution_mode, mode_generation
+                scope={"mode":execution_mode(current["device"]),"generation":mode_generation(current["device"])}
+                if (current["_binding"]!=target["binding"] or account_profiles(current)!=target["profiles"]
+                        or target.get("input")!=scope):
                     self.update(i,status="not_started",reason="binding_changed");return
                 if stop.is_set():
                     self.update(i,status="not_started",reason="stopped");return
@@ -179,7 +195,7 @@ class Dispatch:
                 child_stop=ChildStop(stop)
                 result=runner(self.work,**deepcopy(options),config=config,device=target["alias"],
                               reserved_id=self.rows[i]["run_id"],stop=child_stop,expected_binding=target["binding"],
-                              expected_profiles=target["profiles"])
+                              expected_profiles=target["profiles"],expected_input=target["input"])
                 data={"status":result.get("status","failed")}
                 if result.get("run_id"):data["run_id"]=result["run_id"]
                 if result.get("error"):data["reason"]=result["error"]

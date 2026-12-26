@@ -18,6 +18,9 @@ const serviceState=new Map(),serviceNames=new Map(),serviceOwner=new Map(),mobil
 const A={alias:"A",label:"模拟甲手机",status:"ready",reply_profile:"模拟人设",profiles:{},keepalive:{supported:true,enabled:false,state:"off"}};
 const B={alias:"B",label:"模拟乙手机",status:"ready",reply_profile:"乙人设",profiles:{}};
 let phones=[A,B],active=[],templates=[],serial=0;
+let holdStatus=null,holdBind=null;
+function heldResponse(){let release;const gate={started:false,wait:new Promise(resolve=>release=resolve),release:()=>release()};return gate;}
+async function waitHeld(gate){for(let n=0;n<100;n++){if(gate.started)return;await sleep(100)}throw Error("fixture response did not start");}
 const aiProfiles=[{name:"模拟人设",revision:1,style:"简短"},{name:"乙人设",revision:1,style:"正式"}];
 let aiFail=false,aiReadDelay=false;
 const aiBindings={A:{state:"ready",revision:1,profile_name:"模拟人设",knowledge_scope:null},B:{state:"ready",revision:1,profile_name:"乙人设",knowledge_scope:null}};
@@ -28,17 +31,18 @@ const reports=[
   {run_id:"d1",device:"B",title:"模拟抖音纪录",workflow:"douyin_review",platform:"douyin",mode:"adb",status:"completed",state:"completed",created_at:"2026-12-23T13:00:00Z",has_data:true,comments:1,posts:1,label:"搜索评论"},
 ];
 const contacts = {
-  "A:xhs":[{id:"p1",account:"a1",name:"模拟图片联系人",enabled:true,test:true,held:false,status:"media_review",review_types:["image","voice"],review_ref:"rev1",review_choices:[{number:1,kind:"voice",source:"manual_transcript"}]},
+  "A:xhs":[{id:"p1",account:"a1",name:"模拟图片联系人",enabled:true,test:true,held:false,status:"media_review",review_types:["image","voice"],followup_receipt_state:"unknown",followup_resolution_request:"followup-req1",review_ref:"rev1",local_audio_enabled:true,local_audio_processor:{processor:"codex",model:"gpt-6.3-astra",ref:"native-ref",video:true},local_audio_ref:"audio-rev1",local_audio:{},review_choices:[{number:1,kind:"voice",source:"manual_transcript"}]},
     {id:"p2",account:"a1",name:"模拟未知回执",enabled:true,test:true,held:false,status:"unknown",resolution_request:"req2",review_types:[]},
     {id:"p3",account:"a1",name:"模拟普通联系人",enabled:true,test:false,held:false,status:"idle",review_types:[]}],
   "B:douyin":[{id:"b1",account:"b-account",name:"乙机独立联系人",enabled:true,test:true,held:false,status:"idle",review_types:[]}]
 };
 const privateJobs=new Map(),notices=new Map(),previews=new Map(),unlockDevices=new Set();
+let audioExpired=false;
 const wx={names:[],items:[],handled:[],account:"main"};
 let context={revision:"wx-1",draft:"",messages:[{actor:"customer",text:"合成测试消息",speaker:"对方",kind:"text"}],media_choices:[],refresh_required:false};
 let model={configured:true,ready:true,provider:"harness",endpoint:"local://harness",model:"模拟本机模型",max_output:1500,allow_private:true,allow_social_private:false,key_storage:false,key_source:""};
 let docs=[],plans=[];
-let board={id:"board1",title:"模拟芯片",slots:["douyin_feed"],enabled:true,double_ms:350,routing:{mode:"single",targets:["A"]}};
+let board={id:"board1",title:"模拟芯片",slots:["douyin_feed"],enabled:true,double_ms:350,routing:{mode:"single",targets:["A"]},requires_rebind:true};
 let comment={key:"comment-a",ref:"post-1",id:"comment-1",title:"模拟原作品",author_name:"模拟作者",commenter_name:"模拟评论者",text:"模拟原评论",status:"pending",revision:1};
 let publicEntry={key:"pub-a",state:"draft",text:"",revision:1,target:{title:"模拟原作品",commenter:"模拟评论者",author:"模拟作者",comment:"模拟原评论"},draft_model:{ready:true,provider:"harness",model:"模拟模型"}};
 let bindFailure=true,probeFailure=true,lockOnce=false,bindLock=false;
@@ -54,16 +58,18 @@ const mock={name:"phoneflow-frontend-fixture-only",configureServer(s){s.middlewa
   const fail=(message,code=400)=>{status=code;value={error:message}};
   if(action==="config")value={...config,devices:phones,templates};
   else if(action==="phones")value={phones};
-  else if(action==="remote-status")value={active};
+  else if(action==="remote-status"){value={active};if(holdStatus){const gate=holdStatus;holdStatus=null;gate.started=true;await gate.wait;}}
   else if(action==="history")value={runs:reports,next:null};
-  else if(action==="detail"){const base=reports.find(x=>x.run_id===q.id);value=base?{...base,items:[{ref:"post-1",platform:base.platform,title:"模拟原作品",author_name:"模拟作者",comments:[{id:"comment-1",text:"模拟原评论",commenter_name:"模拟评论者",depth:0}],eligible:true,gaps:[]}],events:[],available:true}: {waiting:true};}
+  else if(action==="detail"){const base=reports.find(x=>x.run_id===q.id);value=base?{...base,items:[{ref:"post-1",platform:base.platform,title:"模拟原作品",author_name:"模拟作者",comments:[{id:"comment-1",text:"模拟原评论",commenter_name:"模拟评论者",depth:0}],eligible:base.history_resume_ready!==false,gaps:[]}],events:[],available:true}: {waiting:true};}
   else if(action==="social-private"&&method==="GET"){const k=q.device+":"+q.platform;value={platform:q.platform,device:q.device,contacts:contacts[k]||[],job:privateJobs.get(k)||null,notice_job:notices.get(k)||null,preview_job:previews.get(k)||null};}
-  else if(action==="social-private-bind"){if(bindLock){bindLock=false;phones=phones.map(p=>p.alias===body.device?{...p,status:"locked"}:p);status=409;value={error:"模拟锁屏",phone:"locked",challenge:"mock-one-use"};}else if(bindFailure){bindFailure=false;fail("合成绑定失败，可重试");}else{by(body).push({id:"new1",account:"a1",name:body.name,enabled:true,test:body.test,held:false,status:"idle",review_types:[]});const j=job("bind",{status:"bound",name:body.name});privateJobs.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}}
+  else if(action==="social-private-bind"){if(holdBind){const gate=holdBind;holdBind=null;gate.started=true;await gate.wait;status=409;value={error:"旧任务锁屏响应",phone:"locked",challenge:"stale-unlock"};}else if(bindLock){bindLock=false;phones=phones.map(p=>p.alias===body.device?{...p,status:"locked"}:p);status=409;value={error:"模拟锁屏",phone:"locked",challenge:"mock-one-use"};}else if(bindFailure){bindFailure=false;fail("合成绑定失败，可重试");}else{by(body).push({id:"new1",account:"a1",name:body.name,enabled:true,test:body.test,held:false,status:"idle",review_types:[]});const j=job("bind",{status:"bound",name:body.name});privateJobs.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}}
   else if(action==="social-private-hold"){const item=by(body).find(c=>c.id===body.contact);assert(item);item.held=body.held;value={held:body.held};}
   else if(action==="social-private-revoke"){const item=by(body).find(c=>c.id===body.contact);assert(item);item.enabled=false;value={revoked:1};}
-  else if(action==="social-private-resolve"){const item=by(body).find(c=>c.id===body.contact);assert(item);assert(body.reviewed===true&&body.request_id===item.resolution_request);item.status="manual_closed";item.resolution_request=null;value={status:"manual_closed"};}
-  else if(action==="social-private-once"){await sleep(200);const j=job("once",{status:"completed",results:[{name:"模拟普通联系人",status:"confirmed"}],remaining_count:0});privateJobs.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}
-  else if(action==="social-private-preview"){const j=job("preview",{status:"drafted",name:"模拟图片联系人",text:body.supplied?"合成人工材料草稿":"合成图片草稿",reason:"仅拟稿，未发送。"});previews.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}
+  else if(action==="social-private-resolve"){const item=by(body).find(c=>c.id===body.contact);assert(item);assert(body.reviewed===true);if(body.request_id===item.followup_resolution_request){item.followup_receipt_state="manual_closed";item.followup_resolution_request=null;}else{assert.equal(body.request_id,item.resolution_request);item.status="manual_closed";item.resolution_request=null;}value={status:"manual_closed"};}
+  else if(action==="social-private-once"){await sleep(200);const j=job("once",{status:"partial",results:[{name:"模拟普通联系人",status:"confirmed"},{name:"模拟图片联系人",status:"drafted",text:"合成新文字拟稿",media_review_pending:true}],remaining_count:0,remaining_review:1});privateJobs.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}
+  else if(action==="social-local-audio-start"){assert.equal(body.review_ref,"audio-rev1");assert.equal(body.confirmed,true);assert.equal(body.contact,"p1");assert.equal(body.number,1);assert.equal(body.audio,"AQID");assert.equal(body.processor,"codex");assert.equal(body.route_ref,"native-ref");assert.equal(body.native_confirmed,true);const item=by(body).find(c=>c.id===body.contact);value={id:"audio1",number:1,kind:"voice",state:"queued",duration:1,result:null,processor:"codex",native_model:"gpt-6.3-astra"};item.local_audio[1]=value;}
+  else if(action==="social-local-audio-status"){assert.equal(q.id,"audio1");const item=by(q).find(c=>c.id===q.contact);value={...item.local_audio[1],state:audioExpired?"expired":"completed",result:audioExpired?null:"合成机器转写"};item.local_audio[1]=value;}
+  else if(action==="social-private-preview"){const j=job("preview",{status:"drafted",name:"模拟图片联系人",text:body.local_audio_id?"合成本地语音草稿":body.supplied?"合成人工材料草稿":"合成图片草稿",reason:"仅拟稿，未发送。"});previews.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}
   else if(action==="social-private-notice"){const j=job("notice",{status:"needs_review",returned_to_inbox:true,requires_original_confirmation:true,visible_preview:["模拟评论通知"],reason:"需要核对原评论"});notices.set(body.device+":"+body.platform,j);value={run_id:j.run_id};}
   else if(action==="social-notification-associate")value={status:"linked_saved_original",can_draft:true,reason:"已找到模拟原评论，未公开发布。"};
   else if(action==="social-notification-draft")value={status:"linked_saved_original",can_draft:true,text:"模拟原评论回复草稿",reason:"已拟稿，未保存未发送。"};
@@ -127,10 +133,11 @@ const mock={name:"phoneflow-frontend-fixture-only",configureServer(s){s.middlewa
   }
   else if(action==="assistant"&&q.view==="profiles")value={profiles:[{name:"模拟人设",default:true,style:"简短"}],list:[]};
   else if(action==="assistant")value={list:[],more:false};
-  else if(action==="plans"&&method==="GET")value={model,plans,tasks:[],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};
-  else if(action==="plans"&&body.op==="model"){model={...model,...body.configuration,configured:true,ready:true};value={model,plans,tasks:[],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
-  else if(action==="plans"&&body.op==="create-wechat"){await sleep(200);plans.push({id:"plan1",name:"模拟微信计划",kind:"wechat",device:body.device,interval_seconds:body.interval_minutes*60,max_runs:body.max_runs,window_start:body.window_start,window_end:body.window_end,state:"paused",enabled:false,wake_on_due:body.wake_on_due,runs:0,recent:[]});value={model,plans,tasks:[],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
-  else if(action==="plans"&&body.op==="cancel"){plans=plans.map(p=>p.id===body.id?{...p,state:"cancelled"}:p);value={model,plans,tasks:[],wechat:[]};}
+  else if(action==="plans"&&method==="GET")value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};
+  else if(action==="plans"&&body.op==="model"){model={...model,...body.configuration,configured:true,ready:true};value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
+  else if(action==="plans"&&body.op==="create-mobile-goal"){assert.deepEqual(Object.keys(body).sort(),["device","goal","op","platforms"]);plans.push({id:"goal1",name:"手机 AI 目标任务",goal:body.goal,kind:"mobile_agent",platforms:body.platforms,device:body.device,interval_seconds:900,max_runs:1,window_start:0,window_end:1440,state:"paused",enabled:false,runs:0,recent:[]});value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}]};}
+  else if(action==="plans"&&body.op==="create-wechat"){await sleep(200);plans.push({id:"plan1",name:"模拟微信计划",kind:"wechat",device:body.device,interval_seconds:body.interval_minutes*60,max_runs:body.max_runs,window_start:body.window_start,window_end:body.window_end,state:"paused",enabled:false,wake_on_due:body.wake_on_due,runs:0,recent:[]});value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[{alias:"A",label:"模拟甲手机",count:1}]};}
+  else if(action==="plans"&&body.op==="cancel"){plans=plans.map(p=>p.id===body.id?{...p,state:"cancelled"}:p);value={model,plans,tasks:[],devices:[{alias:"A",label:"模拟甲手机"},{alias:"B",label:"模拟乙手机"}],wechat:[]};}
   else if(action==="model-probe"){await sleep(150);if(probeFailure){probeFailure=false;value={ok:false,code:"timeout",message:"模拟接口超时",elapsed_ms:100};}else value={ok:true,message:"模拟连接成功",elapsed_ms:80};}
   else if(action==="knowledge"&&method==="GET"){if(q.op==="scopes")value={scopes:["业务甲","业务乙",...new Set(docs.map(d=>d.scope))]};else if(q.op==="list")value={documents:docs.filter(d=>d.scope===q.scope)};else if(q.op==="get")value=docs.find(d=>d.id===q.id);else value={status:"missing",facts:[]};}
   else if(action==="knowledge"&&body.op==="stage"){const d={...body,id:"doc1",version:1,state:"staged",facts:[]};docs.push(d);value=d;}
@@ -175,6 +182,7 @@ try{
   async function fill(e,v){await waitFor(available(e),"field "+e);await ev(`(()=>{const el=${e};const p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(el,${JSON.stringify(v)});el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));})()`);}
   async function check(e){await waitFor(available(e),"checkbox");if(!await ev(`(${e}).checked`))await click(e);}
   async function open(t){await click(summary(t));}
+  async function ensureOpen(t){const e=summary(t);await waitFor(available(e),t);if(!await ev(`(${e}).parentElement.open`))await click(e);}
   async function go(view=""){await call("Page.navigate",{url:`http://127.0.0.1:${port}/${view?"?view="+view:""}`});await waitFor("!!document.querySelector('.app')&&document.body.innerText.includes('遥控器')","app loads");}
   const last=a=>requests.findLast(r=>r.action===a)?.body;
   async function screenshot(name,width=1100,height=920){
@@ -187,6 +195,9 @@ try{
     await call("Emulation.clearDeviceMetricsOverride");
   }
   await call("Runtime.enable");await call("Page.enable");
+  await call("Page.bringToFront");
+  await call("Emulation.setFocusEmulationEnabled",{enabled:true});
+  await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
   await go();await waitFor("document.querySelectorAll('.remote-device-option').length===2","two phones");
   assert.equal(await ev("document.querySelectorAll('.simple-app:disabled').length"),3);
   await screenshot("01-home-no-device");
@@ -202,8 +213,24 @@ try{
   await waitFor("document.documentElement.dataset.motion==='paused'&&document.querySelector('.hero-atmosphere').dataset.motion==='off'","motion pause");
   assert.equal(await ev("getComputedStyle(document.querySelector('.chip-flux')).animationName"),"none");
   await click("document.querySelector('.motion-toggle')");
-  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='on'","motion resume");
-  assert.match(await ev("getComputedStyle(document.querySelector('.chip-flux')).animationName"),/chip-radiate/);
+  await waitFor("document.documentElement.dataset.motion==='auto'&&document.querySelector('.hero-atmosphere').dataset.motion===(document.hidden?'off':'on')","motion resumes only when the actual tab is visible");
+  if(!await ev("document.hidden"))assert.match(await ev("getComputedStyle(document.querySelector('.chip-flux')).animationName"),/chip-radiate/);
+  // CI headless tab visibility can differ. Exercise both visibility transitions
+  // on the app's real event handler without assuming the runner exposes a foreground window.
+  await ev("Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='off'","hidden tab pauses motion");
+  await ev("Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='on'","visible tab resumes motion");
+  await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='off'","reduced motion overrides user play");
+  await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion==='on'","normal motion returns");
+  await click("document.querySelector('.motion-toggle')");
+  await waitFor("document.documentElement.dataset.motion==='paused'&&JSON.parse(localStorage.getItem('phoneflow.appearance')).paused===true","explicit paused preference stored");
+  await click("document.querySelector('.motion-toggle')");
+  await waitFor("document.documentElement.dataset.motion==='auto'&&JSON.parse(localStorage.getItem('phoneflow.appearance')).paused===false","explicit play preference stored");
+  await ev("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("document.querySelector('.hero-atmosphere').dataset.motion===(document.hidden?'off':'on')","restore real tab visibility");
   await click("document.querySelector('.theme-toggle')");
   await waitFor("document.documentElement.dataset.theme==='light'","daylight theme");
   await screenshot("02b-spectrum-light",1280,900);
@@ -225,6 +252,27 @@ try{
   await call("Emulation.clearDeviceMetricsOverride");
   record("原版芯片及玻璃图标、深浅主题、暂停恢复、四种宽度保留操作入口");
 
+  // The shared PhoneFlow lease is not a local job; no stop/detail control
+  // exists for it, and switching devices does not transfer the busy state.
+  active=[{run_id:"shared-device/A",device:"A",device_label:A.label,title:"其他控制入口占用手机",workflow:"shared_device_lease",status:"running",state:"running",external_lease:"occupied",can_stop:false,detail_available:false}];
+  await waitFor(contains("其他控制入口占用手机"),"shared device lock is visible");
+  assert.equal(await ev("document.querySelectorAll('.simple-running .actions').length"),0);
+  await waitFor("document.querySelector('[aria-label=\"AI 托管\"]').disabled","shared phone cannot enable new service");
+  await click("document.querySelector('.simple-app.xhs')");
+  await waitFor(contains("其他控制入口占用手机"),"platform remote also shows shared lock");
+  assert(await ev(`(${btn("开始搜索")}).disabled`),"search disabled while other entrance owns phone");
+  await go();
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await waitFor(contains("空闲 · 等待任务"),"other phone stays available");
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await waitFor(contains("其他控制入口占用手机"),"switch back retains exact external lock");
+  active=[{...active[0],title:"手机占用状态暂不可确认",external_lease:"unknown"}];
+  await waitFor(contains("手机占用状态暂不可确认"),"uncertain lock never shown as idle");
+  active=[];
+  await waitFor(contains("空闲 · 等待任务"),"actual lease release clears shared lock");
+  await waitFor("!document.querySelector('[aria-label=\"AI 托管\"]').disabled","service control available after actual release");
+  record("共享物理租约占用、未知状态、独立手机及释放后恢复");
+
   await click("document.querySelector('.simple-app.xhs')");
   await click(btn("处理私信"));await waitFor(contains("本机已授权 3 人"),"A private list");await screenshot("03-xhs-private",390,844);
   await open("联系人设置");
@@ -240,7 +288,7 @@ try{
   await waitFor("!!document.querySelector('dialog[open]')","bind lock challenge");
   assert.equal(await ev(`(${label("联系人昵称","input")}).value`),"锁屏模拟联系人");
   phones=phones.map(p=>p.alias==="A"?{...p,status:"ready"}:p);
-  await click(btn("我已解锁，继续"));await waitFor(contains("锁屏模拟联系人"),"deferred bind returns");
+  await click("Array.from(document.querySelectorAll('dialog button')).find(e=>['我已解锁，继续','继续任务'].includes(e.innerText.trim()))","unlock continues the same task");await waitFor(contains("锁屏模拟联系人"),"deferred bind returns");
   await waitFor(`(${label("联系人昵称","input")}).value===""`,"binding form clears after actual result");
   record("解锁后原请求继续、无遗漏快速任务状态");
 
@@ -259,6 +307,19 @@ try{
   await check(label("我已核对填写","input"));await click(btn("根据已核对内容拟稿"));
   await waitFor(contains("合成人工材料草稿"),"manual attachment preview");
   assert.deepEqual(last("social-private-preview").supplied,[{number:1,kind:"voice",source:"manual_transcript",text:"模拟转写文字",confirmed:true}]);
+  await ensureOpen("识别本地音轨");assert(!await ev(available(btn("AI 理解音轨"))));
+  await ev(`(()=>{const f=document.querySelector('.social-private-panel input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array([1,2,3])],'fixture.wav',{type:'audio/wav'}));f.files=transfer.files;f.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  assert(!await ev(available(btn("AI 理解音轨"))));await check(label("我确认文件来自此消息附件","input"));await click(btn("AI 理解音轨"));
+  await waitFor(contains("原生媒体理解 · 待核对：合成机器转写"),"local audio result");
+  await click(btn("依据媒体理解 AI 拟稿（不发送）"));await waitFor(contains("合成本地语音草稿"),"machine draft");
+  assert.equal(last("social-private-preview").local_audio_id,"audio1");assert(!('send' in last("social-private-preview")));assert(!('supplied' in last("social-private-preview")));
+  audioExpired=true;await click(btn("填入待校对文字"));await waitFor(contains("未取得可用结果"),"expired transcript disappears");assert(!await ev(contains("原生媒体理解 · 待核对：合成机器转写")));
+  record("授权本地音轨、原生模型能力与单次同意、独立拟稿不发送、过期结果不可复制");
+
+  assert(await ev(contains("新文字回执待核对（不重发）")));
+  await click(row("模拟图片联系人","人工核对新文字"));await click(btn("确认不补发"));
+  await waitFor("!document.body.innerText.includes('新文字回执待核对（不重发）')","child receipt manual closure");
+  assert.equal(last("social-private-resolve").request_id,"followup-req1");assert(await ev(contains("内容待人工核对")));assert(await ev(contains("新文字已人工核对（不补发）")));
   record("未知回执结案、图片/人工附件拟稿");
   await open("原生评论通知（只读）");await click(btn("查看原生通知"));
   await waitFor(contains("关联已核实的原评论"),"notice result");await open("关联已核实的原评论（可选）");
@@ -271,6 +332,8 @@ try{
   const oldBatches=requests.filter(r=>r.action==="social-private-once").length;await ev(`(()=>{const el=${btn("回复未读（一次）")};el.click();el.click()})()`);await waitFor(contains("已确认或提交 1 条"),"reply batch");
   assert.equal(requests.filter(r=>r.action==="social-private-once").length,oldBatches+1);
   assert.deepEqual(last("social-private-once"),{device:"A",platform:"xhs",send:true});
+  await waitFor(contains("新文字拟稿（未发送）：合成新文字拟稿"),"independent text draft retained with media review");
+  assert(await ev(contains("待人工核对 1 项")));
   record("私信运行与完成状态");
   await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
   await click(btn("返回遥控器"));await click("document.querySelector('.simple-app.douyin')");await click(btn("处理私信"));
@@ -289,6 +352,23 @@ try{
   await open("高级菜单");await open("手动核对评论（可选）");
   await waitFor("Array.from(document.querySelectorAll('select option')).some(e=>e.value==='x1')","stored source report");
   await fill(label("选择最近已保存的搜索","select"),"x1");await waitFor(contains("模拟原评论"),"public comment loaded");
+  publicEntry={...publicEntry,submission_available:false};
+  await click(btn("查看并回复"));await waitFor(contains("原回复位置尚未确认"),"read-only comment status");
+  await click("Array.from(document.querySelectorAll('dialog button')).find(e=>e.innerText.trim()==='AI 拟稿')");
+  await waitFor(contains("AI 已拟稿"),"read-only local draft");
+  await click("Array.from(document.querySelectorAll('dialog button')).find(e=>e.innerText.trim()==='保存草稿')");
+  await waitFor(contains("已存在此电脑"),"read-only draft stored");
+  assert(await ev("Array.from(document.querySelectorAll('dialog button')).find(e=>e.innerText.trim()==='公开回复这条评论').disabled"));
+  const readonlySends=requests.filter(r=>r.action==="public-send").length;
+  await ev("Array.from(document.querySelectorAll('dialog button')).find(e=>e.innerText.trim()==='公开回复这条评论').click()");
+  assert.equal(requests.filter(r=>r.action==="public-send").length,readonlySends);
+  await click("document.querySelector('dialog button[aria-label=\"关闭\"]')");
+  await waitFor("!document.querySelector('dialog[open]')","read-only close");
+  publicEntry={...publicEntry,submission_available:true,text:"",state:"draft"};
+  record("仅只读评论保留AI草稿而无公开提交");
+  await ensureOpen("高级菜单");await ensureOpen("手动核对评论（可选）");
+  await waitFor("Array.from(document.querySelectorAll('select option')).some(e=>e.value==='x1')","stored source report after closing draft");
+  await fill(label("选择最近已保存的搜索","select"),"x1");await waitFor(contains("模拟原评论"),"public comment reloaded");
   await click(btn("查看并回复"));await waitFor("!!document.querySelector('dialog[open]')","public interaction modal");
   await click("Array.from(document.querySelectorAll('dialog button')).find(e=>e.innerText.trim()==='AI 拟稿')");
   await waitFor(contains("AI 已拟稿"),"public draft");
@@ -436,6 +516,25 @@ try{
   assert.equal(last("plans").device,"A");assert.equal(last("plans").auto,undefined);assert(await ev(contains("已暂停")));
   await click(btn("取消计划（保留历史）"));await waitFor("Array.from(document.querySelectorAll('article.knowledge-detail')).some(e=>e.innerText.includes('模拟微信计划')&&e.innerText.includes('已取消'))","plan cancelled");
   record("修改模型撤销原许可、仅拟稿暂停计划、防止重复创建、取消保留历史");
+  await click(btn("新建目标任务"));
+  const goalForm="Array.from(document.querySelectorAll('.knowledge-form')).find(e=>e.innerText.includes('告诉 AI 要做什么')&&e.querySelector('textarea'))";
+  await waitFor(`Array.from((${goalForm}).querySelector('select').options).some(o=>o.value==='B')`,"goal devices loaded");
+  await fill(`(${goalForm}).querySelector('select')`,"B");
+  assert.equal(await ev(`(${goalForm}).querySelector('select').value`),"B");
+  const xhsGoal=`Array.from((${goalForm}).querySelectorAll('label')).find(e=>e.innerText.trim()==='小红书').querySelector('input')`;
+  await check(xhsGoal);assert(await ev(`(${xhsGoal}).checked`));
+  await fill(`(${goalForm}).querySelector('textarea')`,"查看小红书授权会话");assert.equal(await ev(`(${goalForm}).querySelector('textarea').value`),"查看小红书授权会话");
+  await click(btn("保存待启用目标"));await waitFor(contains("查看小红书授权会话"),"goal persisted paused");
+  assert.deepEqual(last("plans"),{op:"create-mobile-goal",device:"B",platforms:["xhs"],goal:"查看小红书授权会话"});
+  assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).some(e=>e.innerText.includes('查看小红书授权会话')&&e.innerText.includes('已暂停'))"));
+  assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).querySelector('button.primary').disabled"));
+  assert(await ev("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).innerText.includes('小红书 · 未检查')"));
+  plans=plans.map(p=>p.id==="goal1"?{...p,state:"expired",goal_steps:[{platform:"xhs",coverage:"limited",processed:1,drafted:1,review:0,parked:1}],last:{status:"partial",reason:"有限范围",used_calls:2,used_items:1}}:p);
+  await waitFor("Array.from(document.querySelectorAll('article.knowledge-detail')).find(e=>e.innerText.includes('查看小红书授权会话')).innerText.includes('小红书 · 有限范围')","durable goal receipt reflected");
+
+  await screenshot("m53-goal-card",390,844);
+  record("一次性自然语言目标只在高级菜单创建，选机选平台并保存暂停无发送权限");
+
   await click(btn("业务资料"));await click(btn("导入资料"));
   await fill(label("资料名称","input"),"模拟资料");
   await fill(label("或粘贴已掌握的业务说明","textarea"),"合成文字");
@@ -443,11 +542,12 @@ try{
   await click(btn("确认启用"));await waitFor(contains("该版本已启用"),"knowledge confirmed");
   await click(btn("停用该资料"));await waitFor(contains("该资料已停用"),"knowledge withdrawn");
   record("业务资料导入、确认、停用");
-  await go("boards");await waitFor(contains("模拟芯片"),"boards load");
+  await go("boards");await waitFor(contains("模拟芯片"),"boards load");await waitFor(contains("旧按键绑定，请重新保存"),"legacy binding not ready");
   await click(btn("改按键任务"));await fill(label("按键名称","input"),"模拟双机按键");
   await fill(label("控制模式","select"),"multi");await check(label("模拟乙手机","input"));
   await click(btn("保存设置"));await waitFor(contains("模拟双机按键"),"board saved");
   assert.deepEqual(last("board-save").routing,{mode:"multi",targets:["A","B"]});
+  assert.equal(Object.hasOwn(last("board-save"),"requires_rebind"),false);await waitFor(`!document.body.innerText.includes('旧按键绑定，请重新保存')`,"saved current binding no obsolete warning");
   await click(btn("改按键任务"));await fill(label("按键名称","input"),"不会保存");await click(btn("取消"));assert.equal(board.title,"模拟双机按键");
   record("按键一芯多机设置、双手机范围、取消编辑");
   await go("douyin");await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
@@ -468,6 +568,73 @@ try{
   await waitFor("document.body.innerText.includes('已保存')||document.body.innerText.includes('模拟导出.xlsx')","export result");
   assert.equal(last("export").run_id,"d1");
   record("任务目录、历史记录筛选、打开详情及模拟 Excel 导出");
+  reports.push({...reports[0],run_id:"legacy1",title:"模拟旧历史任务",status:"interrupted",state:"interrupted",history_resume_ready:false,reason:"DeviceOffline"});
+  await go("tasks");await fill("document.querySelector('input[type=search]')","模拟旧历史任务");await waitFor(contains("模拟旧历史任务"),"legacy record visible");
+  await click("Array.from(document.querySelectorAll('.simple-result-list button')).find(e=>e.innerText.includes('模拟旧历史任务'))");
+  await waitFor(contains("原任务配置无法核对，请新建读取任务"),"legacy history cannot claim current execution scope");
+  assert.equal(await ev("Array.from(document.querySelectorAll('button')).some(e=>e.innerText.includes('接着完成'))"),false);
+  await click("Array.from(document.querySelectorAll('button')).find(e=>['导出 Excel','保存全部结果为表格'].includes(e.innerText.trim()))");await waitFor("document.body.innerText.includes('已保存')||document.body.innerText.includes('模拟导出.xlsx')","legacy still exports");
+  assert.equal(last("export").run_id,"legacy1");
+  record("旧历史缺少输入执行范围时不续跑，已保存原结果仍可导出");
+  // The old A component was unmounted while its request was in flight.
+  await go("xhs");await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await click(btn("处理私信"));await open("联系人设置");
+  await fill(label("联系人昵称","input"),"旧任务延迟测试");
+  const lateBind=holdBind=heldResponse();
+  await click(btn("绑定并授权回复"));await waitHeld(lateBind);
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  lateBind.release();await sleep(500);
+  assert.equal(await ev("!!document.querySelector('dialog[open]')"),false,"late old A lock response must not reopen unlock dialog");
+  assert.equal(last("social-private-bind").device,"A");
+  record("A→B→A不接受旧任务延迟解锁响应");
+
+  active=[{run_id:"m56-a",device:"A",workflow:"xhs_note_review",title:"状态竞态甲",status:"running",state:"running",can_stop:true,detail_available:false},{run_id:"m56-b",device:"B",workflow:"douyin_review",title:"状态竞态乙",status:"running",state:"running",can_stop:true,detail_available:false}];
+  await go();await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await waitFor(available(btn("停止")),"A running stop");
+  const lateStatus=holdStatus=heldResponse();await waitHeld(lateStatus);
+  await click(btn("停止"));await waitFor(contains("正在停止"),"A stop acknowledgement");
+  assert.deepEqual(last("remote-stop"),{run_id:"m56-a",device:"A"});
+  lateStatus.release();await sleep(400);
+  assert.equal(await ev(available(btn("停止"))),false,"old GET must not reenable acknowledged stop");
+  assert.equal(await ev(`(${btn("正在停止")}).disabled`),true);
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await waitFor(available(btn("停止")),"B remains independent");
+  active=[];
+  record("停止回执不被旧状态覆盖，乙设备任务不受影响");
+
+  const hardwareWrites=requests.length;
+  phones=phones.map(p=>({...p,input_mode:p.alias==="A"?"hardware":"adb_compat",hardware_ready:false,hardware_lab:p.alias==="A"?{scope:"neutral_lab_only",production_ready:false,stages:{relative_pointer:"movement_observed_strict_pending"}}:null,status:"ready"}));
+  await go();await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+  await waitFor(contains("硬件待验证"),"hardware mode pending");
+  await open("高级菜单");await open("硬件能力");await waitFor(contains("触摸、中文输入、系统解锁尚未认证"),"hardware capability gate shown");
+  await waitFor(contains("实验室样本，不代表这台手机已通过认证"),"lab scope is not device certification");
+  await waitFor(contains("相对鼠标：已观察真实移动，严格回执待验证"),"real observation still lacks strict receipt");
+  await waitFor("Array.from(document.querySelectorAll('.simple-app')).length===3&&Array.from(document.querySelectorAll('.simple-app')).every(e=>e.disabled)","hardware cannot start tasks");
+  await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟乙手机'))");
+  await waitFor(contains("ADB 兼容"),"explicit compatible device");
+  await waitFor("Array.from(document.querySelectorAll('.simple-app')).length===3&&Array.from(document.querySelectorAll('.simple-app')).every(e=>!e.disabled)","compatible device remains runnable");
+  assert.equal(requests.length,hardwareWrites,"mode display and device selection must not submit");
+  for(const platform of ["xhs","douyin"]){
+    await go(platform);await click("Array.from(document.querySelectorAll('.remote-device-option')).find(e=>e.innerText.includes('模拟甲手机'))");
+    await waitFor(contains("硬件输入尚未认证"),"direct platform hardware status");
+    assert.equal(await ev(`(${btn("开始搜索")}).disabled`),true);
+    await click(btn("查看私信授权"));
+    await waitFor(contains("查看或撤销授权"),"local authorization remains accessible");
+    await open("联系人设置");await fill(label("联系人昵称","input"),"硬件待认证测试");
+    await open(platform==="xhs"?"原生评论通知（只读）":"原生互动通知（只读）");
+    for(const title of ["回复未读（一次）","绑定并授权回复","查看原生通知"])
+      assert.equal(await ev(`(${btn(title)}).disabled`),true);
+    assert.equal(requests.length,hardwareWrites,"direct route and local view must not execute");
+    await open("高级菜单");await open("历史记录与导出");
+    await waitFor(available(btn("查看历史结果")),"local history remains accessible");
+    if(platform==="xhs"){
+      await waitFor(available(row("模拟普通联系人","撤销授权")),"local authorization revoke stays available");
+    }
+  }
+  record("直达抖音和小红书：硬件不认证禁止新动作、保留本地私信授权");
+
+  record("硬件待认证禁用任务、选另一台明确兼容设备、零提交");
   assert.deepEqual(unexpected,[],"unexpected API calls");assert.deepEqual(runtimeErrors,[],"runtime exceptions");
   console.log("COMPLETE",passed.length,"scenarios",requests.length,"fixture-only mutations",JSON.stringify(passed));
 }catch(e){console.error(e);console.error("PASSED",JSON.stringify(passed));console.error("UNEXPECTED",JSON.stringify(unexpected));console.error("LAST REQUESTS",JSON.stringify(requests.slice(-10)));process.exitCode=1;}

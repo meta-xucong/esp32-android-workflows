@@ -7,6 +7,7 @@ import sqlite3
 from . import agent_cycle, model, reply_context
 from .scheduler import ScopeChanged,Cancelled,DEVICE_WAIT_REASONS
 from .. import live, runtime, social_private_once as social
+from ..device.hardware_binding import plan_control_scope
 
 SOCIAL=("douyin","xhs")
 PLATFORMS=(*SOCIAL,"wechat")
@@ -16,6 +17,7 @@ SCHEDULE=("start","end","duration_seconds","activated_at","interval_seconds","wi
 
 def snapshot(work,config,alias,platforms):
     settings,_,_=live.binding(Path(config),alias)
+    control_scope=plan_control_scope(settings)
     binding=settings["_binding"]
     if not binding.get("stable"):raise ScopeChanged("physical binding required")
     contacts={}
@@ -31,10 +33,10 @@ def snapshot(work,config,alias,platforms):
             social.contacts(work,platform,binding) if c.enabled and not c.held])
         if not contacts[platform]:raise ScopeChanged("no authorized native contacts")
     return {"binding":binding,"physical_key":settings["_lock_key"],"reply_binding":reply_context.resolve(work,settings),
-            "contacts":contacts,**({"wechat":wx_spec} if wx_spec is not None else {})}
+            "contacts":contacts,**control_scope,**({"wechat":wx_spec} if wx_spec is not None else {})}
 
 
-def make_spec(work,config,alias,platforms,auto=None):
+def make_spec(work,config,alias,platforms,auto=None,*,goal=None):
     if not isinstance(platforms,(list,tuple)) or not platforms or any(not isinstance(p,str) or p not in PLATFORMS for p in platforms):
         raise ValueError("select a supported messaging platform")
     platforms=list(dict.fromkeys(platforms))
@@ -49,6 +51,9 @@ def make_spec(work,config,alias,platforms,auto=None):
     if auto is not None:
         task["auto"]=normalize_auto(bound,auto)
         task["name"]="手机 AI 智能回复" if "wechat" in platforms else "社交 AI 智能回复"
+    if goal is not None:
+        from .goal_plan import validate
+        task["goal"]=goal;task["goal"]=validate(task);task["name"]="手机 AI 目标任务"
     return task,"mobile-agent/"+bound["physical_key"]
 
 
@@ -109,6 +114,7 @@ def authorization(run,item):
 def validate_preview(work,run,target,revision,text,reply_kind,refs,eligible):
     from . import knowledge
     from .. import social_media_reply as media
+    from ..publishing import TargetUnavailable
     spec=run["spec"]
     if (spec["kind"]!="mobile_agent" or eligible is not True or reply_kind not in {"general","grounded"}
             or not isinstance(refs,list) or (reply_kind=="grounded" and not refs)
@@ -121,10 +127,21 @@ def validate_preview(work,run,target,revision,text,reply_kind,refs,eligible):
     if row is None:return False
     key=(platform,spec["identity"],account,contact)
     pending=media.get_pending(work,key)
-    if not pending or pending["status"] not in {"needs_review","understood"} or not pending.get("source"):return False
-    if social.source_request_id(key,pending["source"])!=revision:return False
-    try:preview=json.loads(pending["evidence"] or "{}").get("agent_preview",{})
-    except (ValueError,AttributeError):return False
+    if not pending or not pending.get("source"):return False
+    try:
+        evidence=json.loads(pending["evidence"] or "{}")
+        if pending["status"]=="media_review":
+            from .. import social_followup_receipts as child
+            source=evidence.get("followup_source")
+            if (evidence.get("followup_pending") is not False or evidence.get("followup_draft")!=text or child.active(work,key) is not None
+                    or not social.appended_review_text(evidence.get("followup_anchor") or pending["source"],child.canonical(source))):return False
+            preview=evidence.get("followup_agent_preview",{})
+            if not isinstance(preview,dict) or preview.get("request_id")!=revision:return False
+        elif pending["status"] in {"needs_review","understood"}:
+            source=pending["source"];preview=evidence.get("agent_preview",{})
+        else:return False
+        if social.source_request_id(key,source)!=revision:return False
+    except (ValueError,TypeError,AttributeError,TargetUnavailable):return False
     if not isinstance(preview,dict):return False
     auth={"plan":run["plan"],"epoch":run["epoch"],"target":target,"policy":spec["auto"]["policy"]}
     policy=preview.get("policy") or {}
@@ -175,6 +192,9 @@ def unchanged(work,spec):
                 or not isinstance(spec.get("platforms"),list)
                 or not spec["platforms"] or any(x not in PLATFORMS for x in spec["platforms"])):
             raise ScopeChanged()
+        if "goal" in spec:
+            from .goal_plan import validate
+            validate(spec)
         found=snapshot(work,spec["config"],spec["device"],spec["platforms"])
         auto=spec.get("auto")
         if auto is not None and (not isinstance(auto,dict) or auto.get("mode")!="social_dynamic"
@@ -221,12 +241,25 @@ def drive(scheduler,run,provider,*,app=None):
     # Rotate by actually claimed occurrences. A long-running device or missed
     # wall-clock slot must not repeatedly choose the same first platform.
     order=scheduler.platform_order(run)
+    goal=None
+    if "goal" in spec:
+        from .goal_plan import GoalOrder
+        goal=GoalOrder(o)
+        # Do not spend model budget before the original device is available.
+        status=app.access.status(spec["device"])
+        if status=="changed":raise ScopeChanged("physical phone changed")
+        if status not in {"ready","locked","sleeping"}:return "device_wait",DEVICE_WAIT_REASONS.get(status,DEVICE_WAIT_REASONS["unknown"])
     processed=0;drafted=0;holds=0;sent=0
     try:
-        for position,platform in enumerate(order):
+        for position in range(len(order)):
             remaining=min(o.remaining_items,spec['max_items']-processed,social.MAX_CONTACTS)
             if remaining<=0:break
+            if goal:unchanged(scheduler.work,spec)
+            platform=goal.next() if goal else order[position]
+            if platform is None:break
+            before=(processed,drafted,holds)
             o.check()
+            if goal:unchanged(scheduler.work,spec)
             scheduler.platform_progress(run,platform)
             if platform=="wechat":
                 from . import wechat_watch
@@ -237,8 +270,11 @@ def drive(scheduler,run,provider,*,app=None):
                 sent+=stats.get("sent",0);holds+=stats.get("review",0)
                 if outcome=="device_wait":return outcome,reason
                 o.check();unchanged(scheduler.work,spec)
-                if len(platforms)>1 and not wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline):
-                    return "partial",reason+("；当前界面未确认空闲，剩余平台留待后续。" if position+1<len(order) else "；本轮结果已保留，当前界面未确认空闲，后续轮次先核对设备。")
+                parked=(wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline,verify_home=True) is True if goal else
+                        len(platforms)==1 or wechat_watch.park_for_other_platform(scheduler,wx_run,o.deadline))
+                if goal:goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=bool(parked),coverage=stats.get("scan_coverage","unavailable"))
+                if not parked:
+                    return "partial",(goal.summary()+reason if goal else reason+("；当前界面未确认空闲，剩余平台留待后续。" if position+1<len(order) else "；本轮结果已保留，当前界面未确认空闲，后续轮次先核对设备。"))
                 continue
             result=social.run(app,platform,spec["device"],send=False,agent_draft=True,limit=remaining,
                 expected_binding=frozen["binding"],occurrence=o,
@@ -246,15 +282,22 @@ def drive(scheduler,run,provider,*,app=None):
             processed+=len(result["results"])
             drafted+=sum(x.get("status")=="drafted" for x in result["results"])
             sent+=sum(x.get("status") in {"confirmed","submitted"} for x in result["results"])
-            holds+=sum(x.get("status") in {"needs_review","media_review","not_visible","submitted"} for x in result["results"])
+            # The batch can retain held reviews outside its selected results.
+            # Count that durable summary without double-counting rows returned.
+            visible_holds=sum(x.get("media_review_pending") is True or x.get("status") in {"needs_review","media_review","submitted"} for x in result["results"])
+            holds+=max(visible_holds,result.get("remaining_review",0))+sum(x.get("status")=="not_visible" for x in result["results"])
             if result["status"] in {"account_changed","no_contacts"}:
                 # The actual native account is outside the frozen scope. Halt
                 # this plan instead of silently looping on the wrong account.
                 raise ScopeChanged("native account or authorization changed")
             o.check()
-            if len(platforms)>1 and result.get("parked") is False:break
+            parked=(result.get("parked") is True) if goal else not (len(platforms)>1 and result.get("parked") is False)
+            if goal:
+                coverage="verified" if result.get("coverage")=="all_registered" and not result.get("continuation") and not result.get("scan_limit_reached") and not result.get("remaining_count") and not result.get("remaining_unseen") and not result.get("remaining_review") else "limited" if result.get("coverage") in {"all_registered","bounded_visible"} else "unavailable"
+                goal.receipt(platform,processed=processed-before[0],drafted=drafted-before[1],holds=holds-before[2],parked=parked,coverage=coverage)
+            if not parked:break
     except agent_cycle.BudgetExhausted:
-        return "partial","Agent model or event budget exhausted; remaining work retained"
+        return "partial",(goal.summary()+"模型或条目预算已用完，保留已有结果。" if goal else "Agent model or event budget exhausted; remaining work retained")
     except runtime.DeviceMismatch as exc:
         raise ScopeChanged("physical phone changed") from exc
     except AccessError as exc:
@@ -262,4 +305,6 @@ def drive(scheduler,run,provider,*,app=None):
         if exc.status=="unlock_binding_changed":raise ScopeChanged("physical phone changed") from exc
         if exc.status in DEVICE_WAIT_REASONS:return "device_wait",DEVICE_WAIT_REASONS[exc.status]
         raise
-    return "partial",f"本轮处理 {processed} 项，拟稿 {drafted} 项，已提交 {sent} 项，待核实 {holds} 项，模型调用 {o.model_calls} 次。"
+    report=f"本轮处理 {processed} 项，拟稿 {drafted} 项，已提交 {sent} 项，待核实 {holds} 项，模型调用 {o.model_calls} 次。"
+    if goal:return "partial",goal.summary()+f"处理 {processed} 项，拟稿 {drafted} 项，待核实 {holds} 项；不授权发送，模型调用 {o.model_calls} 次。"
+    return "partial",report

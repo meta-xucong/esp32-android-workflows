@@ -140,6 +140,9 @@ def device_catalog(configs):
     """Reject duplicate aliases/physical routes together; keep unrelated phones available."""
     from .ownership import route
     from .device.android import bound_service
+    from .device.input_port import execution_mode, mode_generation
+    from .device.hardware_capabilities import status as hardware_status
+    from .device.hardware_lab import lab_progress
     import re
     candidates=[];errors=[]
     def problem(path,message):
@@ -150,6 +153,8 @@ def device_catalog(configs):
             dev=obj.get("device",{})
             if not isinstance(dev,dict) or dev.get("driver")!="adb":
                 raise ValueError("需要有效的 ADB 手机配置")
+            mode=execution_mode(dev)
+            generation=mode_generation(dev)
             alias=dev.get("alias"); serial=dev.get("serial")
             if not isinstance(alias,str) or not alias.strip() or len(alias)>80 or alias!=alias.strip():
                 raise ValueError("设备别名无效")
@@ -180,7 +185,8 @@ def device_catalog(configs):
                 if match:=re.fullmatch(r"adb-([A-Za-z0-9]+)-[A-Za-z0-9]+",service):
                     claims.add(("physical",match[1]))
             candidates.append((path,alias,profiles,{"alias":alias,"label":label,"profiles":profiles,
-                    "transport":transport,"defaults":overrides,"reply_profile":reply_profile,"identity":identity},claims))
+                    "transport":transport,"input_mode":mode,"input_generation":generation,"hardware_ready":False,"hardware_capabilities":hardware_status()["capabilities"] if mode=="hardware" else {},
+                    "hardware_lab":lab_progress() if mode=="hardware" else None,"defaults":overrides,"reply_profile":reply_profile,"identity":identity},claims))
         except FileNotFoundError:
             problem(path,"配置文件不存在")
         except (OSError,ValueError,TypeError,AttributeError,RequestError) as exc:

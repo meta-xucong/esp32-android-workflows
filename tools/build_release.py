@@ -18,7 +18,7 @@ PRIVATE = {".git", ".local", ".venv", "__pycache__", "dist", "outputs", "profile
            "secrets", "runtime", "artifacts", "venv", "node_modules", "build", "wheelhouse"}
 BINARY = {".sqlite", ".sqlite3", ".db", ".log", ".xlsx", ".pem", ".key", ".jar", ".apk", ".dex",
           ".zip", ".bin", ".class", ".exe", ".png", ".jpg", ".jpeg", ".webp", ".whl", ".pyc",
-          ".p12", ".pfx", ".har", ".mp4", ".mov", ".wav", ".mp3", ".csv", ".jsonl", ".sqlite-wal", ".sqlite3-wal",
+          ".p12", ".pfx", ".har", ".mp4", ".mov", ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".webm", ".mkv", ".wma", ".aiff", ".amr", ".csv", ".jsonl", ".sqlite-wal", ".sqlite3-wal",
           ".sqlite-shm", ".sqlite3-shm", ".db-wal", ".db-shm"}
 ASSETS = json.loads((ROOT / "contracts/public-assets.json").read_text(encoding="utf-8"))
 

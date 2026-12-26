@@ -99,6 +99,57 @@ class TimelineTests(unittest.TestCase):
 
     @patch('phoneflow.social_media_reply.screen.read_screen',return_value=Mock(status='ready'))
     @patch('phoneflow.social_media_reply.observed_rows',return_value=([OP,POST],ED))
+    def test_asynchronous_capture_timing_requires_bracket_and_can_recover_clock(self,rows,ready):
+        sel=selection()
+        for platform in ('douyin','xhs'):
+            class MovingPlayer(OfflinePlayer):
+                def capture(self,package):
+                    frame=super().capture(package)
+                    if len(self.captures)==2:self.pos+=2
+                    return frame
+            phone=MovingPlayer(platform);seen=[]
+            def inspect(req):
+                seen.append(req)
+                return visual_answer(sel,req)
+            result=media.collect(phone,platform,sel,inspect)
+            self.assertIsNone(result['sample_positions_seconds'][1])
+            self.assertEqual(result['time_coverage'],'partial_timing')
+            self.assertEqual(seen[0]['frame_positions'],result['sample_positions_seconds'])
+            self.assertFalse(result['visual_complete'])
+            self.assertEqual(result['audio_coverage'],'unavailable')
+            class RecoveredPlayer(OfflinePlayer):
+                def layout(self,**kw):
+                    self.clock=self.pos>=4
+                    return super().layout(**kw)
+            phone=RecoveredPlayer(platform);seen=[]
+            result=media.collect(phone,platform,sel,inspect)
+            self.assertEqual(result['frames_verified'],3)
+            self.assertEqual(result['sample_positions_seconds'],[None,4,7])
+            self.assertEqual(seen[0]['frame_positions'],[None,4,7])
+            self.assertEqual(phone.back,1)
+            class LoopDuringCapture(OfflinePlayer):
+                def capture(self,package):
+                    frame=super().capture(package)
+                    if len(self.captures)==3:self.pos=0
+                    return frame
+            phone=LoopDuringCapture(platform);seen=[]
+            result=media.collect(phone,platform,sel,inspect)
+            self.assertEqual(result['frames_verified'],2)
+            self.assertEqual(len(seen[0]['frames']),2)
+            self.assertEqual(phone.back,1)
+            class DurationChanged(OfflinePlayer):
+                def capture(self,package):
+                    frame=super().capture(package)
+                    self.duration+=1
+                    return frame
+            phone=DurationChanged(platform);seen=[]
+            with self.assertRaises(TargetUnavailable):
+                media.collect(phone,platform,sel,inspect)
+            self.assertEqual(seen,[])
+            self.assertEqual(phone.back,0)
+
+    @patch('phoneflow.social_media_reply.screen.read_screen',return_value=Mock(status='ready'))
+    @patch('phoneflow.social_media_reply.observed_rows',return_value=([OP,POST],ED))
     def test_passive_capture_extends_only_for_verified_clock_and_handles_loop(self,rows,ready):
         sel=selection()
         for platform in ('douyin','xhs'):
@@ -191,6 +242,7 @@ class AudioProofTests(unittest.TestCase):
         self.assertFalse(media.cached_content_valid(content({**current,'title':'other title'}),[sel]))
         legacy={k:v for k,v in current.items() if k!='evidence_version'}
         self.assertFalse(media.cached_content_valid(content(legacy),[sel]))
+        self.assertFalse(media.cached_content_valid(content({**current,'evidence_version':1}),[sel]))
         self.assertFalse(media.cached_content_valid(content({**current,'visual_complete':True}),[sel]))
         self.assertFalse(media.cached_content_valid(content({**current,'sample_positions_seconds':[19,5,1]}),[sel]))
         self.assertFalse(media.cached_content_valid(content({**current,'audio_source':None}),[sel]))
@@ -225,6 +277,25 @@ class AudioProofTests(unittest.TestCase):
 
 
 class MediaModelOrderingTests(unittest.TestCase):
+    def test_partial_timing_preserves_unknown_per_frame_in_model_batches(self):
+        provider=Mock();seen=[]
+        def answer(request,deadline):
+            self.assertIn('null position',request['rule'])
+            seen.extend(item['playback_position_seconds'] for item in request['items'])
+            return {'items':[{'number':item['number'],'match':True,'visible_title':POST['title'],'visible_author':POST['author'],
+                              'kind':'video','observation':'visible fixture'} for item in request['items']]}
+        provider.complete.side_effect=answer
+        vision=media.MediaModel(provider,time.monotonic()+30,encode=lambda _:b'jpeg')
+        req={'title':POST['title'],'author':POST['author'],'frames':[b'fake']*5,'duration_seconds':300,'frame_positions':[None,21,None,100,100]}
+        result=vision(req)
+        self.assertEqual(seen,req['frame_positions'])
+        self.assertEqual(result['observation_by_frame'],[0]*5)
+        for bad in ([None]*5,[None,21,None,20,100],[None,True,None,100,100],[None,21,None,301,301]):
+            with self.assertRaises(model.ModelInvalid):
+                vision({**req,'frame_positions':bad})
+        with self.assertRaises(model.ModelInvalid):
+            vision({**req,'duration_seconds':video.MAX_DURATION_SECONDS+1})
+
     def test_long_sequence_batched_in_chronological_order_with_local_timing(self):
         provider=Mock();request_times=[]
         def answer(request,deadline):

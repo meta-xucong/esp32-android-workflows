@@ -97,6 +97,11 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 public_path(name)
 
+    def test_private_media_never_in_source_package(self):
+        for extension in ("wav","mp3","m4a","aac","flac","ogg","opus","webm","mkv","mov","mp4","wma","aiff","amr"):
+            with self.subTest(extension=extension),self.assertRaises(ValueError):
+                public_path("assets/private-original."+extension)
+
     def test_changed_asset_under_reviewed_name_cannot_enter_package(self):
         path = "console/public/mark.png"
         self.assertEqual(public_path(path).as_posix(), path)

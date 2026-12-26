@@ -2,6 +2,7 @@
 
 import time
 
+from .device.input_port import mode_options
 from .device.android import Android
 from .device.commands import BudgetExpired, CommandError, Control, StopRequested
 from .device.queue import Foreground
@@ -39,7 +40,7 @@ def run(config, alias, *, seconds, interval, stop=None):
     wait = recovery_seconds(settings, default=0) if wireless_ready(settings,serial,service) else 0
     control = Control(run_timeout=seconds, call_timeout=min(limit, 4), stop=stop)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,
-                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"))
+                        wireless_service=service, usb_serial=settings["device"].get("usb_serial"), **mode_options(settings))
     key = settings["_lock_key"]
     owner, foreground = Foreground("keepalive/" + key), Foreground(key)
     if not owner.try_acquire():

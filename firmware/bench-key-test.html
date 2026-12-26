@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PhoneFlow 独立外设测试</title>
+<style>body{margin:0;padding:24px;font:18px system-ui,sans-serif;background:#eef4ff;color:#173452}main{max-width:480px;margin:auto;background:white;border-radius:16px;padding:20px}output{display:block;padding:16px;border:1px solid #eee;border-radius:12px}small{color:#52657c}</style>
+<main><h1>硬件键盘台架</h1><p>仅观察标准 F8 键按下与释放，不输入文字，不提交任何消息。</p><output id="result">按下 0 次 · 释放 0 次 · 未按下</output><button id="clear" type="button">清空测试记录</button><p><small>保持本页前台；若系统不提供 F8 事件，应判定未验证，不能用其他键冒充。</small></p></main>
+<script>
+let down=0,up=0,held=false;
+const result=document.querySelector('#result');
+const update=()=>{result.textContent='按下 '+down+' 次 · 释放 '+up+' 次 · '+(held?'仍按下':'未按下');};
+addEventListener('keydown',e=>{if(e.key!=='F8')return;e.preventDefault();if(!e.repeat&&!held){down++;held=true;update();}});
+addEventListener('keyup',e=>{if(e.key!=='F8')return;e.preventDefault();if(held){up++;held=false;update();}});
+document.querySelector('#clear').onclick=()=>{down=0;up=0;held=false;update();};
+</script></html>

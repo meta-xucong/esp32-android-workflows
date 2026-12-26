@@ -119,6 +119,16 @@ class LastSearch(TestCase):
             self.update("UPDATE runs SET snapshot=? WHERE run_id=?", (raw, rid))
         self.assertFalse(self.jobs.exists())
 
+    def test_recent_report_uses_creation_order_after_clock_rollback(self):
+        first=self.fixture("xhs_feedback")
+        latest=self.fixture("xhs_feedback")
+        self.update("UPDATE runs SET created_at=? WHERE run_id=?", ("2026-12-26T08:00:00+00:00",first))
+        self.update("UPDATE runs SET created_at=? WHERE run_id=?", ("2026-12-26T07:59:00+00:00",latest))
+        result=self.find()
+        self.assertEqual(result["match"],"latest")
+        self.assertEqual(result["reports"][0]["run_id"],latest)
+        self.assertEqual(self.create()["run_id"],latest)
+
     def test_calendar_day_in_local_time_partial_and_missing_counts(self):
         rid = self.fixture("xhs_feedback")
         when = datetime.now().astimezone() - timedelta(days=1)

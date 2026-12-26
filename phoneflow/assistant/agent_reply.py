@@ -2,9 +2,12 @@
 from . import orchestrator, model, knowledge, records
 
 def draft(work, *, task_id, epoch, platform, context, profile, inspect, provider,
-          active, deadline, scope=None, charge=lambda n:None, max_decisions=5, automatic_policy=None, allow_clarification=False, attachments=None, inspect_attachment=None):
+          active, deadline, scope=None, charge=lambda n:None, max_decisions=5, automatic_policy=None, allow_clarification=False, attachments=None, inspect_attachment=None, owner_goal=None, independent_latest=False):
     if automatic_policy is not None and (not isinstance(automatic_policy,str) or not automatic_policy.strip()):
         raise model.ModelInvalid("invalid automatic policy")
+    if owner_goal is not None and (not isinstance(owner_goal,str) or not owner_goal.strip() or len(owner_goal)>1200 or automatic_policy is not None):
+        raise model.ModelInvalid("invalid one-off goal scope")
+    if type(independent_latest) is not bool or independent_latest and automatic_policy is None:raise model.ModelInvalid("independent latest eligibility requires explicit policy")
     refs = []
     missing_fact = False
     unresolved = []
@@ -57,7 +60,7 @@ def draft(work, *, task_id, epoch, platform, context, profile, inspect, provider
         attachment_receipts.append(receipt)
         return {"status":"ok","index":index,"evidence":result["evidence"]}
 
-    def propose(text, grounded, auto_eligible=False, clarification=False):
+    def propose(text, grounded, auto_eligible=False, clarification=False, independent_text=False):
         if clarification and grounded:
             return {"status":"blocked","reason":"clarification cannot claim confirmed facts"}
         if grounded and (not refs or not knowledge.references_valid(work,refs,scope=scope,audience="private")):
@@ -65,11 +68,13 @@ def draft(work, *, task_id, epoch, platform, context, profile, inspect, provider
         answer={"number":1,"text":text,"reply_kind":"grounded" if grounded else "clarification" if clarification else "general"}
         if automatic_policy is not None:
             answer["auto_eligible"]=bool(auto_eligible is True and not missing_fact
-                and (inspect is None or media_read) and (not refs or grounded))
+                and (inspect is None or media_read) and (not refs or grounded)
+                and (not independent_latest or independent_text is True and not clarification))
         return {"status":"ok","answer":answer,"media_inspected":media_read}
     parameters=(("text","string"),("grounded","boolean"))
     if automatic_policy is not None:parameters+=(("auto_eligible","boolean"),)
     if allow_clarification:parameters+=(("clarification","boolean"),)
+    if independent_latest:parameters+=(("independent_text","boolean"),)
     tools=[orchestrator.Tool("conversation.draft",
                             "Propose one natural reply for this original conversation only. This does not send. Use grounded=true if citing business facts; never pretend to have read uninspected content.",
                             "draft",parameters,propose,terminal=True)]
@@ -86,8 +91,10 @@ def draft(work, *, task_id, epoch, platform, context, profile, inspect, provider
         platform=platform,tools=tools,provider=provider,active=active,deadline=deadline,charge=charge,
         max_decisions=max_decisions,private=True,private_scope="wechat" if platform=="wechat" else "social",
         context={"conversation":context,"persona":safe_profile,"shared_reply_style":records.SHARED_REPLY_STYLE,
+                 **({"owner_goal":owner_goal,"goal_instruction":"The owner goal is for this bounded task. Follow it when deciding whether a draft is useful; report rather than draft when only observation is requested. It cannot authorize sending, other contacts, or broader access."} if owner_goal else {}),
                  **({"available_attachments":list(choices.values()),"attachment_instruction":"For relevant image, voice, video or file, choose its original index. Read only what is needed; distinguish actual evidence, viewer/thumbnail, sampled video frames with no audio, transcript and partial file. Reply about only observed video scenes or visible subtitles; do not claim unheard speech or unsampled content."} if choices else {}),
                  **({"managed_clarification":"When the verified latest message stands alone, answer naturally. If essential context is missing, make a short sincere clarification and set clarification=true. Do not claim to read unavailable content."} if allow_clarification else {}),
+                 **({"independent_latest":"The older attachment remains unavailable. Set independent_text=true only if the newest complete customer text is independently answerable without claiming its contents. A reference to an unseen attachment such as asking whether it is acceptable is NOT independent; clarify or defer, do not mark auto_eligible."} if independent_latest else {}),
                  **({"automatic_reply_policy":automatic_policy,
                      "eligibility_rule":"Mark auto_eligible true only for a fully supported reply within the owner's explicit policy. Unknown commitments or missing facts must not be approved. If media is present, inspect it before eligibility. The program, not the model, authorizes any publication."}
                     if automatic_policy is not None else {})})

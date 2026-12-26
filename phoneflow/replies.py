@@ -11,7 +11,7 @@ from threading import Event
 from uuid import UUID
 
 from . import entry, tasks
-from .publishing import Permit, TargetUnavailable, unique
+from .publishing import Permit, TargetUnavailable, unique, comment_address, comment_addressable
 from .storage import open_store, timestamp
 
 CONFIG = Path("config/local.toml")
@@ -65,9 +65,17 @@ def address(db, run_id, event, policy, mode):
             post = {k: note[k] for k in keys if k in note}
             for row in note["comments"]:
                 if row["id"] == event["comment_ref"] and row.get("text"):
-                    args = {"target": post, "comment_ref": {"id": row["id"], "text": row["text"]}}
-                    # Overlapping screen samples can contain the exact same comment.
-                    matches[json.dumps(args, sort_keys=True)] = args
+                    if not comment_addressable(row, post):
+                        raise TargetUnavailable
+                    args = {"target": post, "comment_ref": comment_address(row)}
+                    # Screen is a bounded navigation hint, never identity. An
+                    # exactly repeated observation can use its earliest screen.
+                    key = json.dumps({"target": post, "comment_ref": {k: v for k, v in args["comment_ref"].items() if k != "screen"}}, sort_keys=True)
+                    previous = matches.get(key)
+                    page = args["comment_ref"].get("screen")
+                    old_page = previous["comment_ref"].get("screen") if previous else None
+                    if previous is None or (type(page) is int and page > 0 and (type(old_page) is not int or old_page <= 0 or page < old_page)):
+                        matches[key] = args
     return platform + ".reply", unique(matches.values())
 
 
@@ -184,12 +192,21 @@ def ready(work_dir, event, *, device=None, config=CONFIG, permit=None):
         current = outcome(work_dir, db, rid)
         if current["status"] != "pending":
             return current
-        mode, alias, account, action, raw = db.execute(
-            """SELECT mode,device,account_ref,action,args FROM reply_events
+        mode, alias, account, action, raw, source_id = db.execute(
+            """SELECT mode,device,account_ref,action,args,reply_events.run_id FROM reply_events
                JOIN reply_routes USING(request_id) JOIN runs USING(run_id)
                WHERE request_id=?""", (rid,)).fetchone()
-        binding(mode, alias, action.split(".")[0], account, device, config)
-        args = {**json.loads(raw), "text": event["text"]}
+        policy = binding(mode, alias, action.split(".")[0], account, device, config)
+        saved_args = json.loads(raw)
+        if action in {"xhs.reply", "douyin.reply"}:
+            # Re-resolve the immutable source, including addressability. Old
+            # incomplete routes cannot silently reuse stripped thread scope.
+            target, comment = saved_args.get("target", {}), saved_args.get("comment_ref", {})
+            current_action, current_args = address(db, source_id, {"platform": action.split(".")[0],
+                "target_ref": target.get("ref"), "comment_ref": comment.get("id")}, policy, mode)
+            if current_action != action or current_args != saved_args:
+                raise PermissionError("原评论或讨论关系已变化，请重新创建回复请求。")
+        args = {**saved_args, "text": event["text"]}
         if mode == "adb" or permit is not None:
             if not permit or permit.request_id != rid or not permit.allows(action, args):
                 raise PermissionError

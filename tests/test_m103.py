@@ -24,6 +24,16 @@ class StorageTests(unittest.TestCase):
             self.root, before="45", gaps=True, limit=2)["runs"]], ["40", "3"])
         self.assertEqual(archive.history(self.root, status="partial", before="3")["runs"][0]["run_id"], "1")
 
+    def test_surviving_local_insert_order_and_cursor_after_sqlite_compaction(self):
+        with open_store(self.root) as store:
+            for name,stamp in (("first","2026-12-26T08:00:00+00:00"),("removed","2026-12-26T07:59:00+00:00"),("last","2026-12-26T07:58:00+00:00")):
+                with patch("phoneflow.storage.timestamp",return_value=stamp):store.create({"flow":{"name":"f"}},name)
+            with store.db:store.db.execute("DELETE FROM runs WHERE run_id='removed'")
+            store.db.execute("VACUUM")
+        self.assertEqual([r["run_id"] for r in archive.history(self.root)["runs"]],["last","first"])
+        self.assertEqual([r["run_id"] for r in archive.history(self.root,before="last")["runs"]],["first"])
+        with self.assertRaises(LookupError):archive.history(self.root,before="removed")
+
     def cli(self, *args):
         return dispatch(parse_args(["storage", "--work-dir", str(self.root), *args]))
 

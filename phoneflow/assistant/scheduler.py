@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS occurrences(
  resource TEXT NOT NULL, status TEXT NOT NULL, lease REAL, used_items INTEGER NOT NULL DEFAULT 0,
  used_calls INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '',
  UNIQUE(plan,due),FOREIGN KEY(plan) REFERENCES plans(id));
+CREATE TABLE IF NOT EXISTS goal_steps(
+ occurrence TEXT NOT NULL, platform TEXT NOT NULL, step INTEGER NOT NULL,
+ coverage TEXT NOT NULL DEFAULT 'unverified', processed INTEGER NOT NULL DEFAULT 0,
+ drafted INTEGER NOT NULL DEFAULT 0, review INTEGER NOT NULL DEFAULT 0,
+ parked INTEGER, PRIMARY KEY(occurrence,platform), UNIQUE(occurrence,step),
+ FOREIGN KEY(occurrence) REFERENCES occurrences(id));
 CREATE TABLE IF NOT EXISTS send_grants(
  id TEXT PRIMARY KEY,plan TEXT NOT NULL, occurrence TEXT NOT NULL, target TEXT NOT NULL,
  context_revision TEXT NOT NULL,status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1, UNIQUE(plan,target,context_revision));
@@ -132,6 +138,9 @@ class Scheduler:
             bound=unchanged(self.work,task)
             if resource!="mobile-agent/"+bound["physical_key"]:raise ScopeChanged()
         now=int(self.clock()); spec={**task,**params(obj,now)}
+        if "goal" in spec:
+            from .goal_plan import validate
+            validate(spec)
         ident=uuid4().hex
         with database(self.work,True) as db:
             for row in db.execute("SELECT id,spec FROM plans WHERE state NOT IN ('completed','expired','cancelled')"):
@@ -143,6 +152,7 @@ class Scheduler:
                 # service and legacy plans for the same physical conversation scope.
                 service_replacement=((spec.get("customer_service") and not old.get("customer_service"))
                                      or (spec.get("service_plan") and not old.get("service_plan")))
+                if spec.get("kind")=="mobile_agent" and ("goal" in spec)!=("goal" in old):duplicate=False
                 if duplicate and not service_replacement:
                     raise ValueError("已有该内容的计划，请直接查看或暂停原计划")
             db.execute("INSERT INTO plans(id,spec,resource) VALUES(?,?,?)",(ident,encode(spec),resource))
@@ -156,6 +166,8 @@ class Scheduler:
                 **{k:spec[k] for k in ("kind","task","name","mode","device","end","interval_seconds","max_runs",
                                        "max_items","max_calls","seconds","offset_minutes","window_start","window_end")},
                 **({"platforms":spec["platforms"],"service_plan":bool(spec.get("service_plan"))} if spec.get("kind")=="mobile_agent" else {}),
+                **({"goal":spec["goal"],"goal_steps":[dict(x) for x in db.execute(
+                    "SELECT platform,coverage,processed,drafted,review,parked FROM goal_steps WHERE occurrence=? ORDER BY step",(row["last_run"],))]} if "goal" in spec else {}),
                 "auto":spec.get("auto"),"wake_on_due":bool(spec.get("wake_on_due",False)),"session_unlock":bool(spec.get("session_unlock",False)),"epoch":row["epoch"],
                 "sent_attempts":db.execute("SELECT count(*) FROM send_grants WHERE plan=?",(row["id"],)).fetchone()[0],
                 "send_status":dict(db.execute("SELECT status,count(*) FROM send_grants WHERE plan=? GROUP BY status",(row["id"],))),
@@ -207,6 +219,7 @@ class Scheduler:
                 if spec["kind"]=="wechat" and not configuration.allow_private:raise ValueError("请先明确允许将选定微信会话用于该模型拟稿")
                 if spec["kind"]=="mobile_agent":
                     from .mobile_agent import SOCIAL
+                    if "goal" in spec and configuration.provider!="harness":raise ValueError("目标任务仅支持本机助手")
                     if "wechat" in spec["platforms"] and not configuration.allow_private:raise ValueError("请先明确允许微信私聊内容用于模型拟稿")
                     if any(p in SOCIAL for p in spec["platforms"]):model.require_social_private(configuration)
                 if spec["kind"] not in {"wechat","mobile_agent"} and configuration.allow_private: # public plan never needs private connector access
@@ -366,6 +379,16 @@ class Scheduler:
             if not row:raise LookupError("计划不存在")
             if row["state"] not in {"completed","expired","cancelled"}:db.execute("UPDATE plans SET enabled=0,epoch=epoch+1,due=NULL,state='cancelled' WHERE id=?",(ident,))
         return self.get(ident)
+
+    def cancel_managed_service(self,ident,device,*,unified):
+        """Stop the exact task card the user chose, not a replacement by alias."""
+        with database(self.work,True) as db:
+            row=db.execute("SELECT enabled,spec FROM plans WHERE id=?",(ident,)).fetchone()
+            if not row or not row["enabled"]:return False
+            spec=json.loads(row["spec"])
+            kind,flag=("mobile_agent","service_plan") if unified else ("wechat","customer_service")
+            if spec.get("device")!=device or spec.get("kind")!=kind or spec.get(flag) is not True:return False
+            return bool(db.execute("UPDATE plans SET enabled=0,epoch=epoch+1,due=NULL,state='cancelled' WHERE id=? AND enabled=1",(ident,)).rowcount)
 
     def pause_all(self):
         with database(self.work,True) as db:
@@ -550,6 +573,27 @@ class Scheduler:
             if not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
             db.execute("INSERT OR IGNORE INTO wechat_service_events VALUES(?,?,?,?,?,?,NULL)",
                        (run["plan"],target,current["revision"],"read",encode(visible),self.clock()))
+
+    def goal_step(self,run,platform,receipt=None):
+        """Persist only host-confirmed aggregate stages, never message data or model claims."""
+        if not self.configuration_valid(run):raise ScopeChanged()
+        from .mobile_agent import projection_matches
+        from .goal_plan import validate
+        spec=run["spec"];validate(spec)
+        if "parent_spec" in run or platform not in spec["platforms"]:raise ScopeChanged()
+        if receipt is not None:
+            if (not isinstance(receipt,dict) or set(receipt)!={"platform","coverage","processed","drafted","review","parked"}
+                    or receipt["platform"]!=platform or receipt["coverage"] not in {"verified","limited","unavailable"}
+                    or type(receipt["parked"]) is not bool or any(type(receipt[k]) is not int or not 0<=receipt[k]<=spec["max_items"] for k in ("processed","drafted","review"))):raise ValueError("invalid goal receipt")
+        with database(self.work,True) as db:
+            row=db.execute("SELECT p.spec,p.enabled,p.epoch,o.epoch AS occurrence_epoch,o.lease,o.status FROM plans p JOIN occurrences o ON o.plan=p.id WHERE p.id=? AND o.id=?",(run["plan"],run["id"])).fetchone()
+            if not row or not row["enabled"] or row["epoch"]!=run["epoch"] or row["occurrence_epoch"]!=run["epoch"] or row["status"]!="running" or row["lease"]<=self.clock() or not inside(spec,self.clock()):raise Cancelled()
+            if not projection_matches(run,json.loads(row["spec"])):raise ScopeChanged()
+            if receipt is None:
+                if db.execute("SELECT 1 FROM goal_steps WHERE occurrence=? AND (platform=? OR parked IS NULL OR parked=0)",(run["id"],platform)).fetchone():raise ScopeChanged("previous platform not safely completed or duplicate")
+                db.execute("INSERT INTO goal_steps(occurrence,platform,step) VALUES(?,?,(SELECT count(*) FROM goal_steps WHERE occurrence=?))",(run["id"],platform,run["id"]))
+            elif not db.execute("UPDATE goal_steps SET coverage=?,processed=?,drafted=?,review=?,parked=? WHERE occurrence=? AND platform=? AND coverage='unverified' AND parked IS NULL",(receipt["coverage"],receipt["processed"],receipt["drafted"],receipt["review"],int(receipt["parked"]),run["id"],platform)).rowcount:
+                raise ScopeChanged("goal receipt missing or already recorded")
 
     def record_send(self,ident,status):
         if status not in {"submitted","unknown","not_submitted"}:raise ValueError("提交状态无效")

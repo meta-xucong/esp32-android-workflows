@@ -107,7 +107,7 @@ def sheets(book, sheet, rows, posts, results, stats):
     for key, post in posts.items():
         source, ref = key
         reasons = {"not_read": "未进入作品", "author_id_unavailable": "博主公开账号未见",
-                   "no_visible_text": "未见文字评论"}
+                   "no_visible_text": "未见文字评论", "thread_layout_unverified": "楼中楼完整范围未验证"}
         missing = [reasons[v] for v in issues(post, totals[key])]
         if post.get("rank_missing"):
             missing.append("排序字段缺失")

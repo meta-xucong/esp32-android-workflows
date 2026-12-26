@@ -191,8 +191,9 @@ def records(store, work_dir, run_id=None, active=False, *, device=None, headers_
         where.append("r.status='running'")
     if where:
         sql += " WHERE " + " AND ".join(where)
-    # Two processes can insert on the same system clock tick.
-    sql += " ORDER BY r.created_at DESC, r.rowid DESC"
+    # Creation order is the local database insertion order, not wall time.
+    # Clock corrections (e.g. sleep/resume) can move created_at backwards.
+    sql += " ORDER BY r.rowid DESC"
     if not active:
         sql += " LIMIT 1"
     for rid, workflow, status, generation, stop, summary, alias in store.db.execute(sql, params):

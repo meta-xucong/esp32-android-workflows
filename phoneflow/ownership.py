@@ -77,6 +77,21 @@ def scope(db, work_dir, binding):
     return digest(row[1], row[0], binding)
 
 
+def spent(work_dir,binding,request_id):
+    """Positive read-only proof of a spent request in this existing owner ledger.
+
+    Missing or inaccessible state is not proof. Never enroll or spend a fence
+    solely to reconcile a possible previous dispatch.
+    """
+    path=authority_path()
+    if not path.is_file() or not binding.get('stable') or not isinstance(request_id,str) or not request_id:return False
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+            scope(db,work_dir,binding)
+            return db.execute("SELECT 1 FROM used WHERE request=?",(digest("adb",request_id),)).fetchone() is not None
+    except (sqlite3.Error,PermissionError,OSError,ValueError):return False
+
+
 @dataclass(frozen=True)
 class Fence:
     root: Path

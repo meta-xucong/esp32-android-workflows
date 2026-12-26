@@ -16,7 +16,7 @@ from .publishing import TargetUnavailable
 MAX_FRAMES = 8
 MAX_PASSIVE_SECONDS = 32
 MAX_DURATION_SECONDS = 6 * 3600
-EVIDENCE_VERSION = 1
+EVIDENCE_VERSION = 2
 MEDIA_EVIDENCE_FIELDS = frozenset({'kind','observations','coverage','frames_verified','body_verified','evidence_version','audio','audio_coverage',
     'audio_source','transcript','audio_duration_seconds','audio_segments','audio_transcript_truncated',
     'time_coverage','visual_coverage','visual_complete','duration_seconds','sample_positions_seconds',

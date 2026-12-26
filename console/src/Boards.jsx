@@ -40,15 +40,16 @@ export function BoardInfo({ row, choices, go, edit,stopBatch,stopping=false }) {
                 </div>
                 <button className="quiet edit-board" onClick={() => edit(row)}><PencilSimple />{exists ? "改按键任务" : "选择任务"}</button>
             </div>
+            {profile.requires_rebind&&<p className="warn">旧按键绑定，请重新保存。</p>}
             <div className="board-now">
                 <div className="board-title">
-                    <span>{state ? "当前选中" : enabled ? "按一下开始" : "原来的任务"}</span>
+                    <span>{state ? "当前选中" : profile.requires_rebind ? "原来的任务" : enabled ? "按一下开始" : "原来的任务"}</span>
                     <span className={"board-link " + (state?.link || "")}>{connection(state)}</span>
                 </div>
                 <h3>{state || enabled ? nameOf(key, choices) : nameOf(row.wire, choices)}</h3>
                 <div className="board-status" aria-live="polite">
                     {previous && <span>上次任务 · {nameOf(state.active, choices)}</span>}
-                    <strong className={"board-state " + status}>{states[status]}</strong>
+                    <strong className={"board-state " + status}>{profile.requires_rebind&&!state?.batch_active?"待重新保存":states[status]}</strong>
 
                     {state?.run_id && children.length<2 && <button onClick={() => go(state.run_id)}>{status === "interrupted" ? "查看进度" : "查看任务"}<ArrowUpRight /></button>}
                 </div>
@@ -60,8 +61,8 @@ export function BoardInfo({ row, choices, go, edit,stopBatch,stopping=false }) {
                 </li>)}</ul><small>长按停止这一批，不会停止其他手机上不属于本按键的任务。</small>
             </section>}
             {changed && <p className="board-help">这里显示上次使用的设置。下一次空闲按键才应用新设置。</p>}
-            <p className="board-help">{enabled && slots.length > 1 ? "按两下切换任务，按一下开始，长按停止。" :
-                "按一下开始，长按停止。"}使用实体按键前，请保持手机解锁。</p>
+            {!profile.requires_rebind&&<p className="board-help">{enabled && slots.length > 1 ? "按两下切换任务，按一下开始，长按停止。" :
+                "按一下开始，长按停止。"}使用实体按键前，请保持手机解锁。</p>}
             {enabled && slots.length > 1 && <details className="help-block board-summary">
                 <summary>查看切换顺序</summary>
                 <ol className="board-slots">{slots.map((item,i) =>

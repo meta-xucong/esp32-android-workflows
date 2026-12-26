@@ -154,7 +154,12 @@ def classify(component,package,*,during=False):
 def foreground_guard(phone,state,package,*,admit=False):
     state.guard()
     # Only read the foreground component, not the contents of an unrelated app.
-    component=focus(phone.shell("sh","-c",FOCUS_QUERY))
+    raw=phone.shell("sh","-c",FOCUS_QUERY)
+    component=focus(raw)
+    if component is None:
+        from .foreground_focus import ambiguous_virtual_focus
+        verified=ambiguous_virtual_focus(phone,raw)
+        if verified is not None:component=tuple(x.decode("ascii") for x in verified[1:])
     result=classify(component,package,during=not admit)
     if result=="unknown":
         state.observe_foreground();state.guard()

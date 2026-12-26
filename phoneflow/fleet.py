@@ -63,7 +63,15 @@ def run(work_dir, path, *, configured=False, brief=False):
                 continue
             for value in {serial, service, settings["device"].get("usb_serial"), profile["device_id"]} - {None, ""}:
                 owners[value].append(alias)
-            profiles[alias] = {"config": str(config), "binding": profile}
+            # Route labels and logical IDs can differ while a USB and its
+            # inferred/explicit TLS physical serial own the same handset lock.
+            owners["physical_lock", settings["_lock_key"]].append(alias)
+            from .board_routing import account_profiles
+            from .device.input_port import execution_mode, mode_generation
+            profiles[alias] = {"config": str(config), "binding": profile,
+                               "accounts": account_profiles(settings),
+                               "input": {"mode": execution_mode(settings["device"]),
+                                         "generation": mode_generation(settings["device"])}}
             defaults[alias] = settings.get("presets", {})
             timeout = settings.get("execution", {}).get("run_timeout_s", 180)
             if type(timeout) in (int, float) and timeout > 0:
@@ -120,8 +128,14 @@ def execute(work_dir, job, profile, previous, reserved, event, signal, templates
     if profile is None:
         route = {"mock_alias": "mock/" + job["device"]}
     else:
+        # An older queued first-run definition has no account/input admission
+        # evidence. Never adopt today's possibly different scope by resuming it.
+        accounts, input_scope = profile.get("accounts"), profile.get("input")
+        if not isinstance(accounts, dict) or not isinstance(input_scope, dict):
+            return {"status": "interrupted", "error": "DeviceMismatch"}
         route = {"device": job["device"], "config": Path(profile["config"]),
-                 "expected_binding": profile["binding"]}
+                 "expected_binding": profile["binding"],
+                 "expected_profiles": accounts, "expected_input": input_scope}
     if previous:
         args = {"run_id": previous}
     elif templates is not None:

@@ -4,7 +4,7 @@ import re
 
 from ..device.text_input import prepare_text
 from ..device.views import centre, label, size
-from ..publishing import TargetUnavailable, unique
+from ..publishing import TargetUnavailable, unique, comment_addressable
 from ..runner import Action
 
 
@@ -82,7 +82,7 @@ class Composer:
         return self.prepare(target, text, None)
 
     def reply(self, ctx, *, target, text, comment_ref):
-        if not isinstance(comment_ref, dict) or not comment_ref.get("id") or not comment_ref.get("text"):
+        if not comment_addressable(comment_ref, target):
             raise TargetUnavailable
         return self.prepare(target, text, comment_ref)
 

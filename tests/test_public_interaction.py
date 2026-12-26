@@ -86,6 +86,22 @@ class PublicInteractionTests(unittest.TestCase):
         with self.assertRaises(RequestError):interaction.get(self.app,{**item,"platform":"douyin"})
         self.assertNotEqual(result["key"],interaction.get(self.app,body)["key"])
 
+    def test_read_only_comment_draft_survives_but_submission_is_blocked(self):
+        from phoneflow import archive
+        body,post=self.sample("douyin")
+        snap=archive.snapshot(self.work,body["source_run"])
+        row=next(r for r in snap["data"]["rows"] if r["platform"]=="douyin" and r["post_ref"]==post["ref"])
+        row["read_scope"]="visible_compose_threads"
+        request={**body,"kind":"reply","comment_id":row["id"]}
+        with patch("phoneflow.console.public_interaction.archive.snapshot",return_value=snap):
+            state=interaction.get(self.app,request)
+            self.assertFalse(state["submission_available"])
+            saved=interaction.save(self.app,{**request,"revision":None,"text":"本地合成稿"})
+            self.assertEqual(saved["text"],"本地合成稿")
+            with patch.object(self.app,"_enqueue") as enqueue, self.assertRaises(RequestError):
+                interaction.start(self.app,{**request,"confirm":True,"revision":saved["revision"],"text":saved["text"]})
+            enqueue.assert_not_called()
+
     def test_like_requires_explicit_confirmation_and_is_once(self):
         body,post=self.sample("douyin");body["kind"]="like"
         entry=interaction.get(self.app,body)
