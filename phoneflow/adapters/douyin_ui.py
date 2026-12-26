@@ -1,6 +1,7 @@
 """Parse public Douyin cards, detail buttons and complete visible text comments."""
 
 import re
+from collections import Counter
 
 from ..device.views import bounds, centre, label, number, reference, size
 from .cards import FOLDED, excluded_card, identities
@@ -127,20 +128,26 @@ def comment_blocks(root, ref, *, include_replies=False):
         yield node, row, author, buttons[0] if len(buttons) == 1 else None
 
 
-def compose_public_rows(tree, ref):
+def compose_public_blocks(tree, ref):
     """Read top-level Compose comments without granting any new reply target.
 
     Current Android10 Douyin exposes a fixed row of eight children, no IDs:
     author/avatar buttons, one body, two metadata labels, reply, two reactions.
-    An incomplete row or nested/disputed identity is deliberately not parsed.
+    An incomplete row or disputed identity is deliberately not parsed.
+    Nested geometry is identified separately and must be bound to a visible
+    root before it is returned as a public discussion row.
     """
     width, height = size(tree)
     for node in tree.iter("node"):
         children = node.findall("node")
         if (node.get("package") != "com.ss.android.ugc.aweme" or rid(node)
-                or node.get("class") != "android.view.View" or len(children) != 8):
+                or node.get("class") != "android.view.View" or len(children) not in (8, 9)):
             continue
-        avatar, author, body, stamp, place, reply, reaction, other = children
+        avatar, author, body, stamp, place, reply = children[:6]
+        reaction, other = children[-2:]
+        if len(children) == 9 and (children[6].get("class") != "android.widget.TextView"
+                                   or children[6].get("clickable") != "true"):
+            continue
         if (any(n.get("package") != "com.ss.android.ugc.aweme" for n in children)
                 or avatar.get("class") != "android.widget.Button" or author.get("class") != "android.widget.Button"
                 or avatar.get("clickable") != "true" or author.get("clickable") != "true"
@@ -163,7 +170,10 @@ def compose_public_rows(tree, ref):
         if any(len(r) != 4 or r[0] >= r[2] or r[1] >= r[3] for r in rects):
             continue
         row, a, u, b, t, st, pl, rep, like, end = rects
-        if not (0 <= row[0] < .12*width and row[2] >= .85*width
+        nested = .12*width <= row[0] < .32*width
+        if len(children) == 9 and not nested:
+            continue
+        if not (0 <= row[0] < .32*width and row[2] >= .85*width
                 and row[1] == a[1] == u[1] and a[0] == row[0] and a[2] <= u[0] == b[0]
                 and u[3] <= b[1] <= t[1] < t[3] <= b[3] <= st[1]
                 and b[0] <= t[0] < t[2] <= b[2] <= row[2]
@@ -177,8 +187,74 @@ def compose_public_rows(tree, ref):
         likes = next((metric(label(n)) for n in reaction.iter("node")
                       if label(n).startswith("赞") and "选中" in label(n)), None)
         result = {"platform": "douyin", "post_ref": ref, "text": text, "likes": likes,
-                  "id": reference(ref, name, text)}
-        yield result, name
+                  "id": reference(ref, name, text), "read_scope": "visible_top_level"}
+        yield node, result, name, nested
+
+
+def compose_public_rows(tree, ref):
+    for _, row, name, nested in compose_public_blocks(tree, ref):
+        if not nested:
+            yield row, name
+
+
+def compose_discussion(tree, ref, legacy=None, *, allow_folds=False):
+    """Bind only contiguous, complete rows within the same native list group."""
+    parents = {child: node for node in tree.iter("node") for child in node.findall("node")}
+    blocks = {n: (r, a, nested) for n, r, a, nested in compose_public_blocks(tree, ref)}
+    wrappers = {parents[n]: n for n in blocks if n in parents and len(parents[n]) == 1}
+    root_counts = Counter(row["id"] for row, _, nested in blocks.values() if not nested)
+    groups = dict.fromkeys(parents[w] for w in wrappers if w in parents and
+                           parents[w].get("package") == "com.ss.android.ugc.aweme")
+    entries, folds = [], []
+    for group in groups:
+        root = None
+        last_row = None
+        for wrapper in group.findall("node"):
+            if wrapper in wrappers:
+                node = wrappers[wrapper]
+                result, name, nested = blocks[node]
+                row = dict(result)
+                if nested:
+                    if root is None or last_row is None or bounds(node)[1] < last_row[3]:
+                        root = last_row = None
+                        continue
+                    row["id"] = reference(ref, root["id"], name, row["text"])
+                    row["read_scope"] = "visible_compose_threads"
+                    if legacy:
+                        row["legacy_id"] = reference(legacy, root["legacy_id"], name, row["text"])
+                    row.update(commenter_name=name, commenter_ref=None, reply_to=None, parent_id=None,
+                               thread_ref=root["id"], depth=1)
+                else:
+                    if legacy:
+                        row["legacy_id"] = reference(legacy, name, row["text"])
+                    row.update(commenter_name=name, commenter_ref=None, reply_to=None, parent_id=None,
+                               thread_ref=row["id"], depth=0)
+                    root = row if root_counts[row["id"]] == 1 else None
+                entries.append((row, name, None))
+                last_row = bounds(node)
+                continue
+            # One standard fold is adjacent to the verified row group. The
+            # exact control must contain the visible label, not a comment body.
+            action = wrapper[0] if len(wrapper) == 1 else None
+            labels = [n for n in action.findall("node") if FOLDED.fullmatch(label(n))] if action is not None else []
+            outer, hit = bounds(wrapper), bounds(action) if action is not None else ()
+            if (root is not None and last_row is not None and wrapper.get("clickable") == "true" and action is not None
+                    and all(n.get("package") == "com.ss.android.ugc.aweme" for n in (wrapper, action))
+                    and action.get("clickable") == "true" and len(labels) == 1
+                    and labels[0].get("class") == "android.widget.TextView"
+                    and len(outer) == len(hit) == len(bounds(labels[0])) == 4):
+                lab = bounds(labels[0])
+                if (outer[1] == last_row[3] and labels[0].get("package") == "com.ss.android.ugc.aweme"
+                        and outer[0] <= hit[0] <= lab[0] < lab[2] <= hit[2] <= outer[2]
+                        and outer[1] <= hit[1] <= lab[1] < lab[3] <= hit[3] <= outer[3]):
+                    if allow_folds:
+                        folds.append((root["id"], centre(action)))
+                    # A fold is a boundary; no subsequent unrelated wrapper
+                    # can be attached to this root until another root appears.
+                    root = last_row = None
+                    continue
+            root = last_row = None
+    return entries, folds
 
 
 def comment_targets(root, ref):
@@ -195,14 +271,17 @@ def comments(root, ref, legacy_ref=None):
         yield row
 
 
-def discussion(tree, ref, legacy=None):
+def discussion(tree, ref, legacy=None, *, allow_compose_folds=False):
     """Keep the public author and hierarchy of visible rows. Do not infer an unseen parent."""
     width, height = size(tree)
     blocks = {n: (row, name, button) for n, row, name, button in comment_blocks(tree, ref, include_replies=True)}
     if not blocks:
-        # Read-only support; the new layout deliberately gives neither external
-        # reply buttons nor folded-thread navigation until separately verified.
-        entries = []
+        # Native Compose support remains read-only; no external reply points.
+        entries, folds = compose_discussion(tree, ref, legacy, allow_folds=allow_compose_folds)
+        if entries:
+            return entries, folds
+        # A root-only standalone tree can support sampling but not an inferred
+        # thread. This also preserves simple synthetic/older fixtures.
         for row, name in compose_public_rows(tree, ref):
             if legacy:
                 row["legacy_id"] = reference(legacy, name, row["text"])

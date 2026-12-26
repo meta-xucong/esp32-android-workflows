@@ -54,3 +54,7 @@ test("中断前只保存了设置、已保存评论、正在采集要分清",()=
     assert.match(recovery({...task,items:posts},devices).hint,/保留 3 篇作品，共采到 3 条评论/);
     assert.match(recovery({...task,status:"running",items:posts},devices).hint,/已处理 1 篇作品，共采到 3 条评论/);
 });
+
+test("公开一级评论不误标为已采全",()=>{
+    assert.equal(describeGap({gaps:["thread_layout_unverified"]}),"楼中楼完整范围未验证，尚未采全");
+});

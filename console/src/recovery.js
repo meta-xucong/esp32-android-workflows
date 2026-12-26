@@ -57,6 +57,7 @@ export function describeGap(row) {
     const reasons = {
         not_read: "还没读到这篇作品", no_visible_text: "没读到可见评论",
         author_id_unavailable: "没有显示作者的公开账号",
+        thread_layout_unverified: "楼中楼完整范围未验证，尚未采全",
     };
     return row.gaps.map(key => reasons[key] || "这部分没读完").join("、");
 }

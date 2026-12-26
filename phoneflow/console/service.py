@@ -186,16 +186,16 @@ class Console:
                 item = {k: note[k] for k in ("title", "keyword", "platform", "ref", "author_name",
                                              "author_ref", "likes", "comments_total", "gaps", "pinned",
                                              "ranked_by", "interest_hits", "sample_requested",
-                                             "comment_limit", "comment_stop", "read") if k in note}
+                                             "comment_limit", "comment_stop", "comment_scope", "read") if k in note}
                 from ..adapters.cards import addressable
                 item["interaction_available"] = bool(snapshot.get("mode") == "adb" and "permit_digest" not in snapshot
                     and addressable(note))
-                if note.get("comment_limit"):
+                if note.get("comment_limit") or note.get("comment_scope"):
                     from ..comment_sampling import stop_label
                     item["comment_reason"] = stop_label(note, len(note["comments"]))
                 decision = decisions.get((item["platform"], str(item["ref"])))
                 item["decision"] = repair.LABELS.get(decision, "")
-                item["eligible"] = bool(item["gaps"] and decision in (None, "pending", "budget")
+                item["eligible"] = bool(quality.repairable_issues(item["gaps"]) and decision in (None, "pending", "budget")
                                         and "interest_hits" not in item)
                 item["comments"] = [{k: r[k] for k in ("id", "text", "likes", "sample_origin",
                                      "commenter_name", "commenter_ref", "reply_to", "parent_id") if k in r}

@@ -9,7 +9,8 @@ from .storage import open_store
 
 LABELS = {"filled": "已补齐", "remaining": "仍有缺口", "budget": "超出预算",
           "ambiguous": "引用不唯一", "unmatched": "未命中", "unavailable": "缺定位信息",
-          "failed": "读取失败", "pending": "尚未读取", "unknown": "无法判断"}
+          "failed": "读取失败", "pending": "尚未读取", "unknown": "无法判断",
+          "unsupported": "楼中楼暂不可补看"}
 
 
 def start(work_dir, run_id, *, limit=5, seconds=180, screens=2, search_screens=None,
@@ -52,7 +53,9 @@ def start(work_dir, run_id, *, limit=5, seconds=180, screens=2, search_screens=N
             continue
         row = {"platform": p, "ref": note["ref"], "gaps": note["gaps"]}
         gaps.append(row)
-        if p not in SOURCES or (parent and not device and not duplicates[p, key]):
+        if not quality.repairable_issues(note["gaps"]):
+            row["decision"] = "unsupported"
+        elif p not in SOURCES or (parent and not device and not duplicates[p, key]):
             row["decision"] = "unavailable"
         elif duplicates[p, key] > 1:
             row["decision"] = "ambiguous"
@@ -156,7 +159,7 @@ def merge(data, initial, detail, changes):
     counts = Counter(r["decision"] for r in detail)
     return {"initial_comments": sum(len(n["comments"]) for n in initial.values()),
             "decisions": dict(counts), **delta,
-            "undetermined": sum(counts[s] for s in ("ambiguous", "unmatched", "unavailable", "failed", "unknown"))}
+            "undetermined": sum(counts[s] for s in ("ambiguous", "unmatched", "unavailable", "failed", "unknown", "unsupported"))}
 
 
 def finish(runner, result):
