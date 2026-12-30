@@ -323,11 +323,11 @@ def embedded_composer(footer,w,h,buf):
     return valid>=2
 
 
-def editor_empty_pixels(w,h,buf,ime_top):
+def editor_empty_pixels(w,h,buf,ime_top,*,physical=False):
     """Conservative visual support for an empty WeChat composer above IME.
     Text/green Send control or uncertain geometry must never authorize Back.
     """
-    if not (.35*h<ime_top<.88*h):return False
+    if not (.35*h<ime_top<.88*h or physical and ime_top==h):return False
     from collections import Counter
     def at(x,y):return rgb(buf,w,round(x),round(y))
     # Exclude corners, emoji and cursor edge. Verify a uniform editor field.

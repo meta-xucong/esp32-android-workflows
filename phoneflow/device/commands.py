@@ -41,6 +41,10 @@ class CommandError(Exception):
     """A failed invocation. Do not expose command lines or private output."""
 
 
+class HidUncertain(CommandError):
+    """A physical operation may have occurred. Never restart it automatically."""
+
+
 class DeviceOffline(CommandError):
     """Further commands to this device should be suspended."""
 
@@ -97,11 +101,21 @@ def _feed(stream, data):
 class Process:
     """Execute a bound program in its own process, without a host shell."""
     supports_android_call_query=True
+    adb_observation_only=True
 
     def __init__(self, *prefix: str):
         self.prefix = prefix
 
     def run(self, args, control, *, stdin=None):
+        if os.environ.get("PHONEFLOW_CAST_ONLY")=="1":
+            raise DeviceOffline
+        # All phone processes in this project use a host, serial or transport
+        # prefix. Generic non-device processes (e.g. python -c) stay separate.
+        if (len(self.prefix)==1 or self.prefix[1:2] in (("-s",),("-t",))
+                or self.prefix and os.path.basename(os.fspath(self.prefix[0])).lower() in ("adb","adb.exe")):
+            from .adb_observation import enforce
+            args=tuple(args)
+            enforce(self.prefix,args,stdin)
         start = time.monotonic()
         deadline = start + min(control.call_timeout, control.remaining())
         process = subprocess.Popen(

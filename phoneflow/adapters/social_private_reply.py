@@ -4,7 +4,7 @@ Not registered. A real adapter must supply a proven platform-native stable
 conversation identity. The caller must use the existing durable publish
 permit/dispatch mechanism before invoking the returned submit function.
 """
-from ..device.text_input import prepare_text
+from ..device.text_input import prepare_text,write_in_editor
 from ..device.views import bounds
 from ..publishing import TargetUnavailable,unique
 from .private_note import send_point
@@ -41,8 +41,8 @@ def prepare(phone,platform,*,recipient,conversation_ref,expected_messages,text,v
             or not isinstance(text,str) or not text.strip() or len(text)>500 or not text.isprintable()):
         raise TargetUnavailable
     spec=SPECS[platform]
-    _view(phone,spec,recipient,conversation_ref,verify_identity,expected_messages)
-    write=prepare_text(phone,spec.package,text,focused=True);write()
+    _,field=_view(phone,spec,recipient,conversation_ref,verify_identity,expected_messages)
+    write_in_editor(phone,prepare_text(phone,spec.package,text,focused=True),field)
     phone.pause(.42)
     # Read once after typing; identity, latest turn, text and unique send control
     # must all come from the same verified native tree. No tap until the durable

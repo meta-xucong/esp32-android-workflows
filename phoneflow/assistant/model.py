@@ -181,7 +181,9 @@ def dpapi(data,endpoint,*,decrypt=False):
     entropy,entropy_buffer=blob(("PhoneFlow/API/"+endpoint).encode())
     result=Blob()
     crypt=c.windll.crypt32
-    fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    # Indexed lookup gives this call its own ctypes prototype. Attribute
+    # lookup caches a global object shared with the cast client and other threads.
+    fn=crypt["CryptUnprotectData" if decrypt else "CryptProtectData"]
     fn.argtypes=[c.POINTER(Blob),c.c_void_p,c.POINTER(Blob),c.c_void_p,c.c_void_p,w.DWORD,c.POINTER(Blob)]
     fn.restype=w.BOOL
     try:
@@ -192,7 +194,7 @@ def dpapi(data,endpoint,*,decrypt=False):
         c.memset(raw_buffer,0,len(data))
         if result.data:
             c.memset(result.data,0,result.size)
-            free=c.windll.kernel32.LocalFree;free.argtypes=[c.c_void_p];free.restype=c.c_void_p
+            free=c.windll.kernel32["LocalFree"];free.argtypes=[c.c_void_p];free.restype=c.c_void_p
             free(c.cast(result.data,c.c_void_p))
 
 

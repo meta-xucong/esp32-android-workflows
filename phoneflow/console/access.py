@@ -7,6 +7,8 @@ from threading import Lock
 
 from .. import live, runtime
 from ..device import screen
+from ..device.commands import HidUncertain
+from ..device.hid_control import HidUnavailable
 from ..device.commands import BudgetExpired, CommandError, DeviceOffline, PhoneCallActive, PhoneCallStateUnknown, PhoneOwnerActive, PhoneOwnerObserve, StopRequested
 from ..device.queue import Foreground
 from .catalog import RequestError
@@ -29,6 +31,7 @@ class Access:
         self.identities=identities or {}
         self.profiles=profiles or {}
         self.reply_profiles=reply_profiles or {}
+        self.hid_routes={}
         self.input_modes=input_modes or {}
         self.input_generations=input_generations or {}
         self.lock = Lock()
@@ -51,13 +54,15 @@ class Access:
         if alias in self.input_modes and execution_mode(settings["device"])!=self.input_modes[alias]:raise runtime.DeviceMismatch
         if alias in self.input_generations and mode_generation(settings["device"])!=self.input_generations[alias]:raise runtime.DeviceMismatch
         if read_only:return
+        if alias in self.hid_routes and settings.get("ble_navigation")!=self.hid_routes[alias]:
+            raise runtime.DeviceMismatch
         if alias in self.profiles:
             current={k:v["profile"] for k,v in settings.get("apps",{}).items() if k in {"wechat","xhs","douyin"} and isinstance(v,dict) and "profile" in v}
             if current!=self.profiles[alias]:raise runtime.DeviceMismatch
         if alias in self.reply_profiles and settings.get("device",{}).get("reply_profile")!=self.reply_profiles[alias]:raise runtime.DeviceMismatch
 
     @contextmanager
-    def target(self, alias, *, writing=False, original=None, stop=None, timeout=None):
+    def target(self, alias, *, writing=False, original=None, stop=None, timeout=None, allow_bound_usb=False):
         config = self.binding(alias)["config"]
         lease = None
         connected = False
@@ -74,7 +79,12 @@ class Access:
                 lease = Foreground(settings["_lock_key"])
                 if not lease.try_acquire():
                     raise RequestError("手机正在执行其他任务，请稍后再试。")
-            phone = screen.connected_phone(settings, serial, service, timeout=timeout if timeout is not None else (24 if writing else 4), **({"stop":stop} if stop is not None else {}))
+            options = {"stop": stop} if stop is not None else {}
+            if allow_bound_usb:
+                options["allow_bound_usb"] = True
+            phone = screen.connected_phone(settings, serial, service,
+                                           timeout=timeout if timeout is not None else (24 if writing else 4),
+                                           **options)
             connected = True
             if writing:
                 from ..device.human_priority import observe
@@ -94,6 +104,10 @@ class Access:
             raise AccessError("unknown","暂时无法确认手机是否通话，请稍后重试。") from None
         except DeviceOffline:
             raise AccessError("offline", OFFLINE) from None
+        except HidUncertain:
+            raise AccessError("hid_unknown", "蓝牙操作结果不明，已保留进度，不会重复执行这一步。") from None
+        except HidUnavailable:
+            raise AccessError("hid_unavailable", "无法在指定手机上执行蓝牙操作，请检查当前应用和已绑定的键鼠。") from None
         except (OSError, ValueError, live.DeviceNotConfigured):
             # Failures in the caller's business logic are not transport failures.
             if connected:raise

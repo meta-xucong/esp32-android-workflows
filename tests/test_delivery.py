@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -112,6 +113,22 @@ class DeliveryTests(unittest.TestCase):
             tar.addfile(entry, io.BytesIO(b"changed"))
         with self.assertRaisesRegex(ValueError, "Review changed public asset"):
             pack(stream.getvalue(), "a" * 40, 1700000000, self.root)
+
+    @unittest.skipUnless(shutil.which("git"), "Git is required to test source selection")
+    def test_reviewed_assets_are_visible_to_git_but_other_captures_stay_private(self):
+        # Test a fresh checkout's rules, including paths already tracked in this one.
+        shutil.copyfile(ROOT / ".gitignore", self.root / ".gitignore")
+        subprocess.run(["git", "init", "--quiet"], cwd=self.root, timeout=10, check=True)
+        assets = json.loads((ROOT / "contracts/public-assets.json").read_text(encoding="utf-8"))
+        private = {"docs/m47-unified-ai/ui-evidence/private.png",
+                   "docs/m48-spectrum/ui-evidence/private.png",
+                   "docs/m49-wechat-service/ui-evidence/private.png",
+                   "config/local.vivo.toml", ".local/vivo-ble-lab/before.bin"}
+        data = "\0".join([*assets, *sorted(private)]) + "\0"
+        ignored = subprocess.check_output(
+            ["git", "check-ignore", "--no-index", "-z", "--stdin"], cwd=self.root,
+            input=data.encode("utf-8"), timeout=10)
+        self.assertEqual(set(ignored.decode("utf-8").strip("\0").split("\0")), private)
 
     def test_version_runs_without_state_or_configuration(self):
         out = subprocess.check_output([sys.executable, "-m", "phoneflow", "--version"],

@@ -93,6 +93,6 @@ export function AISettingsPage({device="",devices=[],onBack=()=>{},refreshPhones
       <header className="ai-page-heading"><h1>AI 设置</h1><p>在这里统一配置三平台，不必分别设置。</p></header>
       <nav className="ai-settings-tabs" aria-label="AI 设置分类">{[["profiles","人设与偏好"],["knowledge","业务资料"],["plans","模型与计划"]].map(([k,label])=><button key={k} aria-pressed={k===tab} onClick={()=>changeTab(k)}>{label}</button>)}</nav>
       {tip&&<p role="alert" className="warn">{tip}</p>}
-      {tab==="profiles"?<DeviceAISettings device={choice.device||device} devices={devices} onStateChange={setState} onSelection={selected} onSaved={saved}/>:tab==="knowledge"?<Knowledge initialScope={choice.scope} onStateChange={setState}/>:<Plans onStateChange={setState}/>}
+      {tab==="profiles"?<DeviceAISettings device={choice.device||device} devices={devices} onStateChange={setState} onSelection={selected} onSaved={saved}/>:tab==="knowledge"?<Knowledge initialScope={choice.scope} onStateChange={setState}/>:<Plans phone={devices.find(d=>d.alias===(choice.device||device))} onStateChange={setState}/>}
     </div></main>;
 }

@@ -177,12 +177,18 @@ def check_historical_scope(snapshot,binding,profiles,input_scope,apps=None):
     """
     check_binding(snapshot,binding)
     if "permit_digest" in snapshot:raise DeviceMismatch
+    from .device.input_port import valid_scope
     saved=snapshot.get("source_input")
-    def valid(scope):
-        return (type(scope) is dict and set(scope)=={"mode","generation"}
-                and type(scope["mode"]) is str and scope["mode"] in {"adb_compat","hardware"}
-                and type(scope["generation"]) is int and scope["generation"]>=1)
-    if not valid(saved) or not valid(input_scope) or saved!=input_scope:raise DeviceMismatch
+    if not valid_scope(input_scope):raise DeviceMismatch
+    if input_scope["mode"]=="esp32":
+        if snapshot.get("hid_profile")!=input_scope["hid_profile"]:raise DeviceMismatch
+        # M80 saved the original ESP32 profile, accounts and physical binding
+        # before mode generations existed. Never infer a later generation.
+        if "source_input" not in snapshot and input_scope["generation"]==1:
+            saved=input_scope
+    elif "hid_profile" in snapshot:
+        raise DeviceMismatch
+    if not valid_scope(saved) or saved!=input_scope:raise DeviceMismatch
     selected=used_apps(snapshot) if apps is None else apps
     accounts=snapshot.get("source_profiles")
     if selected and (type(accounts) is not dict or type(profiles) is not dict or any(

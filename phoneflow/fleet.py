@@ -67,11 +67,10 @@ def run(work_dir, path, *, configured=False, brief=False):
             # inferred/explicit TLS physical serial own the same handset lock.
             owners["physical_lock", settings["_lock_key"]].append(alias)
             from .board_routing import account_profiles
-            from .device.input_port import execution_mode, mode_generation
+            from .device.input_port import input_scope as control_scope
             profiles[alias] = {"config": str(config), "binding": profile,
                                "accounts": account_profiles(settings),
-                               "input": {"mode": execution_mode(settings["device"]),
-                                         "generation": mode_generation(settings["device"])}}
+                               "input": control_scope(settings)}
             defaults[alias] = settings.get("presets", {})
             timeout = settings.get("execution", {}).get("run_timeout_s", 180)
             if type(timeout) in (int, float) and timeout > 0:

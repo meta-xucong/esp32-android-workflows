@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch, call
 from uuid import uuid4
 
 from phoneflow import entry, runtime, workflows
@@ -169,6 +169,37 @@ class InteractionTests(unittest.TestCase):
         with self.assertRaises(TargetUnavailable):verify_detail(self.phone,PACKAGE,target,collapsed)
         self.phone.tap.assert_called_once_with(400,1275)  # only expand, never a reaction
         self.phone.key.assert_any_call("BACK")
+
+    @patch("phoneflow.device.hid_control.controller",return_value=object())
+    def test_pointer_avoids_hashtag_and_recovers_once_on_same_work(self,_controller):
+        prefix="这是一段长度足够的公开标题 #标签"
+        target={**TARGET,"title":prefix+" #示范"}
+        collapsed=detail(title=prefix+" ... 展开")
+        desc=next(n for n in collapsed.iter("node") if ui.rid(n)=="desc")
+        desc.set("package",PACKAGE);desc.set("clickable","true")
+        sheet=screen(f'<node package="{PACKAGE}" resource-id="glp" bounds="[0,600][1000,2000]">'
+                     f'<node package="{PACKAGE}" resource-id="g5a" text="测试"/>'
+                     f'<node package="{PACKAGE}" resource-id="g4d" text="{target["title"]}" clickable="true"/>'
+                     f'<node package="{PACKAGE}" text="相关推荐"/></node>')
+        def search(topic):
+            return screen(f'<node package="{PACKAGE}" resource-id="et_search_kw" text="{topic}"/>'
+                          f'<node package="{PACKAGE}" resource-id="b40" text="返回" '
+                          'clickable="true" bounds="[48,123][120,195]"/>')
+        self.phone.layout.side_effect=[sheet,collapsed]
+        self.assertIs(verify_detail(self.phone,PACKAGE,target,collapsed)[0],collapsed)
+        self.assertEqual(self.phone.tap.call_args_list,[call(653,1303),call(500,402)])
+        self.phone.key.assert_not_called()
+        self.phone.tap.reset_mock()
+        self.phone.layout.side_effect=[search("#标签"),collapsed,sheet,collapsed]
+        self.assertIs(verify_detail(self.phone,PACKAGE,target,collapsed)[0],collapsed)
+        self.assertEqual(self.phone.tap.call_args_list,
+                         [call(653,1303),call(84,159),call(150,1230),call(500,402)])
+        for screens,n in (([search("#别的")],1),([search("#标签"),detail(title="新内容")],2),
+                          ([search("#标签"),collapsed,search("#标签")],3)):
+            self.phone.tap.reset_mock()
+            self.phone.layout.side_effect=screens
+            with self.assertRaises(TargetUnavailable):verify_detail(self.phone,PACKAGE,target,collapsed)
+            self.assertEqual(self.phone.tap.call_count,n)
 
     def test_wrong_title_wrong_post_and_feed_are_never_replaced(self):
         self.phone.layout.return_value = detail(title="公开作品的另一条")

@@ -38,6 +38,9 @@ def route(device):
     binding = {"device_id": digest("device", identity)[:24],
                "revision": digest("binding", identity, usb, service, device.get("generation", 1)),
                "stable": stable}
+    if device.get("driver")=="cast":
+        # Keep the physical lease and local history, require new task authority.
+        binding["revision"]=digest("cast",binding["revision"],device["cast_pin"])
     # Prefer the exact paired name over a cached, possibly reassigned IP and port.
     if endpoint and service:
         serial = service + "._adb-tls-connect._tcp"

@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 
 from .input_port import ADB_COMPAT, HARDWARE, InputPort, ObservationPort
 from .commands import CommandError, CommandTimeout, Control, DeviceOffline, Process, Transport, PhoneCallActive, PhoneCallStateUnknown
+from . import adb_observation
 
 
 class LayoutUnavailable(CommandError):
@@ -40,76 +41,52 @@ def same_physical_serial(raw, expected):
 
 class SerialBoundTcp:
     """Pin an ADB endpoint or TLS instance to the original physical phone."""
+    adb_observation_only=True
     supports_android_call_query = True
-    WRONG_SERIAL = b"PHONEFLOW_BOUND_TRANSPORT_SERIAL_MISMATCH"
-
-    def _guarded_args(self, args, stdin):
-        """Put the identity check in the same remote shell as a changing action.
-
-        ADB transport IDs are server-local; a replacement server can assign the
-        same ID to a different phone. A separate preflight command alone still
-        leaves a race between preflight and action. Read-only screen snapshots
-        and polling do not need an extra identity command per sample.
-        """
-        if not args or args[0] != "shell":
-            return args
-        i = 1
-        while i < len(args) and args[i] in ("-T", "-t", "-tt", "-n", "-x"):
-            i += 1
-        if i >= len(args):
-            return args
-        cmd = args[i] if len(args) == i + 1 else shlex.join(args[i:])
-        from .text_input import SNAPSHOT_COMMAND
-        if cmd == SNAPSHOT_COMMAND or cmd.startswith("uiautomator dump"):
-            return args
-        if not Android._interactive(("shell", cmd), stdin):
-            return args
-        # No credential bytes precede the check. The identity comparison and
-        # actual command execute on the same ADB-selected device shell.
-        expected = shlex.quote(self.usb_serial)
-        guarded = (f'if [ "$(getprop ro.serialno)" = {expected} ]; then\n'
-                   f'{cmd}\nelse\nprintf "%s\\n" {self.WRONG_SERIAL.decode("ascii")}\nfi')
-        return (*args[:i], guarded)
 
     def __init__(self, path, endpoint, usb_serial):
         self.path, self.endpoint, self.usb_serial = path, endpoint, usb_serial
         self.transport = None
+        self.allow_bound_usb = False
 
     def run(self, args, control, *, stdin=None):
+        args=tuple(args)
+        adb_observation.enforce((self.path,"-s",self.endpoint),args,stdin)
         if self.transport is None:
             rows = Process(self.path).run(("devices", "-l"), control).output
             matches = []
+            local = []
+            wireless_online = False
             for line in rows.decode("utf-8", "replace").splitlines():
-                # A collision-suffixed TLS name contains a literal space. Match
-                # the whole selected serial, not just the first word.
+                # Match the entire service, including a collision suffix containing spaces.
                 tail = line.removeprefix(self.endpoint)
-                if tail == line or not tail or not tail[0].isspace():
+                if tail != line and tail and tail[0].isspace():
+                    wireless_online = True
+                    fields = tail.split()
+                    dest = matches
+                elif self.allow_bound_usb and line.split()[:1] == [self.usb_serial]:
+                    fields = line.split()[1:]
+                    dest = local
+                else:
                     continue
-                fields = tail.split()
-                if fields:
-                    matches.append((fields[0], [f.split(":", 1)[1] for f in fields[1:]
-                                                 if re.fullmatch(r"transport_id:[0-9]+", f)]))
-            if len(matches) != 1 or matches[0][0] != "device" or len(matches[0][1]) != 1:
+                ids = [f.split(":", 1)[1] for f in fields[1:]
+                       if re.fullmatch(r"transport_id:[0-9]+", f)]
+                dest.append(ids[0] if fields[:1] == ["device"] and len(ids) == 1 else None)
+            if not wireless_online:
+                matches = local
+            if not matches and self.allow_bound_usb and not wireless_online:
+                from .hid_discovery import recover
+                self.transport=recover(self.path,rows,self.usb_serial,control,endpoint=self.endpoint)
+            elif len(matches) != 1 or not matches[0]:
                 raise DeviceOffline
-            transport = Process(self.path, "-t", matches[0][1][0])
-            actual = transport.run(("shell", "getprop", "ro.serialno"), control).output
-            if not same_physical_serial(actual, self.usb_serial):
-                raise DeviceOffline
-            self.transport = transport
-        try:
-            dispatched = self._guarded_args(args, stdin)
-            # Before opening a new stdin-bearing invocation, also verify the
-            # selected transport independently; never dispatch a known stale
-            # endpoint's sensitive input. The inline guard still covers a
-            # subsequent restart before the remote command executes.
-            if dispatched != args and stdin is not None:
-                actual = self.transport.run(("shell", "getprop", "ro.serialno"), control).output
+            else:
+                transport = Process(self.path, "-t", matches[0])
+                actual = transport.run(("shell", "getprop", "ro.serialno"), control).output
                 if not same_physical_serial(actual, self.usb_serial):
                     raise DeviceOffline
-            result = self.transport.run(dispatched, control, stdin=stdin)
-            if dispatched != args and result.output.strip() == self.WRONG_SERIAL:
-                raise DeviceOffline
-            return result
+                self.transport = transport
+        try:
+            return self.transport.run(args, control, stdin=stdin)
         except DeviceOffline:
             self.transport = None
             raise
@@ -191,9 +168,13 @@ class Android:
         self.owner_package=None
         self.owner_first=False
         self.owner_stamp=None
+        self.hid=None
 
     @classmethod
     def adb(cls, path, serial, control, *, wireless_service=None, usb_serial=None, input_mode=ADB_COMPAT):
+        import os
+        if os.environ.get("PHONEFLOW_CAST_ONLY")=="1":
+            raise DeviceOffline
         def host(*args, until=None):
             budget = control
             if until is not None:
@@ -207,6 +188,17 @@ class Android:
             return Process(path).run(args, budget).output
 
         def reconnect(seconds=0):
+            if isinstance(phone.transport,SerialBoundTcp) and phone.transport.allow_bound_usb:
+                # The same authorized handset may have a new TLS port or USB
+                # transport. Re-resolve it before sending any further action.
+                phone.transport.reset()
+                budget=copy(control)
+                if seconds:budget.deadline=min(budget.deadline,time.monotonic()+seconds)
+                try:
+                    phone.transport.run(("get-state",),budget)
+                    return
+                except CommandError:
+                    if serial==phone.transport.usb_serial:raise DeviceOffline from None
             if wireless_service:
                 # Wait for the local ADB server to see the original authorized TLS instance.
                 # Discovery never sends gestures or connects to an unrecognized endpoint.
@@ -294,7 +286,13 @@ class Android:
         return (cmd.startswith(("input ","am start","am force-stop","wm dismiss-keyguard","uiautomator "))
                 or "input tap " in cmd or "input keyevent " in cmd or "input swipe " in cmd)
 
-    def _send(self, args, *, timeout=None, stdin=None):
+    def _send(self, args, *, timeout=None, stdin=None, _system=False, _test_launch=False):
+        if adb_observation.observer(self):
+            # Reject an action before reconnection or any other device work.
+            adb_observation.enforce(("adb","-s","bound"),args,stdin)
+        if self.hid is not None:
+            from .hid_control import auxiliary
+            auxiliary(args, stdin, system=_system, test_launch=_test_launch)
         if self.input_port.mode == HARDWARE:
             self.observation_port.validate(args, stdin)
         self.reconnect_once()
@@ -342,8 +340,18 @@ class Android:
     def shell(self, *words):
         return self._send(("shell", shlex.join(str(word) for word in words)))
 
-    def start(self, *args):
-        response = self.input_port.execute(self._send, ("shell", shlex.join(("am", "start", *map(str, args)))))
+    def start(self, *args, _test_launch=False):
+        if self.hid is not None:
+            from .hid_control import launcher_package
+            package = launcher_package(args)
+            if package:
+                self.hid.target(package)
+                if not _test_launch or adb_observation.observer(self):
+                    return self.hid.open_app(package)
+        if self.hid is not None and _test_launch:
+            response = self._send(("shell", shlex.join(("am", "start", *args))), _test_launch=True)
+        else:
+            response = self.input_port.execute(self._send, ("shell", shlex.join(("am", "start", *args))))
         if b"Error:" in response or b"Error type" in response:
             raise CommandError
 
@@ -352,15 +360,24 @@ class Android:
                    "android.intent.category.LAUNCHER", "-p", package)
 
     def key(self, name):
+        if self.hid is not None:
+            from .hid_control import controller
+            return self.hid.app_key(name) if controller(self) else self.hid.key(name)
         self.input_port.execute(self._send, ("shell", shlex.join(("input", "keyevent", "KEYCODE_" + name))))
 
     def tap(self, x, y):
+        if self.hid is not None:
+            return self.hid.pointer("tap", x, y)
         self.input_port.execute(self._send, ("shell", shlex.join(("input", "tap", str(int(x)), str(int(y))))))
 
     def swipe(self, x1, y1, x2, y2, duration_ms=350):
+        if self.hid is not None:
+            return self.hid.pointer("drag", x1, y1, end=(x2, y2), ms=duration_ms)
         self.input_port.execute(self._send, ("shell", shlex.join(("input", "swipe", *map(str, map(int, (x1, y1, x2, y2, duration_ms)))))))
 
     def text(self, value):
+        if self.hid is not None:
+            return self.hid.prepare_text(value)()
         self.input_port.execute(self._send, ("shell", shlex.join(("input", "text", value.replace(" ", "%s")))))
 
     def write_editor(self, payload, *, local_test=False):
@@ -406,13 +423,17 @@ class Android:
             raise LayoutUnavailable
         before = self.focused_component(package)
         try:
-            data = self._send(("shell", "-T", SNAPSHOT_COMMAND),
-                              stdin=helper_input(package))
+            native=adb_observation.observer(self)
+            if native:
+                data=self._send(("shell","-tt","uiautomator dump /dev/tty"))
+            else:
+                data = self._send(("shell", "-T", SNAPSHOT_COMMAND),
+                                  stdin=helper_input(package))
         except DeviceOffline:
             raise
         except CommandError as exc:
             raise LayoutUnavailable from exc
-        if b'OK (1 test)' not in data.splitlines():
+        if not native and b'OK (1 test)' not in data.splitlines():
             raise LayoutUnavailable
         t = self._layout_tree(data)
         root=t.find("node")
@@ -439,6 +460,19 @@ class Android:
 
     def require_focus(self, package, *, activity=None):
         windows = self.shell("dumpsys", "window")
+        from .hid_control import controller
+        if controller(self) is not None:
+            from .ble_observation import main_focus
+            from .human_priority import APPS, classify
+            if package in APPS.values():
+                component = main_focus(windows)
+                if (classify(component, package, during=True) != "target"
+                        or activity and activity not in component[1]):
+                    raise LayoutUnavailable
+                if self.owner_state is not None:
+                    self.owner_state.guard(self.owner_stamp)
+                self.hid.target(package)
+                return
         rows = [line for line in windows.splitlines() if b"mCurrentFocus=" in line]
         focus = rows[0] if len(rows)==1 else b""
         verified=None
@@ -479,6 +513,13 @@ class Android:
         """Exact foreground activity for exception-only keyboard recovery."""
         windows=self.shell("dumpsys","window")
         lines=[line for line in windows.splitlines() if b"mCurrentFocus=" in line]
+        from .hid_control import controller
+        if controller(self) is not None:
+            from .ble_observation import main_focus
+            component = main_focus(windows)
+            if not component or component[0] != package:
+                raise LayoutUnavailable
+            lines=[line for line in lines if b"mCurrentFocus=null" not in line]
         if len(lines)!=1:
             from .foreground_focus import ambiguous_virtual_focus
             verified=ambiguous_virtual_focus(self,windows)

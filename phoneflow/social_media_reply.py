@@ -7,7 +7,7 @@ from uuid import uuid4
 from .adapters.social_private_view import DOUYIN, XHS
 from .adapters.social_private_native import observed_rows, editor_busy
 from .device import screen
-from .device.commands import CommandError, DeviceOffline
+from .device.commands import CommandError, DeviceOffline, HidUncertain
 from .device.android import LayoutUnavailable
 from .publishing import TargetUnavailable
 from .storage import timestamp
@@ -102,23 +102,39 @@ def revoke_pending(work,scope):
 def review_followup(work,scope,expected,evidence):
     """Update just the held review's follow-up metadata; never transition its ledger."""
     if expected.get('status')!='media_review' or not isinstance(evidence,dict):raise TargetUnavailable
-    fields={'followup_pending','followup_source','followup_anchor','followup_draft','followup_agent_preview','followup_direct_preview'}
+    fields={'file_checkpoint','followup_pending','followup_source','followup_anchor','followup_draft','followup_agent_preview','followup_direct_preview'}
     try:old=json.loads(expected['evidence'])
     except (KeyError,TypeError,ValueError):raise TargetUnavailable from None
     if (not isinstance(old,dict) or {k:v for k,v in old.items() if k not in fields}!={k:v for k,v in evidence.items() if k not in fields}
             or type(evidence.get('followup_pending')) is not bool
+            or 'file_checkpoint' in evidence and not isinstance(evidence['file_checkpoint'],str)
             or 'followup_source' in evidence and not isinstance(evidence['followup_source'],str)
             or 'followup_draft' in evidence and (not isinstance(evidence['followup_draft'],str) or not 0<len(evidence['followup_draft'])<=500)
             or any(k in evidence and not isinstance(evidence[k],dict) for k in ('followup_agent_preview','followup_direct_preview'))):
         raise TargetUnavailable
-    if evidence.get('followup_source')!=old.get('followup_source'):
+    checkpoint=old.get('file_checkpoint')
+    advancing=evidence.get('file_checkpoint')!=checkpoint and 'file_checkpoint' in evidence
+    if advancing:
+        from .social_private_once import appended_review_files
+        from .social_followup_receipts import canonical
+        anchor=checkpoint or old.get('followup_source') or expected.get('source')
+        if (old.get('followup_pending') is not True
+                or evidence!={**old,'followup_pending':False,'file_checkpoint':evidence['file_checkpoint']}
+                or not appended_review_files(anchor,canonical(evidence['file_checkpoint']))):raise TargetUnavailable
+    elif evidence.get('followup_source')!=old.get('followup_source'):
         from .social_private_once import appended_review_text
         from .social_followup_receipts import canonical
-        anchor=old.get('followup_source') or expected.get('source')
-        if evidence.get('followup_anchor')!=anchor or not appended_review_text(anchor,canonical(evidence.get('followup_source'))):raise TargetUnavailable
-    elif evidence.get('followup_anchor')!=old.get('followup_anchor'):raise TargetUnavailable
+        anchor=checkpoint or old.get('followup_source') or expected.get('source')
+        if ('file_checkpoint' in evidence or evidence.get('followup_anchor')!=anchor
+                or not appended_review_text(anchor,canonical(evidence.get('followup_source')))):raise TargetUnavailable
+    elif (evidence.get('followup_anchor')!=old.get('followup_anchor')
+          or checkpoint and evidence!={**old,'followup_pending':evidence['followup_pending']}):raise TargetUnavailable
     raw=json.dumps(evidence,ensure_ascii=False)
     with state(work,True) as db:
+        if (advancing and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_followup_receipts'").fetchone()
+                and db.execute("SELECT 1 FROM media_followup_receipts WHERE platform=? AND device=? AND account=? AND conversation=? "
+                               "AND state IN ('prepared','submitting','submitted','unknown')",scope_key(scope)).fetchone()):
+            raise TargetUnavailable
         changed=db.execute("UPDATE pending SET evidence=?,updated=? WHERE platform=? AND device=? AND account=? AND conversation=? "
             "AND status='media_review' AND source IS ? AND evidence IS ? AND review_epoch IS ?",
             (raw,timestamp(),*scope_key(scope),expected['source'],expected['evidence'],expected.get('review_epoch'))).rowcount
@@ -167,11 +183,28 @@ def finish_receipt(work,scope,source,evidence,followups=0):
         if count!=1:raise TargetUnavailable
 
 
+def retain_followups(work,scope,source,text,count,*,expected_evidence=None):
+    """Extend only this confirmed turn when replies arrived before leaving."""
+    if type(count) is not int or count<1:raise TargetUnavailable
+    with state(work,True) as db:
+        key=scope_key(scope)
+        row=db.execute("""SELECT status,unread,evidence FROM pending WHERE platform=? AND device=?
+                       AND account=? AND conversation=? AND source=?""",(*key,source)).fetchone()
+        if not row or row['status'] not in {'confirmed','pending'}:return False
+        if row['status']=='pending' and row['unread']>=count:return False
+        if expected_evidence is not None and row['evidence']!=expected_evidence:return False
+        if not text and expected_evidence is None:return False
+        if json.loads(row['evidence'] or '{}').get('outgoing_text')!=text:return False
+        db.execute("""UPDATE pending SET status='pending',unread=?,updated=? WHERE platform=?
+                   AND device=? AND account=? AND conversation=?""",(count,timestamp(),*key))
+        return True
+
+
 def signature(rows):
     return tuple((r.get('actor'),r.get('kind'),r.get('text',''),r.get('title',''),r.get('author',''),bool(r.get('truncated'))) for r in rows)
 
 
-def receipt_index(visible, previous, text):
+def receipt_index(visible, previous, text, *,partial_head=False):
     """Find a new exact outgoing bubble anchored to the prior visible turn.
 
     Repeated ordinary replies are valid on different turns. A historical
@@ -192,6 +225,44 @@ def receipt_index(visible, previous, text):
         # it is not proof of a new send (e.g. a scroll jumped to old history).
         if any(tuple(previous[j:j+span+1])==tuple(anchor)+(row,)
                for j in range(len(previous)-span)):
+            continue
+        matches.append(i)
+    if (not matches and partial_head and visible and visible[0][:2]==("unknown","unreadable")):
+        # After submitting, the new bubble can push one old row off-screen.
+        # Retain a prior operator anchor plus the entire incoming turn.
+        i=receipt_index(visible[1:],previous,text)
+        if i is not None and any(r[0]=="operator" for r in previous[-i:]):
+            return i+1
+    return matches[0] if len(matches)==1 else None
+
+
+def video_reply_index(visible, previous, author, title):
+    """Recognize a previously recorded native share when a conversation resumes.
+
+    Tall cards push older rows offscreen. Compare the whole surviving suffix,
+    require the original inbound turn and the author's card, and never accept
+    a different title. A loading card needs an extra preceding operator anchor.
+    """
+    if (not previous or not visible or not isinstance(author,str) or not author.strip()
+            or not isinstance(title,str) or not title.strip()
+            or any(not isinstance(r,(list,tuple)) or len(r)!=6 or not isinstance(r[3],str)
+                   for r in (*visible,*previous)) or previous[-1][0]!='customer'):
+        return None
+    def normalize(value):
+        return ''.join((value or '').split())
+    matches=[]
+    for i,row in enumerate(visible):
+        if (not i or row[:2]!=('operator','video_attachment') or row[4]!=author or row[5]
+                or any(r[0]!='customer' for r in visible[i+1:])):
+            continue
+        span=min(i,len(previous))
+        anchor=tuple(previous[-span:])
+        if (tuple(visible[i-span:i])!=anchor or any(r[5] for r in anchor)
+                or not row[3] and not any(r[0]=='operator' for r in anchor)
+                or row[3] and normalize(row[3])!=normalize(title)):
+            continue
+        if any(tuple(previous[j:j+span])==anchor and previous[j+span][:2]==row[:2]
+               and previous[j+span][4]==author for j in range(len(previous)-span)):
             continue
         matches.append(i)
     return matches[0] if len(matches)==1 else None
@@ -234,17 +305,22 @@ def select(tree,platform,recipient,*,explicit_media=None,own_draft=None):
     return Selected(recipient,signature(rows),next(i for i,r in enumerate(rows) if r is item),item['kind'],item.get('text',''),item.get('title',''),item.get('author',''))
 
 
-def snapshot_offset(current,expected,*,own_draft=False):
+def snapshot_offset(current,expected,*,own_draft=False,partial_head=False):
     """When our multiline draft expands, only earlier history may be clipped.
 
     The exact prior operator anchor and complete latest customer turn must
     remain visible. New messages, missing turn rows and altered content fail.
     """
     if current==expected:return 0
-    if not own_draft or not current or len(current)>=len(expected):raise TargetUnavailable
+    if not own_draft or not current or len(current)>len(expected):raise TargetUnavailable
     offset=len(expected)-len(current)
     anchor=next((i for i in range(len(expected)-1,-1,-1) if expected[i][0]=='operator'),None)
-    if anchor is None or offset>anchor or current!=expected[offset:]:raise TargetUnavailable
+    if anchor is None or offset>anchor:raise TargetUnavailable
+    if current!=expected[offset:]:
+        # A multiline XHS editor may leave one clipped history row instead
+        # of removing that row. Never discard the prior reply or its turn.
+        if not (partial_head and offset<anchor and current[0][:2]==("unknown","unreadable")
+                and current[1:]==expected[offset+1:]):raise TargetUnavailable
     return offset
 
 
@@ -252,7 +328,7 @@ def recheck(tree,platform,selected,*,own_draft=None):
     rows,editor=observed_rows(tree,selected.recipient,SPECS[platform])
     if own_draft is None and editor_busy(editor,SPECS[platform]):raise TargetUnavailable
     if own_draft is not None and editor.get('text')!=own_draft:raise TargetUnavailable
-    offset=snapshot_offset(signature(rows),selected.snapshot,own_draft=own_draft is not None)
+    offset=snapshot_offset(signature(rows),selected.snapshot,own_draft=own_draft is not None,partial_head=platform=="xhs")
     if selected.index<offset:raise TargetUnavailable
     return rows[selected.index-offset],editor
 
@@ -522,7 +598,18 @@ class MediaModel:
             references.append(obs.index(text))
         return {**result,'kind':next(iter(kinds)),'observations':obs,'frames_verified':len(verified),'observation_by_frame':references,'audio':'unavailable'}
 
-def prepare_reply(phone,platform,selected,text,*,verify_identity,conversation_ref,evidence,resume_draft=False):
+def cast_empty_hint(phone,platform,field):
+    """Positive system placeholder evidence, only for a failed physical edit."""
+    from .adapters.social_private_native import focused_placeholder
+    hid=getattr(phone,"hid",None)
+    return (getattr(phone,"cast_only",False) is True and hid is not None
+            and hid.link.get("keyboard") in ("managed","phoneflow")
+            and field.get("enabled")=="true" and field.get("showing-hint-text")=="true"
+            and bool(field.get("hint")) and field.get("hint")==field.get("text")
+            and focused_placeholder(field,SPECS[platform]))
+
+
+def prepare_reply(phone,platform,selected,text,*,verify_identity,conversation_ref,evidence,resume_draft=False,previous_bubble=None):
     """Return one verified dispatch callable for the existing publish runner.
 
     The caller must bind the actual native contact identity and explicit
@@ -530,7 +617,7 @@ def prepare_reply(phone,platform,selected,text,*,verify_identity,conversation_re
     clips the old share, hide only the keyboard and re-verify the full chat.
     """
     from .adapters.social_private_native import focused_placeholder
-    from .device.text_input import prepare_text
+    from .device.text_input import prepare_text, write_in_editor
     from .device.views import bounds,centre,label,size
     from .publishing import unique
     spec=SPECS[platform]
@@ -538,30 +625,67 @@ def prepare_reply(phone,platform,selected,text,*,verify_identity,conversation_re
         not text.strip() or len(text)>500 or not text.isprintable() or
         selected.kind in MEDIA and (not isinstance(evidence,dict) or evidence.get('kind') not in {'video','image_post'})):
         raise TargetUnavailable
+    class EmptyWrite(TargetUnavailable):pass
     def checked(*,draft=None):
         phone.guard_call(force=True);phone.require_focus(spec.package);tree=phone.layout()
         if verify_identity(tree)!=conversation_ref:raise TargetUnavailable
-        row,editor=recheck(tree,platform,selected,own_draft=draft)
+        if previous_bubble is not None and draft is None:
+            rows,editor=observed_rows(tree,selected.recipient,spec)
+            if (not rows or selected.index!=len(rows)-1 or selected.snapshot!=signature(rows)
+                    or selected.snapshot[-1]!=previous_bubble or previous_bubble[0]!="operator"
+                    or previous_bubble[-1]):raise TargetUnavailable
+            if editor_busy(editor,spec) and not cast_empty_hint(phone,platform,editor):raise TargetUnavailable
+            return tree,editor
+        try:row,editor=recheck(tree,platform,selected,own_draft=draft)
+        except TargetUnavailable:
+            if draft is None or resume_draft or getattr(phone,"cast_only",False) is not True:raise
+            rows,field=observed_rows(tree,selected.recipient,spec)
+            # A growing multiline editor can temporarily clip the bottom
+            # row in the cached tree. Refresh only. point() still requires
+            # the real complete turn and exact draft before any click.
+            if not cast_empty_hint(phone,platform,field):raise
+            raise EmptyWrite
         return tree,editor
-    if resume_draft:
-        checked(draft=text)
-    else:
-        _,editor=checked()
-        phone.tap(*centre(editor));phone.pause(.35);phone.require_focus(spec.package);tree=phone.layout()
+    def focus_editor(editor):
+        phone.tap(*centre(editor));phone.pause(.75 if getattr(phone,'hid',None) else .35)
+        phone.require_focus(spec.package);tree=phone.layout()
         if verify_identity(tree)!=conversation_ref:raise TargetUnavailable
         fields=[n for n in tree.iter('node') if n.get('package')==spec.package and n.get('class','').endswith('EditText') and n.get('focused')=='true']
+        return tree,fields
+    def write_reply():
+        tree,editor=checked()
+        if previous_bubble is not None and cast_empty_hint(phone,platform,editor):
+            # A verified prior submission can leave focus in the empty
+            # composer. Never focus again over a user's actual text.
+            fields=[editor]
+        else:tree,fields=focus_editor(editor)
+        if not fields and getattr(phone,'hid',None) and platform in ('douyin','xhs'):
+            # Only refocus an unchanged empty composer. Never retype.
+            _,empty=recheck(tree,platform,selected)
+            if empty.get('focused')=='false' and phone.keyboard_visible() is False:
+                tree,fields=focus_editor(empty)
         field=unique(fields)
         if not focused_placeholder(field,spec):raise TargetUnavailable
-        try:prepare_text(phone,spec.package,text,focused=True)()
-        except DeviceOffline:raise
+        try:write_in_editor(phone,prepare_text(phone,spec.package,text,focused=True),field)
+        except (DeviceOffline,HidUncertain):raise
         except CommandError:
-            # Android can write successfully before timing out. Never retype;
-            # continue only after reading the exact owned focused draft.
+            # Continue only with exact evidence of an already written draft.
             phone.guard_call(force=True);phone.require_focus(spec.package);tree=phone.layout()
             if verify_identity(tree)!=conversation_ref:raise TargetUnavailable
             fields=[n for n in tree.iter('node') if n.get('package')==spec.package and n.get('class','').endswith('EditText') and n.get('focused')=='true']
             if unique(fields).get('text')!=text:raise TargetUnavailable
         phone.pause(.4)
+    if resume_draft:
+        checked(draft=text)
+    else:
+        from .device.hid_control import controller
+        hid=controller(phone)
+        if platform in ('douyin','xhs') and hid is not None and hid.link.get('keyboard')=='managed':
+            # Switching IMEs after focus can resize or collapse the editor.
+            # Select the decoder before acquiring the empty field geometry.
+            from .device.hid_ime import selected_decoder
+            with selected_decoder(phone,hid.link):write_reply()
+        else:write_reply()
     if phone.keyboard_visible() is True:
         phone.guard_call(force=True);phone.require_focus(spec.package);phone.key('BACK');phone.pause(.65)
     def point():
@@ -570,7 +694,12 @@ def prepare_reply(phone,platform,selected,text,*,verify_identity,conversation_re
                       and n.get('clickable')=='true' and n.get('enabled')=='true' and len(bounds(n))==4
                       and centre(n)[0]>.65*w and abs(centre(n)[1]-centre(field)[1])<.40*w)
         return centre(button)
-    point()
+    try:point()
+    except EmptyWrite:
+        # The native tree may still show a placeholder for a committed draft.
+        # Invalidate the Android view cache once. Never issue a second write.
+        phone.renew_window(spec.package)
+        point()
     # The actual runner must reserve a one-time Permit before invoking this.
     return lambda:phone.tap(*point())
 
@@ -645,7 +774,7 @@ def dispatch_reply(work,scope,phone,binding,selected,grant,*,verify_identity,res
         if identity(tree)!=ref:raise TargetUnavailable
         rows,_=observed_rows(tree,selected.recipient,SPECS[platform])
         visible=signature(rows)
-        receipt=receipt_index(visible,selected.snapshot,text)
+        receipt=receipt_index(visible,selected.snapshot,text,partial_head=platform=="xhs")
         if receipt is not None:
             finish_receipt(work,scope,src,attempt,len(visible)-receipt-1)
             return 'confirmed'

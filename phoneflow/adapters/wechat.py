@@ -240,11 +240,19 @@ def registry(phone, settings, inbox_device=None):
         else:require_recipient(settings, account, target)
         if not text.strip():
             raise TargetUnavailable
+        from ..device.hid_control import controller
+        if controller(phone) is not None:
+            from . import wechat_hid
+            return wechat_hid.prepare_send(source,ctx,account,target,text,current=receipt_context is not None)
         return share(target, "-t", "text/plain", "--es", "android.intent.extra.TEXT", text,receipt_required=receipt_required,receipt_context=receipt_context,receipt_text=text)
 
     def attachment(image, /, ctx, *, account, target, uri, mime):
         require_recipient(settings, account, target)
         resolved = attachment_type(phone, uri, mime, image=image)
+        from ..device.hid_control import controller
+        if controller(phone) is not None:
+            from . import wechat_hid
+            return wechat_hid.attachment(source,ctx,account,target,uri,resolved,image=image)
         return share(target, "-t", resolved, "--eu", "android.intent.extra.STREAM", uri,
                      "--grant-read-uri-permission")
 

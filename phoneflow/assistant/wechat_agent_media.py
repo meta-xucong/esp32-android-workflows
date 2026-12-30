@@ -131,7 +131,7 @@ def capture(sch,run,stop,name,current,index):
             raise records.StaleRevision("attachment source changed")
         return settings,serial,service
     settings,_,_=unchanged()
-    if settings.get("apps",{}).get("wechat",{}).get("search_mode")!="windows_ocr":raise LayoutUnavailable
+    if "ble_navigation" not in settings and settings.get("apps",{}).get("wechat",{}).get("search_mode")!="windows_ocr":raise LayoutUnavailable
     if not wechat_watch.action_ready_for_plan(sch,run,stop):raise LayoutUnavailable
     settings,serial,service=unchanged()
     lease=Foreground(settings["_lock_key"])

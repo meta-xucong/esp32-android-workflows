@@ -35,6 +35,7 @@ class MultiDeviceTests(unittest.TestCase):
         self.assertFalse(route({"serial": base["serial"]})[3]["stable"])
 
     def test_tcp_pins_transport_and_rejects_wrong_phone_before_action(self):
+        from phoneflow.device.adb_observation import ObservationOnly
         calls = []
         actual = [b"other-phone"]
 
@@ -53,16 +54,26 @@ class MultiDeviceTests(unittest.TestCase):
         with patch("phoneflow.device.android.Process", FakeProcess):
             transport = configured_transport("adb", "192.0.2.1:5555", usb_serial="hw-1")
             self.assertIsInstance(transport, SerialBoundTcp)
-            with self.assertRaises(DeviceOffline):
+            # The physical transport rejects actions even on the right phone.
+            # A permitted observation must still be pinned to its USB identity.
+            read = ("shell", "wm", "size")
+            with self.assertRaises(ObservationOnly):
                 transport.run(("shell", "input", "keyevent", "HOME"), Control())
-            self.assertFalse(any("input" in args for _, args in calls))
+            self.assertFalse(calls)
+            with self.assertRaises(DeviceOffline):
+                transport.run(read, Control())
+            self.assertFalse(any(args == read for _, args in calls))
             actual[0] = b"hw-1\n"
-            transport.run(("shell", "input", "keyevent", "HOME"), Control())
-            self.assertEqual(calls[-1][0], ("adb", "-t", "7"))
+            transport.run(read, Control())
+            self.assertEqual(calls[-1], (("adb", "-t", "7"), read))
+            with self.assertRaises(ObservationOnly):
+                transport.run(("shell", "input", "keyevent", "HOME"), Control())
             transport.reset()
             actual[0] = b"other-phone"
             with self.assertRaises(DeviceOffline):
-                transport.run(("shell", "input", "keyevent", "HOME"), Control())
+                transport.run(read, Control())
+            self.assertEqual(sum(args == read for _, args in calls), 1)
+            self.assertFalse(any("input" in args for _, args in calls))
 
 
     def test_standard_tls_checks_physical_serial_on_regular_and_collision_paths(self):
@@ -186,53 +197,36 @@ class MultiDeviceTests(unittest.TestCase):
             self.assertIn((("adb",), ("-s", endpoint, "shell", "getprop", "ro.serialno")), calls)
             self.assertIn((("adb", "-t", "15"), ("shell", "getprop", "ro.serialno")), calls)
 
-    def test_server_transport_id_reuse_blocks_changing_shell_but_not_poll_overhead(self):
+    def test_transport_reuse_never_allows_adb_input_or_helper_upload(self):
+        from phoneflow.device.adb_observation import ObservationOnly
         from phoneflow.device.text_input import SNAPSHOT_COMMAND, WRITE_COMMAND
-        calls, changes = [], []
-        actual = [b"PHONE123"]
-        endpoint = "192.0.2.9:5555"
+        calls=[]
+        actual=[b"PHONE123"]
+        endpoint="192.0.2.1:4321"
         class FakeProcess:
-            def __init__(self, *prefix):
-                self.prefix = prefix
-            def run(self, args, control, *, stdin=None):
-                calls.append((self.prefix, args, stdin is not None))
-                if args == ("devices", "-l"):
-                    return Result(f"{endpoint} device transport_id:7\n".encode(), 0)
-                if args == ("shell", "getprop", "ro.serialno"):
-                    return Result(actual[0], 0)
-                cmd = args[-1]
-                if cmd.startswith('if [ "$(getprop ro.serialno)" = PHONE123 ]; then'):
-                    if actual[0] != b"PHONE123":
-                        return Result(SerialBoundTcp.WRONG_SERIAL+b"\n", 0)
-                    changes.append(cmd.split("\n")[1])
-                return Result(b"ok", 0)
-        with patch("phoneflow.device.android.Process", FakeProcess):
-            transport = configured_transport("adb", endpoint, usb_serial="PHONE123")
-            transport.run(("get-state",), Control())
-            # Repeated read-only polls and native snapshot stay as-is.
-            before = len(calls)
-            for args in (("exec-out", "screencap", "-p"), ("shell", "-tt", "uiautomator dump /dev/tty"),
-                         ("shell", "-T", SNAPSHOT_COMMAND)):
-                transport.run(args, Control(), stdin=b"fixture" if args[-1]==SNAPSHOT_COMMAND else None)
-            self.assertEqual(len(calls)-before, 3)
-            transport.run(("shell", "input tap 1 1"), Control())
-            self.assertEqual(changes, ["input tap 1 1"])
-            # A new server reuses ID 7. Even if the cached transport appears
-            # healthy, a single-shell guard blocks the app change on the other
-            # phone; the same response clears our cached trusted transport.
-            actual[0] = b"OTHER"
-            with self.assertRaises(DeviceOffline):
-                transport.run(("shell", "am start -a fixture"), Control())
+            def __init__(self,*prefix):self.prefix=prefix
+            def run(self,args,control,*,stdin=None):
+                calls.append((self.prefix,args,stdin))
+                if args == ("devices","-l"):return Result(f"{endpoint} device transport_id:7\n".encode(),0)
+                if args == ("shell","getprop","ro.serialno"):return Result(actual[0],0)
+                return Result(b"ok",0)
+        with patch("phoneflow.device.android.Process",FakeProcess):
+            transport=configured_transport("adb",endpoint,usb_serial="PHONE123")
+            transport.run(("get-state",),Control())
+            before=len(calls)
+            for args in (("exec-out","screencap","-p"),("shell","-tt","uiautomator dump /dev/tty")):
+                transport.run(args,Control())
+            self.assertEqual(len(calls)-before,2)
+            for identity in (b"PHONE123",b"OTHER"):
+                actual[0]=identity
+                for command,payload in ((("shell","input tap 1 1"),None),(("shell","am start -a fixture"),None),
+                                        (("shell","-T",SNAPSHOT_COMMAND),b"fixture"),(("shell","-T",WRITE_COMMAND),b"fixture")):
+                    with self.subTest(identity=identity,command=command), self.assertRaises(ObservationOnly):
+                        transport.run(command,Control(),stdin=payload)
+            self.assertEqual(len(calls)-before,2)
+            transport.reset()
+            with self.assertRaises(DeviceOffline):transport.run(("get-state",),Control())
             self.assertIsNone(transport.transport)
-            self.assertEqual(changes, ["input tap 1 1"])
-            # Re-pin to the correct device, then swap before an editor write.
-            actual[0] = b"PHONE123"
-            transport.run(("get-state",), Control())
-            actual[0] = b"OTHER"
-            with self.assertRaises(DeviceOffline):
-                transport.run(("shell", "-T", WRITE_COMMAND), Control(), stdin=b"fixture")
-            self.assertFalse(calls[-1][2])
-            self.assertEqual(changes, ["input tap 1 1"])
 
     def test_screen_reconnect_requires_explicit_serial_on_legacy_service(self):
         from phoneflow.device.screen import connected_phone

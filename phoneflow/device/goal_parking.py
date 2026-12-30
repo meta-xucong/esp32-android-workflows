@@ -1,7 +1,7 @@
 """Bounded explicit HOME observation for a read-only goal, never replay a key."""
 import re
 
-from .commands import CommandError
+from .commands import CommandError, PhoneCallActive, PhoneCallStateUnknown, PhoneOwnerActive, PhoneOwnerObserve
 
 from .foreground_focus import _COMPONENT,normalize,current_focus,default_display_focus,observed_default_focus
 
@@ -9,11 +9,21 @@ from .foreground_focus import _COMPONENT,normalize,current_focus,default_display
 def home_target(phone):
     """Resolve the user's currently selected normal HOME, not any launcher-like app."""
     try:
+        if getattr(phone,"cast_only",False) is True:
+            from .hid_launcher import canonical
+            # The authenticated cast only identifies the primary user.
+            state=phone.state()
+            home=canonical(phone.home())
+            if not home or not state["primary"] or home[0]=="android":return None
+            if any(x in home[1].lower() for x in ("resolveractivity","chooseractivity")):return None
+            return b"0",home[0].encode("ascii"),home[1].encode("ascii")
         user = phone.shell("am", "get-current-user").strip()
         if not re.fullmatch(rb"[0-9]+", user):
             return None
         raw = phone.shell("cmd", "package", "resolve-activity", "--brief", "--user", user.decode("ascii"),
                           "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+    except (PhoneCallActive,PhoneCallStateUnknown,PhoneOwnerActive,PhoneOwnerObserve):
+        raise
     except CommandError:
         return None
     choices = [re.fullmatch(_COMPONENT, x.strip()) for x in raw.splitlines()]
@@ -48,7 +58,15 @@ def send_home_once(phone, expected, original_package, *, confirm_empty):
         if before is None or before[:2]!=(expected[0],original):return False
         if confirm_empty() is not True:return False
         guard()
-        phone.key("HOME")
+        from .hid_control import controller
+        from .human_priority import APPS
+        platform=next((k for k,v in APPS.items() if v==original_package),None)
+        if controller(phone) and platform in ("xhs","douyin"):
+            # The same HID fallback is only possible after a pre-dispatch refusal.
+            from ..adapters.hid_navigation import park_inbox
+            park_inbox(phone,platform)
+        else:
+            phone.key("HOME")
         for index in range(3):
             guard()
             found = observed_default_focus(phone)
@@ -59,6 +77,8 @@ def send_home_once(phone, expected, original_package, *, confirm_empty):
                 return False
             if index < 2:
                 phone.pause(.2)
+    except (PhoneCallActive,PhoneCallStateUnknown,PhoneOwnerActive,PhoneOwnerObserve):
+        raise
     except CommandError:
         return False
     return False

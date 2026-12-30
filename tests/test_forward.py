@@ -53,6 +53,33 @@ class Phone:
     def require_focus(self,_):pass
 
 class ForwardTests(unittest.TestCase):
+    def test_current_video_uses_one_exact_recent_contact_at_commit(self):
+        target=dict(platform="douyin",ref="item",kind="video",title="test clip",author_name="author",
+                    keyword="topic",search_screens=1)
+        def recent(*names):
+            tree=picker(P,names)
+            for n in tree.iter("node"):
+                if n.get("text") in names:n.set("resource-id",P+":id/title")
+            return tree
+        with patch.object(share_probe,"verify",return_value=object()),patch.object(
+                share_probe,"reveal_panel",return_value=panel(P)):
+            phone=Phone(recent("other","target"))
+            fwd=f.Forward(SimpleNamespace(phone=phone),"douyin",P)
+            commit=fwd.prepare_current_video(target,"target",object())
+            self.assertEqual(phone.taps,[(200,1625)])
+            commit()
+            with self.assertRaises(TargetUnavailable):commit()
+            self.assertEqual(phone.taps,[(200,1625),(885,755)])
+            for tree in (recent("target","target"),recent("target2"),picker(P,["target"])):
+                phone=Phone(tree)
+                commit=f.Forward(SimpleNamespace(phone=phone),"douyin",P).prepare_current_video(
+                    target,"target",object())
+                with self.assertRaises(TargetUnavailable):commit()
+                self.assertEqual(phone.taps,[(200,1625)])
+            for bad in ({"kind":"note"},{"platform":"xhs"},{"detail_title":"other clip"}):
+                with self.assertRaises(TargetUnavailable):
+                    fwd.prepare_current_video({**target,**bad},"target",object())
+
     def test_xhs_recent_chip_is_exact_and_deferred(self):
         tree=panel(X);frame=tree.find("node")
         strip=node(frame,X,"RecyclerView","[0,1000][1000,1300]")

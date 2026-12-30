@@ -10,7 +10,7 @@ import time
 import math
 
 from . import model
-from .scheduler import Cancelled, ScopeChanged
+from .scheduler import Cancelled, ScopeChanged, run_seconds
 
 PLATFORMS = {"wechat": "wechat", "douyin": "social", "xhs": "social"}
 PHASES = {"agent", "social_media", "screen_recovery", "wechat", "draft"}
@@ -42,7 +42,7 @@ class Occurrence:
         self.provider = provider
         self.monotonic = monotonic
         spec = run["spec"]
-        self.deadline = monotonic() + max(0, min(spec["seconds"], spec["end"]-scheduler.clock()))
+        self.deadline = monotonic() + run_seconds(spec,scheduler.clock())
         if spec.get("kind") == "wechat":
             platforms = ["wechat"]
         elif spec.get("kind") == "mobile_agent":

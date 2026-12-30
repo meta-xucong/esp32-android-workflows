@@ -5,6 +5,7 @@ protection has been physically verified. Finite observations are NOT continuous
 proof and the receipt never certifies physical provenance of a handset event.
 """
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -42,12 +43,22 @@ class NativeVivoReader:
             apk_sha256=DIAGNOSTIC_APK_SHA256 if diagnostic_candidate else APK_SHA256,
             cert_sha256=DIAGNOSTIC_CERT_SHA256 if diagnostic_candidate else CERT_SHA256,
             diagnostic_candidate=diagnostic_candidate)
+        self._verified_path=None
         self.path=None;self._closed=False;self.persistent=persistent;self.shell_factory=shell_factory;self.shell=None
     def cancel(self):
         self._closed=True
         if self.shell is not None:self.shell.close()
     def _call(self,*args,timeout=MAX_READ,binary=False):
-        if self._closed:fail("native reader closed")
+        if self._closed or os.environ.get("PHONEFLOW_CAST_ONLY")=="1":fail("native reader closed")
+        # Every query is fixed. The only variable path must come from the
+        # verified package manager result, not a caller-supplied file.
+        reads={("shell","getprop",k) for k in ("ro.serialno","ro.product.model","ro.build.version.sdk")}
+        reads.add(("shell","pm","path",PACKAGE))
+        reads.update(("shell","getprop ro.serialno; content query --uri "+uri+"; getprop ro.serialno")
+                     for uri in (URI,CATEGORY_URI))
+        if args not in reads and not (len(args)==3 and args[:2]==("exec-out","cat") and binary
+                                     and _PATH.fullmatch(args[2]) and args[2]==self._verified_path):
+            fail("read-only observer command required")
         try:
             r=self.runner([self.adb,"-t",str(self.tid),*args],capture_output=True,timeout=timeout,check=False)
             if r.returncode!=0 or r.stderr or type(r.stdout) is not bytes or not 0<len(r.stdout)<=32768:fail("native ADB read failed")
@@ -59,6 +70,7 @@ class NativeVivoReader:
         path=self._call("shell","pm","path",PACKAGE)
         if not path.startswith("package:") or not _PATH.fullmatch(path[8:]):fail("unexpected observer installed package path")
         actual=path[8:]
+        self._verified_path=actual
         binary=self._call("exec-out","cat",actual,binary=True)
         if hashlib.sha256(binary).hexdigest()!=self.target.apk_sha256:fail("observer APK identity mismatched")
         if self._call("shell","getprop","ro.serialno")!=self.device:fail("Vivo identity changed")

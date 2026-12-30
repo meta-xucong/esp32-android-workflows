@@ -6,7 +6,9 @@ operation that grants a target scope; the model cannot grant one.
 """
 from contextlib import contextmanager,closing,ExitStack
 from dataclasses import asdict,dataclass,replace
+from pathlib import Path
 import json
+import re
 import sqlite3
 import time
 from uuid import uuid4,uuid5,NAMESPACE_URL
@@ -124,6 +126,9 @@ def revoke(work,platform,binding,account,contact):
 
 
 def still_allowed(work,item):
+    if type(item) is not Contact:
+        from .assistant.xhs_incoming import Incoming
+        if isinstance(item,Incoming):return item.current()
     with db(work) as c:
         row=c.execute('''SELECT revision,name,enabled,test,epoch,held FROM consent WHERE platform=? AND device=? AND account=? AND contact=?''',item.scope).fetchone()
     return bool(row and row['enabled'] and not row['held'] and row['revision']==item.revision and row['name']==item.name and bool(row['test'])==item.test and row['epoch']==item.epoch and item.epoch)
@@ -228,7 +233,10 @@ def prepare_background(app,alias,phone,binding,state,package,stop):
         # Only the ordinary Android keyguard is in scope for configured PIN.
         # Disable the app-package check for system wake/unlock, not touch guard.
         if state is not None:phone.owner_package=None
-        ready=screen.prepare(phone)
+        from .device.hid_control import controller
+        from .assistant.hid_setup import maintenance_screen
+        ctl=controller(phone)
+        ready=maintenance_screen(phone,alias,ctl.link,wake=True) if ctl else screen.prepare(phone)
         if ready.status!="ready":
             unlock=getattr(app.access,"device_unlocks",None)
             if (not ready.awake or ready.obstructed or not unlock
@@ -239,6 +247,23 @@ def prepare_background(app,alias,phone,binding,state,package,stop):
     finally:
         if state is not None:phone.owner_package=old
     if state is not None:admission(phone,state,package)
+
+
+def park_idle_inbox(phone,platform):
+    """An explicit handoff to another authorized app, never a chat exit."""
+    from .adapters.social_private_native import inbox_parts
+    from .adapters.hid_navigation import park_inbox
+    native.require_ready(phone,platform)
+    tree=phone.layout()
+    try:
+        if inbox_parts(tree,native.SPECS[platform]) is None:return False
+    except (TargetUnavailable,LayoutUnavailable):return False
+    if (getattr(phone,"_hid_modal_hint",False) or phone.keyboard_visible() is not False
+            or any(n.get("class","").endswith("EditText") for n in tree.iter("node"))):
+        return False
+    if getattr(phone,"cast_only",False) is True:park_inbox(phone,platform,idle_private=True)
+    else:park_inbox(phone,platform)
+    return True
 
 
 @contextmanager
@@ -254,6 +279,8 @@ def session(app,alias,stop=None,*,timeout=MAX_RUN_SECONDS,expected_binding=None,
             with observe(phone,settings["_lock_key"],package=package,background=bool(package)) as state:
                 if package:prepare_background(app,alias,phone,binding,state,package,stop)
                 yield phone,binding,foreground
+                if package and getattr(app,"share_device",None) and app.share_device():
+                    park_idle_inbox(phone,background_platform)
         except (LayoutUnavailable,CommandTimeout) as exc:
             # An app read failure is not evidence of a locked screen. The
             # outer access manager otherwise labels all command errors as lock-state unknown.
@@ -310,7 +337,9 @@ def browse_inbox(phone,platform,names,tree,*,stop_name=None,swipe_budget=MAX_INB
             fingerprints.add(fingerprint)
             x=(l+r)//2;upper=t+(b-t)//5;lower=b-(b-t)//5
             native.require_ready(phone,platform);phone.guard_call(force=True)
-            phone.swipe(x,lower if direction==1 else upper,x,upper if direction==1 else lower,600)
+            from .adapters.hid_navigation import scroll_list
+            scroll_list(phone,(x,lower if direction==1 else upper,x,upper if direction==1 else lower,600),
+                        direction,at=(x,(upper+lower)//2))
             swipes+=1;phone.pause(.65);native.require_ready(phone,platform)
             tree=phone.layout()
             if observe(tree):return tree,discovered,pages
@@ -333,7 +362,7 @@ def open_contact(phone,platform,recipient,tree,*,swipe_budget=MAX_INBOX_SWIPES):
     return row
 
 
-def go_inbox(phone,item,*,confirmed_text=None,confirmed_source=None):
+def go_inbox(phone,item,*,confirmed_text=None,confirmed_source=None,confirmed_media=None,followup=None,on_receipt=None):
     spec=native.SPECS[item.platform];native.require_ready(phone,item.platform);tree=native.dismiss_private_notice(phone,item.platform,phone.layout())
     try:
         rows,editor=observed_rows(tree,item.name,spec)
@@ -343,22 +372,42 @@ def go_inbox(phone,item,*,confirmed_text=None,confirmed_source=None):
     # XHS can keep a focused native placeholder (or a focused empty editor)
     # after verified submission. Never mistake that for a new owned draft.
     def exact_sent(rows):
+        if confirmed_media is not None:
+            return _reply_index(_visible_start(media.signature(rows)),confirmed_source,confirmed_media) is not None
         if confirmed_source is not None:
-            return media.receipt_index(media.signature(rows),confirmed_source,confirmed_text) is not None
+            return media.receipt_index(media.signature(rows),confirmed_source,confirmed_text,partial_head=item.platform=="xhs") is not None
         return (bool(confirmed_text) and bool(rows) and rows[-1].get('actor')=='operator'
                 and rows[-1].get('kind')=='text' and rows[-1].get('text')==confirmed_text)
     def own_confirmed_hint(rows,editor):
         return exact_sent(rows) and focused_placeholder(editor,spec)
+    if (on_receipt is not None and getattr(phone,"cast_only",False) is True
+            and editor_busy(editor,spec) and not own_confirmed_hint(rows,editor)
+            and (editor.get("text")==confirmed_text or focused_placeholder(editor,spec))):
+        # A pending navigation was blocked by a stale copy of the very
+        # draft we just submitted. Refresh the window, never the send.
+        phone.guard_call(force=True)
+        phone.renew_window(spec.package)
+        tree=phone.layout()
+        rows,editor=observed_rows(tree,item.name,spec)
     if own_confirmed_hint(rows,editor):
         visible=phone.keyboard_visible()
         if visible is None:raise TargetUnavailable
         if visible:
             phone.guard_call(force=True);phone.key('BACK');phone.pause(.65);native.require_ready(phone,item.platform)
-            rows,editor=observed_rows(phone.layout(),item.name,spec)
+            tree=phone.layout()
+            rows,editor=observed_rows(tree,item.name,spec)
             if (not exact_sent(rows) or phone.keyboard_visible() is not False or
                 editor_busy(editor,spec) and not own_confirmed_hint(rows,editor)):raise TargetUnavailable
     elif editor_busy(editor,spec):raise TargetUnavailable
-    phone.key('BACK');phone.pause(.65);native.require_ready(phone,item.platform);tree=native.dismiss_private_notice(phone,item.platform,phone.layout());inbox_rows(tree,[item.name],spec);return tree
+    # A reply can arrive in the open chat after the submit snapshot and
+    # never acquire a list badge. Reuse this read, anchored to our bubble.
+    if (followup is not None or on_receipt is not None) and confirmed_source is not None:
+        index=media.receipt_index(media.signature(rows),confirmed_source,confirmed_text,partial_head=item.platform=="xhs")
+        if index is not None:
+            count=len(rows)-index-1
+            if on_receipt is not None:on_receipt(tree,count)
+            elif count and followup(count):return tree
+    native.leave_chat(phone,item.platform,tree);phone.pause(.65);native.require_ready(phone,item.platform);tree=native.dismiss_private_notice(phone,item.platform,phone.layout());inbox_rows(tree,[item.name],spec);return tree
 
 
 def bind(app,platform,alias,name,*,authorized,test=False,stop=None,expected_binding=None):
@@ -371,6 +420,12 @@ def bind(app,platform,alias,name,*,authorized,test=False,stop=None,expected_bind
         # before returning; it may have cleared when the profile was read.
         ownership.enroll(app.work,binding)
         item=save_contact(app.work,platform,alias,binding,proof,authorized=True,test=test)
+        if platform=="douyin":
+            try:
+                seen,editor=observed_rows(tree,name,native.SPECS[platform])
+                if not editor_busy(editor,native.SPECS[platform]):
+                    remember_thread(app.work,item,media.signature(seen))
+            except (TargetUnavailable,LayoutUnavailable):pass
         if row.unread:media.remember_unread(app.work,item.scope,row.unread,identity_verified=True)
         go_inbox(phone,item)
         return item
@@ -413,28 +468,52 @@ def reply_text(answer,item):
     return v
 
 
-def reconcile(work,item,phone,tree,pending,*,swipe_budget=MAX_INBOX_SWIPES):
+def reconcile(work,item,phone,tree,pending,*,swipe_budget=MAX_INBOX_SWIPES,continuity=False,thread_only=False):
     """Read-only resolution of an interrupted submit. Never sends or clears a draft."""
     evidence=json.loads(pending['evidence'] or '{}')
     reply=evidence.get('outgoing_text')
-    if not isinstance(reply,str) or not reply or not pending.get('source'):return 'needs_review'
+    if not pending.get('source'):return 'needs_review'
+    video=evidence.get('outgoing_kind')=='video_attachment'
+    sticker=evidence.get('outgoing_kind')=='sticker'
+    if sticker:
+        if (item.platform!='douyin' or reply or evidence.get('request_id')!=source_request_id(item.scope,pending['source'])
+                or not (evidence.get('media_plan') or {}).get('selected',{}).get('preview')):return 'needs_review'
+    elif video:
+        if (item.platform!='douyin' or reply or not evidence.get('work_ref') or not evidence.get('title')
+                or not evidence.get('author') or evidence.get('request_id')!=source_request_id(item.scope,pending['source'])):
+            return 'needs_review'
+    elif not isinstance(reply,str) or not reply:return 'needs_review'
     spec=native.SPECS[item.platform];row=open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
-    _,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
+    recent=recent_proof(phone,item,pending,phone.layout()) if continuity and pending['status']=='submitted' else None
+    if thread_only and not recent:
+        go_inbox(phone,item)
+        return "needs_review"
+    _,chat=recent or native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
     rows,ed=observed_rows(chat,item.name,spec);visible=media.signature(rows)
+    if recent:visible=_visible_start(visible)
     previous=tuple(tuple(r) for r in json.loads(pending['source']))
-    index=media.receipt_index(visible,previous,reply)
+    if sticker:
+        from .assistant.private_media import sticker_receipt
+        index=sticker_receipt(visible,previous)
+    elif video:
+        index=media.video_reply_index(visible,previous,evidence['author'],evidence['title'])
+        # A delayed title may keep a known conversation anchored, but cannot
+        # resolve an uncertain submission without positive work identity.
+        if index is not None and not visible[index][3]:index=None
+    else:
+        index=media.receipt_index(visible,previous,reply)
     confirmed=index is not None
     if confirmed:
         followups=max(len(visible)-index-1,row.unread or 1) if index<len(visible)-1 else 0
         media.finish_receipt(work,item.scope,pending['source'],pending['evidence'],followups)
-    go_inbox(phone,item,**({'confirmed_text':reply,'confirmed_source':previous} if confirmed else {}))
+    go_inbox(phone,item,**({'confirmed_text':reply,'confirmed_source':previous} if confirmed and not (video or sticker) else {}))
     return 'confirmed' if confirmed else 'needs_review'
 
 
 def prepared_reply(pending):
     if not pending or pending['status'] not in {'understood','needs_review'} or not pending.get('source'):return None
     evidence=json.loads(pending.get('evidence') or '{}')
-    if evidence.get('outgoing_text') or evidence.get('request_id'):return None
+    if evidence.get('outgoing_text') or evidence.get('request_id') or 'media_plan' in evidence:return None
     text=evidence.get('prepared_text')
     return text if isinstance(text,str) and text.strip() and text.isprintable() and len(text)<=500 else None
 
@@ -487,7 +566,26 @@ def submit_selected(work,item,phone,binding,proof,selected,text,src,progress,*,r
         if not still_allowed(work,item) or knowledge_refs and not knowledge.references_valid(work,knowledge_refs,audience='private'):return None
         return proof.resolver(phone,tree)
     outcome=media.dispatch_reply(work,item.scope,phone,binding,selected,grant,verify_identity=identity,**({'resume_draft':True} if resume_draft else {}),**({'prepared_context':prepared_context} if prepared_context is not None else {}),**({'knowledge_refs':knowledge_refs} if knowledge_refs else {}))
-    go_inbox(phone,item,**({'confirmed_text':text,'confirmed_source':selected.snapshot} if outcome=='confirmed' else {}))
+    def keep_followup(count):
+        media.retain_followups(work,item.scope,src,text,count)
+        return False  # Continue the batch and pick this pending turn up on the next pass.
+    def late_receipt(tree,count):
+        nonlocal outcome
+        if identity(tree)!=(item.account,item.contact):raise TargetUnavailable
+        current=media.get_pending(work,item.scope) or {}
+        saved=json.loads(current.get("evidence") or "{}")
+        if (current.get("status")!="submitted" or current.get("source")!=src
+                or saved.get("request_id")!=grant.request_id or saved.get("outgoing_text")!=text):
+            raise TargetUnavailable
+        media.finish_receipt(work,item.scope,src,current["evidence"],count)
+        outcome="confirmed"
+    if outcome=="submitted" and (item.platform=="xhs" or
+            item.platform=="douyin" and getattr(phone,"cast_only",False) is True):
+        # Reuse the ordinary return-to-inbox read when the bubble arrived
+        # after dispatch. No receipt polling or second send action.
+        go_inbox(phone,item,confirmed_text=text,confirmed_source=selected.snapshot,on_receipt=late_receipt)
+    else:
+        go_inbox(phone,item,**({'confirmed_text':text,'confirmed_source':selected.snapshot,'followup':keep_followup} if outcome=='confirmed' else {}))
     return {'name':item.name,'status':outcome}
 
 
@@ -502,7 +600,105 @@ def missing_facts_now_ready(work,preview,scope):
     except (ValueError,LookupError):return False
 
 
-def dispatch_agent_preview(work,item,phone,binding,proof,selected,source,preview,context,occurrence,progress,check_policy,*,resume_draft=False):
+def resume_written_draft(occurrence,scope,rows,editor,pending,policy_context,*,registered=None):
+    """Only continue a locally prepared, provably unsubmitted text in place."""
+    from .assistant import mobile_agent
+    from .assistant.scheduler import database
+    run=occurrence.run
+    platform=scope[0]
+    if platform=="douyin":
+        if (registered is None or registered.scope!=scope or not bound_history(registered,pending)
+                or not (mobile_agent.authorization(run,registered) or {}).get("media")
+                or editor.get("showing-hint-text")!="false"):return None
+        consent=registered.epoch
+    elif platform=="xhs" and registered is None:consent=run["plan"]
+    else:return None
+    draft=prepared_reply(pending)
+    if not draft or editor.get("text")!=draft or pending["status"]!="understood":return None
+    original=tuple(tuple(r) for r in json.loads(pending["source"]))
+    media.snapshot_offset(media.signature(rows),original,own_draft=True,partial_head=platform=="xhs")
+    work=occurrence.scheduler.work
+    revision=source_request_id(scope,pending["source"])
+    target=mobile_agent.target_key(platform,scope[2],scope[3])
+    saved=json.loads(pending["evidence"])
+    preview=saved.get("agent_preview") or {}
+    context=saved.get("prepared_context") or {}
+    old=(context.get("auto") or {}).get("epoch")
+    current=mobile_agent.authorization_for_target(run,target)
+    expected=json.loads(json.dumps(dict(epoch=consent,policy=policy_context,auto=current)))
+    if (type(old) is not int or old>run["epoch"] or preview.get("policy")!=context
+            or context!={**expected,"auto":{**current,"epoch":old}}
+            or preview.get("text")!=draft or preview.get("auto_eligible") is not True
+            or not mobile_agent.fence_available(work,run["spec"]["bound"]["binding"],revision)):
+        return None
+    with database(work) as db:
+        grant=db.execute("SELECT status,attempts FROM send_grants WHERE plan=? AND target=? AND context_revision=?",
+                         (run["plan"],target,revision)).fetchone()
+    if not grant or grant["status"]!="not_submitted" or grant["attempts"]>=3:return None
+    if platform=="douyin" and (not still_allowed(work,registered)
+            or saved.get("knowledge_refs",[])!=preview.get("refs")
+            or not knowledge.references_valid(work,preview["refs"],audience="private",
+                scope=(policy_context or {}).get("binding_ai",{}).get("knowledge_scope"))):return None
+    if old!=run["epoch"]:
+        # A pause changes the lease epoch. The account, plan, target,
+        # source, model, persona and approved policy must all be identical.
+        occurrence.check()
+        saved["prepared_context"]=preview["policy"]=expected
+        with media.state(work,True) as db:
+            changed=db.execute("""UPDATE pending SET evidence=? WHERE platform=? AND device=? AND account=?
+                AND conversation=? AND status='understood' AND source=? AND evidence=?""",
+                (json.dumps(saved,ensure_ascii=False),*scope,pending["source"],pending["evidence"]))
+            if changed.rowcount!=1:raise TargetUnavailable
+    return draft
+
+
+def recover_empty_editor(work,phone,binding,item,pending,auth,tree,check_policy):
+    """Reopen a proven empty chat after an interrupted cast write, never a user draft."""
+    from .assistant import mobile_agent, scheduler
+    if (item.platform!="douyin" or getattr(phone,"cast_only",False) is not True
+            or not bound_history(item,pending) or pending["status"]!="understood"
+            or not prepared_reply(pending)):return None
+    spec=native.SPECS[item.platform]
+    rows,editor=observed_rows(tree,item.name,spec)
+    if not media.cast_empty_hint(phone,item.platform,editor):return None
+    visible=media.signature(rows)
+    if phone.keyboard_visible() is not False:return None
+    if visible!=tuple(map(tuple,json.loads(pending["source"]))):
+        # A stale editor and a clipped last bubble can coexist. Never
+        # reopen or retype on a changed turn. Let the normal proof and
+        # exact snapshot checks evaluate a fresh tree in this session.
+        check_policy()
+        phone.guard_call(force=True)
+        phone.renew_window(spec.package)
+        return phone.layout()
+    if thread_overlap(visible,visible)!=0:return None
+    data=json.loads(pending["evidence"])
+    preview=data.get("agent_preview") or {}
+    context=data.get("prepared_context") or {}
+    prior=context.get("auto") or {}
+    if (not auth.get("media") or prior.get("plan")!=auth.get("plan") or prior.get("target")!=auth.get("target")
+            or auth.get("target")!=mobile_agent.target_key(item.platform,item.account,item.contact)
+            or preview.get("policy")!=context or preview.get("auto_eligible") is not True
+            or preview.get("text")!=data["prepared_text"]):return None
+    revision=source_request_id(item.scope,pending["source"])
+    with scheduler.database(work) as db:
+        unsent=db.execute("SELECT 1 FROM send_grants WHERE plan=? AND target=? AND context_revision=? "
+                          "AND status='not_submitted' AND attempts IN (1,2)",
+                          (auth["plan"],auth["target"],revision)).fetchone()
+    if not unsent or not mobile_agent.fence_available(work,binding,revision):return None
+    check_policy()
+    if not still_allowed(work,item):raise TargetUnavailable
+    native.require_ready(phone,item.platform)
+    native.leave_chat(phone,item.platform,tree);phone.pause(.65)
+    native.require_ready(phone,item.platform)
+    inbox=phone.layout()
+    if native.chat_view(inbox,item.name,spec) is not None:raise TargetUnavailable
+    check_policy()
+    open_contact(phone,item.platform,item.name,inbox,swipe_budget=0)
+    return phone.layout()
+
+
+def dispatch_agent_preview(work,item,phone,binding,proof,selected,source,preview,context,occurrence,progress,check_policy,*,resume_draft=False,written_revision=None):
     """The model proposes; only the active frozen host plan may reserve a send."""
     from .assistant import mobile_agent
     if occurrence is None or not isinstance(preview,dict) or preview.get("auto_eligible") is not True:return None
@@ -516,6 +712,8 @@ def dispatch_agent_preview(work,item,phone,binding,proof,selected,source,preview
     pending=media.get_pending(work,item.scope)
     if not pending or pending["source"]!=source or json.loads(pending["evidence"] or "{}").get("agent_preview")!=preview:
         raise TargetUnavailable
+    if written_revision==rev and resume_draft and item.platform=="douyin":
+        run=dict(run,_written_cast_editor=(auth["target"],rev))
     retry_state=sch.retry_state(run,auth["target"],rev)
     if retry_state=="unknown" and sch.recover_mobile_pre_submit(run,auth["target"],rev,text,preview["reply_kind"],refs):
         retry_state="ready"
@@ -559,16 +757,30 @@ def review_followup_waiting(pending):
     return review_metadata(pending).get('followup_pending') is True
 
 
-def appended_review_text(previous,visible):
-    """A uniquely anchored appended suffix of complete customer text only."""
+def _review_suffix(previous,visible):
     try:prior=tuple(tuple(r) for r in json.loads(previous))
     except (ValueError,TypeError):return ()
     if not prior or any(len(r)!=6 for r in prior) or not visible:return ()
-    # Earlier history may be clipped, but a unique visible suffix of the
-    # saved checkpoint must remain at the start of the newly observed rows.
+    # A clipped prefix is fine only if the overlap has one possible length.
     matches=[n for n in range(1,min(len(prior),len(visible))+1) if prior[-n:]==visible[:n]]
     if len(matches)!=1:return ()
-    fresh=visible[matches[0]:]
+    return visible[matches[0]:]
+
+
+def appended_review_files(previous,visible):
+    """A separate observation of new customer files only, never a text grant."""
+    fresh=_review_suffix(previous,visible)
+    if not fresh or len(fresh)>20:return ()
+    anchor=visible[-len(fresh)-1]
+    if (anchor[0] not in ('operator','customer') or anchor[1]=='unreadable' or anchor[5]
+            or any(r[:2]!=('customer','file') or not isinstance(r[2],str) or not r[2].strip()
+                   or r[5] is not False for r in fresh)):return ()
+    return fresh
+
+
+def appended_review_text(previous,visible):
+    """A uniquely anchored appended suffix of complete customer text only."""
+    fresh=_review_suffix(previous,visible)
     if not fresh or len(fresh)>20 or any(r[0]!='customer' or r[1]!='text' or not isinstance(r[2],str)
             or not r[2].strip() or r[5] for r in fresh):return ()
     return fresh
@@ -629,7 +841,7 @@ def draft_after_uncertain_child(work,item,phone,record,note,chat,provider,profil
     scope=(policy_context or {}).get('binding_ai',{}).get('knowledge_scope')
     progress('上轮送达未确认 · 仅拟稿新的独立文字')
     answer,refs,calls=agent_reply.draft(work,task_id=key,epoch=int(item.epoch[:12],16),platform=item.platform,
-        context=[{'actor':'customer','kind':'unreadable','text':'Prior attachment and prior send outcome are unverified; do not make claims about them.'},
+        text_only=True,context=[{'actor':'customer','kind':'unreadable','text':'Prior attachment and prior send outcome are unverified; do not make claims about them.'},
                  *({'actor':'customer','kind':'text','text':r[2]} for r in fresh)],profile=profile,inspect=None,provider=provider,
         active=lambda:not phone.control.stop.is_set() and still_allowed(work,item),deadline=time.monotonic()+min(65,phone.control.remaining()-5),scope=scope,
         **({'owner_goal':agent_occurrence.run['spec']['goal']} if agent_occurrence is not None and agent_occurrence.run['spec'].get('goal') else {}))
@@ -645,23 +857,33 @@ def draft_after_uncertain_child(work,item,phone,record,note,chat,provider,profil
     go_inbox(phone,item);return result
 
 
-def reconcile_review_agent(work,item,phone,binding,tree,record,occurrence,check_policy,progress,swipe_budget,provider,profile,policy_context,agent_provider):
+def reconcile_review_agent(work,item,phone,binding,tree,record,occurrence,check_policy,progress,swipe_budget,provider,profile,policy_context,agent_provider,*,opened=False):
     """Actual readback of a spent previous grant; no new render/type/click."""
     from . import social_followup_dispatch as publisher
     from . import social_followup_receipts as child
     matched=review_agent_receipt(work,item,binding,occurrence,active=record)
     direct=review_direct_receipt(work,item,binding,record)
     note=child.queued_note(work,record['request_id'])
-    tree,row=locate_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
-    if row is None:return {'name':item.name,'status':'needs_review','followup_receipt_state':record['state']}
-    if row.unread or note and note['pending']==1:note=child.open_note(work,record)
-    elif matched is None and not direct:return {'name':item.name,'status':'needs_review','followup_receipt_state':record['state']}
+    if opened:
+        if (occurrence is None or item.platform!="xhs" or occurrence.run.get("_arrival") is not item
+                or not item.current() or not matched):raise TargetUnavailable
+        note=child.open_note(work,record)
+    else:
+        tree,row=locate_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
+        if row is None:return {'name':item.name,'status':'needs_review','followup_receipt_state':record['state']}
+        if row.unread or note and note['pending']==1:note=child.open_note(work,record)
+        elif matched is None and not direct:return {'name':item.name,'status':'needs_review','followup_receipt_state':record['state']}
     if occurrence is not None:occurrence.check()
     check_policy()
     if not still_allowed(work,item):raise TargetUnavailable
     progress('只读核对上次独立文字的出站结果')
-    open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
-    proof,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
+    if opened:
+        proof=native.ContactProof(item.platform,item.account,item.contact,item.name,phone.focused_component(native.SPECS[item.platform].package))
+        chat=tree
+        if proof.resolver(phone,chat)!=(item.account,item.contact):raise TargetUnavailable
+    else:
+        open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
+        proof,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
     if matched is None and not direct:
         return draft_after_uncertain_child(work,item,phone,record,note,chat,provider,profile,progress,check_policy,policy_context,agent_provider=agent_provider,agent_occurrence=occurrence)
     grant=Permit(record['request_id'],item.platform+'.media_reply',{'recipient':item.name,'conversation_ref':item.contact,'account':item.account,'source':record['source'],'text':record['reply_text']},scope=ownership.enroll(work,binding))
@@ -674,8 +896,23 @@ def reconcile_review_agent(work,item,phone,binding,tree,record,occurrence,check_
             return draft_after_uncertain_child(work,item,phone,record,note,chat,provider,profile,progress,check_policy,policy_context,agent_provider=agent_provider,agent_occurrence=occurrence)
         go_inbox(phone,item);return {'name':item.name,'status':'needs_review','followup_receipt_state':record['state']}
     if matched is not None:promote_review_grant(work,matched[1],receipt)
-    go_inbox(phone,item,confirmed_text=record['reply_text'],confirmed_source=child_source(record))
+    _leave_child(work,phone,item,receipt)
     return {'name':item.name,'status':'confirmed','media_review_pending':True}
+
+
+def _leave_child(work,phone,item,record):
+    """Keep follow-ups visible at exit even after an earlier positive receipt."""
+    def keep(count):
+        if item.platform=="xhs" and record["state"]=="confirmed":
+            pending=media.get_pending(work,item.scope)
+            details=review_metadata(pending)
+            if (pending["status"]=="media_review" and not details.get("followup_pending")
+                    and (details.get("followup_agent_preview") or {}).get("request_id")==record["request_id"]):
+                details["followup_pending"]=True
+                media.review_followup(work,item.scope,pending,details)
+        return False
+    go_inbox(phone,item,confirmed_text=record["reply_text"],confirmed_source=child_source(record),
+             **({"followup":keep} if item.platform=="xhs" else {}))
 
 
 def child_source(record):
@@ -754,7 +991,11 @@ def dispatch_review_agent(work,item,phone,binding,proof,selected,pending,preview
         progress('提交已授权独立文字回复')
         result=publisher.dispatch(work,item.scope,phone,binding,selected,grant,record,verify_identity=lambda tree:proof.resolver(phone,tree),check_authority=authority)
         sch.record_send(grant_id,'submitted' if result['state'] in {'confirmed','submitted'} else 'unknown')
-        go_inbox(phone,item,**({'confirmed_text':text,'confirmed_source':selected.snapshot} if result['state']=='confirmed' else {}))
+        # A focused but empty hint may only be dismissed if the exact
+        # outgoing child has now appeared. Reconcile the durable child later.
+        if result['state']=='confirmed' or (item.platform=="xhs" and result['state']=='submitted'):
+            _leave_child(work,phone,item,result)
+        else:go_inbox(phone,item)
         return {'name':item.name,'status':result['state'],'media_review_pending':True}
     except BaseException:
         # No retry on any prepared/unknown child or unverified native editor.
@@ -763,7 +1004,7 @@ def dispatch_review_agent(work,item,phone,binding,proof,selected,pending,preview
 
 
 def draft_review_followup(work,item,phone,binding,tree,row,pending,provider,profile,progress,check_policy,policy_context,swipe_budget,
-                          *,agent_draft=False,agent_provider=None,agent_occurrence=None,send=False):
+                          *,agent_draft=False,agent_provider=None,agent_occurrence=None,send=False,open_view=None):
     """Read a fresh authorized text after a held attachment; draft by default.
 
     The original media review and dispatch state never change. A durable
@@ -773,23 +1014,36 @@ def draft_review_followup(work,item,phone,binding,tree,row,pending,provider,prof
     """
     result={'name':item.name,'status':'media_review'}
     details=review_metadata(pending)
-    if not details or not (row.unread or details.get('followup_pending') is True):return result
+    if open_view is not None:
+        if (item.platform!="xhs" or not agent_occurrence or agent_occurrence.run.get("_arrival") is not item
+                or not item.current()):raise TargetUnavailable
+    if not details or not (open_view is not None or row.unread or details.get('followup_pending') is True):return result
     check_policy()
     if not still_allowed(work,item):raise TargetUnavailable
     if details.get('followup_pending') is not True:
         details['followup_pending']=True
         pending=media.review_followup(work,item.scope,pending,details)
     progress('核对附件后的新文字')
-    open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
-    proof,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
-    spec=native.SPECS[item.platform];rows,editor=observed_rows(chat,item.name,spec)
+    spec=native.SPECS[item.platform]
+    if open_view is not None:
+        chat=open_view
+        proof=native.ContactProof(item.platform,item.account,item.contact,item.name,phone.focused_component(spec.package))
+        if proof.resolver(phone,chat)!=(item.account,item.contact):raise TargetUnavailable
+    else:
+        open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
+        proof,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
+    rows,editor=observed_rows(chat,item.name,spec)
     if editor_busy(editor,spec):return {**result,'retained_editor':True}
     visible=media.signature(rows)
-    prior=details.get('followup_source') or pending['source']
+    prior=details.get('file_checkpoint') or details.get('followup_source') or pending['source']
     fresh=appended_review_text(prior,visible)
     if not fresh:
-        # Do not consume a genuinely new ambiguous attachment; keep the
-        # original review. A cleared badge alone cannot create a text draft.
+        # Only advance the independent read boundary when this observation
+        # contains files alone. Do not split a mixed arrival or a lost anchor.
+        if appended_review_files(prior,visible):
+            check_policy()
+            if not still_allowed(work,item):raise TargetUnavailable
+            details['file_checkpoint']=json.dumps(visible,ensure_ascii=False,separators=(',',':'))
         details['followup_pending']=False
         media.review_followup(work,item.scope,pending,details)
         go_inbox(phone,item)
@@ -808,7 +1062,7 @@ def draft_review_followup(work,item,phone,binding,tree,row,pending,provider,prof
             if provider is None:
                 go_inbox(phone,item);return result
         answer,refs,calls=agent_reply.draft(work,task_id=source_request_id(item.scope,source),epoch=int(item.epoch[:12],16),
-            platform=item.platform,context=[{'actor':'customer','kind':'unreadable','text':'Earlier attachment remains unverified; do not infer its content.'},*context],
+            platform=item.platform,text_only=True,context=[{'actor':'customer','kind':'unreadable','text':'Earlier attachment remains unverified; do not infer its content.'},*context],
             profile=profile,inspect=None,provider=provider,active=lambda: not phone.control.stop.is_set() and still_allowed(work,item),
             deadline=time.monotonic()+min(65,phone.control.remaining()-5),scope=scope,
             **({'automatic_policy':auto_auth['policy'] if auto_auth is not None else 'Only this explicit authorized one-shot reply to independent newest text; never claim unavailable attachment content or unsupported facts.','independent_latest':True} if auto_auth is not None or direct_auto else {}),
@@ -825,10 +1079,15 @@ def draft_review_followup(work,item,phone,binding,tree,row,pending,provider,prof
     # Re-identify the same native conversation after model reasoning and
     # reject any new text, composer, identity, policy or held-review race.
     native.require_ready(phone,item.platform)
-    _,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
+    if open_view is not None:
+        chat=phone.layout()
+        if proof.resolver(phone,chat)!=(item.account,item.contact):raise TargetUnavailable
+    else:
+        _,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact)
     latest,editor=observed_rows(chat,item.name,spec)
     if editor_busy(editor,spec) or media.signature(latest)!=visible:raise TargetUnavailable
     details['followup_pending']=False
+    details.pop('file_checkpoint',None)
     details['followup_source']=source;details['followup_anchor']=prior
     details.pop('followup_draft',None);details.pop('followup_agent_preview',None);details.pop('followup_direct_preview',None)
     if 'text' in answer and not answer.get('unconfirmed_facts'):
@@ -855,7 +1114,175 @@ def draft_review_followup(work,item,phone,binding,tree,row,pending,provider,prof
     return result
 
 
-def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,check_policy=lambda:None,policy_context=None,swipe_budget=MAX_INBOX_SWIPES,agent_draft=False,agent_provider=None,agent_occurrence=None):
+def _visible_start(rows):
+    # Douyin leaves one partial row above the first fully visible bubble.
+    return rows[1:] if rows and (rows[0][:2]==("unknown","unreadable") or rows[0][-1]) else rows
+
+
+def remember_thread(work,item,rows):
+    """At explicit enrollment retain a distinctive two-way anchor, never raw chat."""
+    from .device.hid_progress import digest
+    rows=tuple(rows)
+    if item.platform!="douyin" or not item.epoch:return
+    for size in range(min(len(rows),6),1,-1):
+        tail=rows[-size:]
+        if (any(r[0] not in ("operator","customer") or r[-1] for r in tail)
+            or not all(any(r[0]==actor and r[1]=="text" and len(r[2].strip())>=4 for r in tail)
+                       for actor in ("customer","operator"))
+            or any(rows[i:i+size]==tail for i in range(len(rows)-size))):continue
+        with db(work,True) as c:
+            c.execute("CREATE TABLE IF NOT EXISTS enrolled_threads(epoch TEXT PRIMARY KEY, size INTEGER, marker TEXT)")
+            c.execute("DELETE FROM enrolled_threads WHERE epoch NOT IN (SELECT epoch FROM consent WHERE enabled=1)")
+            c.execute("INSERT OR REPLACE INTO enrolled_threads VALUES(?,?,?)",
+                      (item.epoch,size,digest([item.scope,item.epoch,item.revision,tail])))
+        break
+
+
+def enrolled_thread(work,item,rows):
+    """The original chat must still be visible and followed only by incoming messages."""
+    from .device.hid_progress import digest
+    if item.platform!="douyin" or not item.epoch:return False
+    with db(Path(work)) as c:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='enrolled_threads'").fetchone():return False
+        saved=c.execute("SELECT size,marker FROM enrolled_threads WHERE epoch=?",(item.epoch,)).fetchone()
+    if not saved:return False
+    size,marker=saved
+    indices=[i for i in range(size,len(rows)+1)
+             if digest([item.scope,item.epoch,item.revision,rows[i-size:i]])==marker]
+    return (len(indices)==1 and all(r[0]=="customer" for r in rows[indices[0]:])
+            and rows[-1][0]=="customer")
+
+
+def bound_history(item,pending):
+    """Only evidence created under this specific contact's consent can identify a thread."""
+    from .assistant.mobile_agent import target_key
+    if item.platform!="douyin" or not pending or not pending.get("source"):return False
+    try:
+        ev=json.loads(pending.get("evidence") or "{}")
+        preview=ev.get("media_plan") or ev.get("agent_preview") or {}
+        policy=preview.get("policy") or ev.get("prepared_context") or {}
+        auth=policy.get("auto") or {}
+        return bool(item.epoch and policy.get("epoch")==item.epoch and auth.get("media") is True
+                    and auth.get("target")==target_key(item.platform,item.account,item.contact)
+                    and (not ev.get("request_id") or ev["request_id"]==source_request_id(item.scope,pending["source"])))
+    except (AttributeError,TypeError,ValueError):return False
+
+
+def thread_overlap(visible,previous):
+    """Locate one surviving two-sided suffix. This never establishes a send receipt."""
+    if not previous or previous[-1][0]!="customer":return None
+    visible=_visible_start(visible)
+    previous=_visible_start(previous)
+    candidates=[]
+    for end in range(2,len(visible)+1):
+        overlap=previous[-end:]
+        if (visible[end-len(overlap):end]!=overlap or len(overlap)<2
+                or any(row[0]!="customer" for row in visible[end:])
+                or any(row[0] not in ("customer","operator") or row[-1] for row in overlap)):
+            continue
+        distinctive=any(r[0]=="operator" and
+            ((r[1]=="video_attachment" and r[3] and r[4]) or
+             (r[1]=="text" and r[2].strip() and (len(overlap)>=3 or len(r[2].strip())>=8)))
+            for r in overlap)
+        if distinctive:candidates.append(len(visible)-end)
+    return candidates[0] if len(candidates)==1 else None
+
+
+def renewed_receipt(work,item,pending,auth,tree):
+    """After re-enrollment, use a confirmed reply only to identify the chat.
+
+    The caller already verified the login, current consent, the exact native
+    chat and recent_proof. No draft, decision or grant crosses revisions.
+    """
+    from .assistant import mobile_agent,scheduler
+    if (item.platform!="douyin" or not pending or pending.get("status") not in ("pending","confirmed")
+            or not item.epoch or not item.revision or not auth or not auth.get("media")
+            or auth.get("decider")!="codex_session"):
+        return False
+    try:
+        target=mobile_agent.target_key(item.platform,item.account,item.contact)
+        ev=json.loads(pending["evidence"])
+        previous=ev["prepared_context"]
+        prior=previous["auto"]
+        key=ev["request_id"]
+        if (ev.get("resolution") or ev.get("outgoing_kind") not in (None,"text")
+                or not previous["epoch"] or previous["epoch"]==item.epoch
+                or auth["target"]!=target or prior["target"]!=target or prior["plan"]==auth["plan"]
+                or not prior.get("media") or prior.get("decider")!="codex_session"
+                or key!=source_request_id(item.scope,pending["source"])
+                or ev["agent_preview"]["policy"]!=previous or ev["agent_preview"]["text"]!=ev["outgoing_text"]):
+            return False
+        rows,editor=observed_rows(tree,item.name,native.SPECS[item.platform])
+        if editor_busy(editor,native.SPECS[item.platform]):return False
+        current=_visible_start(media.signature(rows))
+        anchor=tuple(tuple(x) for x in json.loads(pending["source"]))
+        index=media.receipt_index(current,anchor,ev["outgoing_text"])
+        if index is None or index<2 or index+1>=len(current):return False
+        with scheduler.database(Path(work)) as c:
+            grant=c.execute("""SELECT p.spec FROM send_grants g JOIN plans p ON p.id=g.plan
+                     JOIN occurrences o ON o.id=g.occurrence AND o.plan=g.plan
+                     WHERE g.plan=? AND o.epoch=? AND g.target=? AND g.context_revision=?
+                       AND g.status='submitted' AND g.attempts=1""",
+                     (prior["plan"],prior["epoch"],target,key)).fetchall()
+        if len(grant)!=1:return False
+        old=json.loads(grant[0]["spec"])
+        device=old["bound"]["binding"]
+        return (old["kind"]=="mobile_agent" and old["platforms"]==["douyin"]
+                and old["device"]==item.alias and old["identity"]==device["device_id"]==item.device
+                and device.get("stable") is True and bool(device.get("revision"))
+                and device["revision"]!=item.revision and target in old["auto"]["media_targets"]
+                and [item.account,item.contact,item.name,previous["epoch"],item.test]
+                in old["bound"]["contacts"]["douyin"])
+    except (TypeError,ValueError,KeyError,IndexError,AttributeError,TargetUnavailable,sqlite3.Error):
+        return False
+
+
+def _reply_index(snapshot,previous,evidence):
+    if evidence.get("outgoing_kind")=="sticker":
+        from .assistant.private_media import sticker_receipt
+        return sticker_receipt(snapshot,previous)
+    if evidence.get("outgoing_kind")=="video_attachment" and evidence.get("work_ref"):
+        i=media.video_reply_index(snapshot,previous,evidence.get("author"),evidence.get("title"))
+        return i if i is not None and snapshot[i][3] else None
+    return media.receipt_index(snapshot,previous,evidence.get("outgoing_text"))
+
+
+def recent_proof(phone,item,pending,tree,*,returning=False):
+    """Reuse a verified thread only with previous inbound and outbound evidence."""
+    if (not pending or pending['status'] not in {'pending','needs_review','confirmed','submitted','manual_closed','understood'}
+            or not pending.get("source") or not pending.get("evidence")):return None
+    try:
+        ev=json.loads(pending["evidence"])
+        anchor=tuple(tuple(row) for row in json.loads(pending["source"]))
+        if not anchor or any(len(row)!=6 for row in anchor):return None
+        rows,ed=observed_rows(tree,item.name,native.SPECS[item.platform])
+        owned=prepared_reply(pending)
+        empty_return=(returning and pending["status"] in ("submitted","confirmed")
+                      and ev.get("request_id") and (ev.get("outgoing_text") or
+                          ev.get("outgoing_kind") in ("sticker","video_attachment"))
+                      and focused_placeholder(ed,native.SPECS[item.platform]))
+        if not empty_return and editor_busy(ed,native.SPECS[item.platform]) and (not owned or ed.get("text")!=owned):return None
+        snap=media.signature(rows)
+        if (pending['status'] not in UNKNOWN and bound_history(item,pending)
+                and (ev.get("resolution")=="operator_closed_unknown" or not ev.get("request_id"))):
+            if thread_overlap(snap,anchor) is None:return None
+            proof=native.ContactProof(item.platform,item.account,item.contact,item.name,
+                                      phone.focused_component(native.SPECS[item.platform].package))
+            if proof.resolver(phone,tree)==(item.account,item.contact):return proof,tree
+            return None
+        if not ev.get("request_id") or ev.get("resolution")=="operator_closed_unknown":return None
+        snap=_visible_start(snap)
+        if ev.get("outgoing_kind")!="video_attachment" and ev["request_id"]!=source_request_id(item.scope,pending["source"]):return None
+        i=_reply_index(snap,anchor,ev)
+        if i is None or i<1 or (i==1 and ev.get("outgoing_kind")!="video_attachment"):return None
+        proof=native.ContactProof(item.platform,item.account,item.contact,item.name,
+                                  phone.focused_component(native.SPECS[item.platform].package))
+        if proof.resolver(phone,tree)==(item.account,item.contact):return proof,tree
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,TargetUnavailable):pass
+    return None
+
+
+def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,check_policy=lambda:None,policy_context=None,swipe_budget=MAX_INBOX_SWIPES,agent_draft=False,agent_provider=None,agent_occurrence=None,open_view=None):
     if agent_draft and send:raise TargetUnavailable
     work=app.work;spec=native.SPECS[item.platform];pending=media.get_pending(work,item.scope)
     check_policy()
@@ -864,13 +1291,34 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
     unresolved=child.active(work,item.scope)
     if unresolved is not None:
         if unresolved['state'] in child.UNCERTAIN and (FOLLOWUP_DIRECT_DISPATCH or FOLLOWUP_MANAGED_DISPATCH):
-            return reconcile_review_agent(work,item,phone,binding,tree,unresolved,agent_occurrence,check_policy,progress,swipe_budget,provider,profile,policy_context,agent_provider)
+            return reconcile_review_agent(work,item,phone,binding,tree,unresolved,agent_occurrence,check_policy,progress,swipe_budget,provider,profile,policy_context,agent_provider,opened=open_view is not None)
         return {'name':item.name,'status':'needs_review','followup_receipt_state':unresolved['state']}
-    tree,row=locate_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
-    if row is None:return {'name':item.name,'status':'not_visible'}
+    incoming=(item.platform=="xhs" and agent_occurrence is not None
+              and agent_occurrence.run.get("_arrival") is item)
+    if incoming and open_view is None:raise TargetUnavailable
+    if incoming and pending and pending["status"]=="media_review":
+        if not agent_draft:raise TargetUnavailable
+        return draft_review_followup(work,item,phone,binding,tree,None,pending,provider,profile,progress,
+            check_policy,policy_context,swipe_budget,agent_draft=True,agent_provider=agent_provider,
+            agent_occurrence=agent_occurrence,open_view=open_view)
+    if open_view is not None:
+        if (not agent_draft or not agent_occurrence or not pending or not (incoming or bound_history(item,pending))
+                or pending["status"] not in {"pending","needs_review","understood"}):raise TargetUnavailable
+        row=None
+    else:
+        tree,row=locate_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
+        if row is None:return {'name':item.name,'status':'not_visible'}
     if pending and pending['status'] in UNKNOWN:
+        continuity=False
+        if agent_draft and agent_occurrence is not None and item.platform=='douyin':
+            from .assistant import mobile_agent
+            continuity=bool((mobile_agent.authorization(agent_occurrence.run,item) or {}).get("media"))
+        if continuity and pending["status"]=="submitted" and not row.unread:
+            return {'name':item.name,'status':'no_unread'}
         progress('核对上次提交')
-        status=reconcile(work,item,phone,tree,pending,swipe_budget=swipe_budget)
+        thread_only=continuity and (bound_history(item,pending) or
+                    (agent_occurrence.run["spec"].get("auto") or {}).get("decider")=="codex_session")
+        status=reconcile(work,item,phone,tree,pending,swipe_budget=swipe_budget,continuity=continuity,thread_only=thread_only)
         if status=="confirmed" and agent_occurrence is not None:
             from .assistant import mobile_agent
             mobile_agent.reconcile_grant(agent_occurrence.scheduler,item)
@@ -878,13 +1326,13 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
     if pending and pending['status']=='media_review':
         return draft_review_followup(work,item,phone,binding,tree,row,pending,provider,profile,progress,check_policy,policy_context,swipe_budget,
             agent_draft=agent_draft,agent_provider=agent_provider,agent_occurrence=agent_occurrence,send=send)
-    if not row.unread and not (pending and pending['status'] in {'pending','reading','needs_review','understood'}):
+    if row is not None and not row.unread and not (pending and pending['status'] in {'pending','reading','needs_review','understood'}):
         return {'name':item.name,'status':'no_unread'}
     # Persist unread before opening the native row; badge disappearance is not completion.
-    if row.unread and (not pending or pending['status'] in {'confirmed','manual_handled','manual_closed','revoked'}):
+    if row is not None and row.unread and (not pending or pending['status'] in {'confirmed','manual_handled','manual_closed','revoked'}):
         media.remember_unread(work,item.scope,row.unread,identity_verified=True)
     progress('读取私信')
-    open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
+    if open_view is None:open_contact(phone,item.platform,item.name,tree,swipe_budget=swipe_budget)
     prepared=prepared_reply(pending)
     prepared_context={'epoch':item.epoch,'policy':policy_context} if policy_context is not None else None
     auto_auth=None
@@ -892,13 +1340,42 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
         from .assistant import mobile_agent
         auto_auth=mobile_agent.authorization(agent_occurrence.run,item)
         if auto_auth is not None:prepared_context={**prepared_context,"auto":auto_auth}
+    automatic_media=bool(auto_auth and auto_auth.get('media') and item.platform=='douyin')
+    can_search=automatic_media or bool(incoming and auto_auth and auto_auth.get("media"))
     if prepared_context is not None:prepared_context=json.loads(json.dumps(prepared_context,ensure_ascii=False))
     stored_refs=json.loads(pending.get('evidence') or '{}').get('knowledge_refs',[]) if prepared else []
     stale_policy=bool(prepared and ((prepared_context is not None and
                       json.loads(pending.get('evidence') or '{}').get('prepared_context')!=prepared_context)
                       or (stored_refs and not knowledge.references_valid(work,stored_refs,audience='private',
                               scope=(policy_context or {}).get('binding_ai',{}).get('knowledge_scope')))))
-    proof,chat=native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact,**({'own_draft':prepared} if prepared else {}))
+    thread_only=automatic_media and (auto_auth.get("decider")=="codex_session" or bound_history(item,pending))
+    if open_view is not None and not (incoming or thread_only):raise TargetUnavailable
+    current_view=(open_view if open_view is not None else phone.layout()) if automatic_media else None
+    if automatic_media and prepared and open_view is not None:
+        recovered=recover_empty_editor(work,phone,binding,item,pending,auto_auth,current_view,check_policy)
+        if recovered is not None:
+            current_view=recovered
+            progress("输入框信息异常，已重新读取原会话")
+    continuity=recent_proof(phone,item,pending,current_view) if automatic_media else None
+    if incoming:
+        if not auto_auth:raise TargetUnavailable
+        proof=native.ContactProof(item.platform,item.account,item.contact,item.name,phone.focused_component(spec.package))
+        if proof.resolver(phone,open_view)!=(item.account,item.contact):raise TargetUnavailable
+        continuity=(proof,open_view)
+    if (thread_only and continuity and open_view is None and not bound_history(item,pending)
+            and renewed_receipt(work,item,pending,auto_auth,current_view)):
+        progress("新登记与原会话回执一致，仅处理后续新来信")
+    elif thread_only and (not continuity or not bound_history(item,pending)):
+        continuity=None
+        if (not pending or not pending.get("source")) and (Path(work)/".local"/"social-private-consent.sqlite3").exists():
+            messages,field=observed_rows(current_view,item.name,spec)
+            if not editor_busy(field,spec) and enrolled_thread(work,item,media.signature(messages)):
+                verified=native.ContactProof(item.platform,item.account,item.contact,item.name,phone.focused_component(spec.package))
+                if verified.resolver(phone,current_view)==(item.account,item.contact):continuity=verified,current_view
+        if not continuity:
+            progress("当前会话证据不足，保留待办，不打开个人资料")
+            return {"name":item.name,"status":"needs_review"}
+    proof,chat=continuity or native.contact_from_chat(phone,item.platform,item.name,item.account,expected=item.contact,**({'own_draft':prepared} if prepared else {}))
     # A platform may briefly retain the unread badge after a confirmed reply.
     # Keep the earlier receipt across the badge-clear navigation. Only the
     # exact final operator bubble, anchored to the original customer turn,
@@ -915,6 +1392,16 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
                     media.mark(work,item.scope,'manual_closed',previous['source'],previous['evidence'])
                     go_inbox(phone,item)
                     return {'name':item.name,'status':'manual_closed'}
+            if (receipt.get('outgoing_kind')=='video_attachment' and receipt.get('request_id')
+                    and receipt.get('work_ref') and anchor and item.platform=='douyin'):
+                rows,editor=observed_rows(chat,item.name,spec)
+                visible=media.signature(rows)
+                index=media.video_reply_index(visible,tuple(tuple(r) for r in anchor),
+                                              receipt.get('author'),receipt.get('title'))
+                if index is not None and index==len(visible)-1 and not editor_busy(editor,spec):
+                    media.mark(work,item.scope,'confirmed',previous['source'],previous['evidence'])
+                    go_inbox(phone,item)
+                    return {'name':item.name,'status':'already_replied'}
             if sent and receipt.get('request_id') and anchor:
                 rows,editor=observed_rows(chat,item.name,spec)
                 visible=media.signature(rows)
@@ -933,7 +1420,15 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
     # before leaving so clearing the platform badge cannot lose it.
     rows,editor=observed_rows(chat,item.name,spec)
     visible=media.signature(rows)
+    image_turn=None
     if not editor_busy(editor,spec) and visible:
+        # No physical draft exists. Discard an obsolete local preview before
+        # choosing media, so a refreshed turn still supplies its actual image.
+        if prepared and (stale_policy or visible!=tuple(map(tuple,json.loads(pending["source"])))):
+            check_policy()
+            if not still_allowed(work,item):raise TargetUnavailable
+            media.mark(work,item.scope,"pending",json.dumps(visible,ensure_ascii=False,separators=(",",":")))
+            prepared=None
         if previous and previous.get('source') and previous.get('evidence') and previous['status'] in {'needs_review','understood','reading','pending'}:
             try:
                 evidence=json.loads(previous['evidence']);source=json.loads(previous['source'])
@@ -947,12 +1442,28 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
                     return {'name':item.name,'status':'manual_handled'}
             except (ValueError,TypeError,AttributeError):pass
         start=next((i+1 for i in range(len(rows)-1,-1,-1) if rows[i].get('actor')=='operator'),0)
+        if incoming:start=max(start,len(rows)-item.count)
+        if automatic_media and bound_history(item,pending):
+            saved=json.loads(pending["evidence"])
+            if saved.get("resolution")=="operator_closed_unknown":
+                newer=thread_overlap(visible,tuple(tuple(r) for r in json.loads(pending["source"])))
+                if newer is not None:
+                    if not newer:
+                        media.mark(work,item.scope,"manual_closed",pending["source"],pending["evidence"])
+                        go_inbox(phone,item)
+                        return {"name":item.name,"status":"manual_closed"}
+                    start=max(start,len(rows)-newer)
         turn=rows[start:]
         unsupported=sorted({r.get('kind','unreadable') for r in turn if r.get('actor')!='operator'
                             and (r.get('kind') not in media.MEDIA|{'text'} or r.get('truncated'))})
-        if unsupported and not prepared:
+        if ((automatic_media or incoming) and unsupported and set(unsupported)=={'image'} and not prepared
+                and all(r.get('actor')=='customer' and not r.get('truncated') and
+                        (r.get('kind')=='text' or r.get('kind')=='image' and r.get('preview_rect')) for r in turn)
+                and sum(r['kind']=='image' for r in turn)<=3):
+            image_turn=turn
+        elif unsupported and not prepared:
             media.mark(work,item.scope,'media_review',json.dumps(visible,ensure_ascii=False,separators=(',',':')),
-                       json.dumps({'reason':'unverified_content','types':unsupported},ensure_ascii=False))
+                       json.dumps({'reason':'unverified_content','types':unsupported,'reader':2},ensure_ascii=False))
             go_inbox(phone,item)
             return {'name':item.name,'status':'media_review','types':unsupported}
     resume_draft=False
@@ -960,16 +1471,43 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
         rows,editor=observed_rows(chat,item.name,spec)
         resume_draft=editor_busy(editor,spec)
         if resume_draft and editor.get('text')!=prepared:raise TargetUnavailable
-    selected=media.select_turn(chat,item.platform,item.name,**({'own_draft':prepared} if resume_draft else {}))
+    # A verified draft can be the answer to a direct photo or sticker.
+    # select_turn only accepts posts and text. Reuse the original selection
+    # for this exact stored turn, never for a replacement image or new input.
+    prepared_image=False
+    if prepared and (incoming or automatic_media) and rows and rows[-1].get("actor")=="customer":
+        original=tuple(map(tuple,json.loads(pending["source"])))
+        start=next((i+1 for i in range(len(original)-1,-1,-1) if original[i][0]=="operator"),0)
+        if incoming:start=max(start,len(original)-item.count)
+        if any(row[:2]==("customer","image") for row in original[start:]):
+            media.snapshot_offset(visible,original,own_draft=resume_draft,partial_head=incoming)
+            prepared_image=True
+    if image_turn or prepared_image or (incoming and rows[-1].get("kind")=="text" and (resume_draft or all(r.get("kind")=="text" for r in turn))):
+        selected=[media.Selected(item.name,visible,len(rows)-1,rows[-1]['kind'],rows[-1]['text'])]
+    else:
+        selected=media.select_turn(chat,item.platform,item.name,**({'own_draft':prepared} if resume_draft else {}))
     if prepared and resume_draft:
         # Restore the immutable original snapshot when only earlier rows
         # were clipped by our own expanded multiline draft.
         try:original=tuple(tuple(row) for row in json.loads(pending['source']))
         except (ValueError,TypeError) as exc:raise TargetUnavailable from exc
         if not original or any(len(row)!=6 for row in original):raise TargetUnavailable
-        offset=media.snapshot_offset(selected[0].snapshot,original,own_draft=True)
+        offset=media.snapshot_offset(selected[0].snapshot,original,own_draft=True,partial_head=incoming)
         selected=[replace(x,snapshot=original,index=x.index+offset) for x in selected]
     src=pending_source(selected[0])
+    if incoming and source_request_id(item.scope,src)!=item.revision_key:raise TargetUnavailable
+    written_revision=None
+    if (automatic_media and resume_draft and pending["source"]==src and open_view is not None
+            and getattr(phone,"cast_only",False) is True):
+        check_policy()
+        if resume_written_draft(agent_occurrence,item.scope,rows,editor,pending,policy_context,registered=item)!=prepared:
+            raise TargetUnavailable
+        pending=media.get_pending(work,item.scope)
+        if (prepared_reply(pending)!=prepared or pending["source"]!=src or
+                json.loads(pending["evidence"]).get("prepared_context")!=prepared_context):raise TargetUnavailable
+        written_revision=source_request_id(item.scope,src)
+        stale_policy=False
+        progress("已找到原会话中未提交的相同草稿，不重复输入")
     if prepared and (pending['source']!=src or stale_policy):
         if resume_draft or not still_allowed(work,item):raise TargetUnavailable
         # There is no actual unsent text on the phone. The old AI draft is
@@ -982,7 +1520,7 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
         if agent_draft and auto_auth is not None:
             preview=json.loads(pending["evidence"] or "{}").get("agent_preview")
             result=dispatch_agent_preview(work,item,phone,binding,proof,selected[0],src,preview,prepared_context,agent_occurrence,
-                progress,check_policy,resume_draft=resume_draft)
+                progress,check_policy,resume_draft=resume_draft,written_revision=written_revision)
             if result is not None:return result
             if resume_draft:return {'name':item.name,'status':'needs_review','text':prepared,'retained_editor':True}
             go_inbox(phone,item)
@@ -1009,6 +1547,16 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
         # Model chooses whether to inspect media. Only a frozen host plan
         # with a valid persisted preview can enter the native publisher.
         from .assistant import agent_reply
+        held=content.get('media_plan') if isinstance(content,dict) else None
+        reuse_media=(isinstance(held,dict) and prepared_context is not None and held.get('policy')==prepared_context
+                and isinstance(held.get('proposal'),dict))
+        if not can_search and reuse_media:
+            # A rescan of this unchanged source cannot turn a queued media
+            # choice into an unrelated, automatically sent text response.
+            go_inbox(phone,item)
+            return {'name':item.name,'status':'needs_review','media_plan':held['proposal'],
+                    'model_calls':0,'total_model_calls':0,'agent':True,'reused':True,
+                    'reason':'已选择回复形式，待按原会话授权挑选具体内容。'}
         vision_calls=0
         recovery_calls=0
         class MeteredVision:
@@ -1051,7 +1599,11 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
             # YieldingProvider already checks policy around every model call;
             # the bound media adapter and final draft check it before action.
             return not phone.control.stop.is_set() and still_allowed(work,item)
-        context=[{'actor':r[0],'kind':r[1],'text':r[2],'title':r[3],'author':r[4],'truncated':r[5]} for r in selected[0].snapshot if r[0]!='unknown']
+        visible=selected[0].snapshot
+        memory=getattr(getattr(agent_occurrence,"scheduler",None),"thread_context",None)
+        if memory and auto_auth and auto_auth.get("decider")=="codex_session":
+            visible=memory.observe(agent_occurrence.run,item,visible)
+        context=[{'actor':r[0],'kind':r[1],'text':r[2],'title':r[3],'author':r[4],'truncated':r[5]} for r in visible if r[0]!='unknown']
         if agent_provider is not None:
             provider=agent_provider(request_id(item,selected[0]))
             if provider is None:
@@ -1072,15 +1624,59 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
             if result is not None:return {**result,"model_calls":0,"total_model_calls":0,"reused":True}
             go_inbox(phone,item)
             return {'name':item.name,'status':'drafted','text':preview['text'],'knowledge_refs':preview['refs'],'model_calls':0,'vision_calls':0,'recovery_calls':0,'total_model_calls':0,'agent':True,'reused':True}
-        answer,refs,calls=agent_reply.draft(work,task_id=request_id(item,selected[0]),epoch=epoch,platform=item.platform,
-            context=context,profile=profile,inspect=inspect if any(x.kind in media.MEDIA for x in selected) else None,
-            provider=provider,active=active,deadline=time.monotonic()+min(230,phone.control.remaining()-5),
-            scope=(policy_context or {}).get('binding_ai',{}).get('knowledge_scope'),
-            automatic_policy=auto_auth['policy'] if auto_auth is not None else None,
-            **({"owner_goal":agent_occurrence.run["spec"]["goal"]} if agent_occurrence is not None and agent_occurrence.run["spec"].get("goal") else {}))
+        if image_turn:
+            from .assistant.private_media import Preview
+            provider=Preview(provider,phone,chat,image_turn,platform=item.platform)
+        def decide_text_or_media(unavailable=False):
+            return agent_reply.draft(work,task_id=request_id(item,selected[0]),epoch=epoch,platform=item.platform,
+                context=context,profile=profile,inspect=inspect if any(x.kind in media.MEDIA for x in selected) else None,
+                provider=provider,active=active,deadline=time.monotonic()+min(230,phone.control.remaining()-5),
+                scope=(policy_context or {}).get('binding_ai',{}).get('knowledge_scope'),
+                automatic_policy=auto_auth['policy'] if auto_auth is not None else None,media_unavailable=unavailable,
+                **({"owner_goal":agent_occurrence.run["spec"]["goal"]} if agent_occurrence is not None and agent_occurrence.run["spec"].get("goal") else {}),
+                **({"text_only":True} if incoming and not can_search else {}))
+        if reuse_media:answer,refs,calls={'media_plan':held['proposal']},[],0
+        else:
+            progress('AI 判断回复形式')
+            answer,refs,calls=decide_text_or_media()
         check_policy()
         if not still_allowed(work,item):raise TargetUnavailable
-        native.require_ready(phone,item.platform);media.recheck(phone.layout(),item.platform,selected[0])
+        native.require_ready(phone,item.platform);latest=phone.layout()
+        try:media.recheck(latest,item.platform,selected[0])
+        except TargetUnavailable:
+            if incoming and proof.resolver(phone,latest)==(item.account,item.contact):
+                from .assistant.xhs_incoming import retain_changed_turn
+                retain_changed_turn(work,phone,item,selected[0].snapshot,latest)
+            raise
+        if 'media_plan' in answer:
+            # A proposal is never a text draft, a recipient or an auto-send grant.
+            current=media.get_pending(work,item.scope)
+            if not current or current['status'] not in {'pending','reading','understood','needs_review'}:raise TargetUnavailable
+            evidence=json.loads(current['evidence'] or '{}') if current['source']==src else {}
+            evidence.pop('agent_preview',None)
+            evidence.pop('prepared_text',None)
+            plan={'proposal':answer['media_plan'],'policy':context_key}
+            evidence['media_plan']=plan
+            media.save_agent_preview(work,item.scope,current,src,evidence)
+            if not can_search:
+                go_inbox(phone,item)
+                return {'name':item.name,'status':'needs_review','media_plan':answer['media_plan'],
+                        'reason':'已选择回复形式，待按原会话授权挑选具体内容。','model_calls':calls,
+                        'vision_calls':vision_calls,'recovery_calls':recovery_calls,
+                        'total_model_calls':calls+vision_calls+recovery_calls,'agent':True}
+            from .assistant.private_media import execute
+            status,restored=execute(work,item,phone,binding,proof,selected[0],provider,agent_occurrence,
+                                    plan,check_policy,progress,latest,context)
+            if status:
+                return {'name':item.name,'status':status,'form':plan['proposal']['kind'],'agent':True}
+            # Only an exhausted candidate search can fall back to text. A tap
+            # exception or uncertain result cannot reach this branch.
+            media.recheck(restored,item.platform,selected[0])
+            answer,refs,more=decide_text_or_media(True)
+            calls+=more
+            check_policy()
+            if not still_allowed(work,item):raise TargetUnavailable
+            native.require_ready(phone,item.platform);media.recheck(phone.layout(),item.platform,selected[0])
         if 'text' not in answer:
             go_inbox(phone,item)
             return {'name':item.name,'status':'needs_review','reason':answer.get('question'),'model_calls':calls,'vision_calls':vision_calls,'recovery_calls':recovery_calls,'total_model_calls':calls+vision_calls+recovery_calls}
@@ -1093,6 +1689,7 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
         preview={'text':text,'refs':refs,'policy':context_key}
         if auto_auth is not None:preview.update(auto_eligible=answer.get('auto_eligible') is True,reply_kind=answer.get('reply_kind'))
         if answer.get('unconfirmed_facts'):preview['unconfirmed_facts']=answer['unconfirmed_facts']
+        current_evidence.pop('media_plan',None)
         current_evidence['agent_preview']=preview
         if not still_allowed(work,item):raise TargetUnavailable
         media.save_agent_preview(work,item.scope,current,src,current_evidence)
@@ -1137,6 +1734,89 @@ def one(app,phone,binding,foreground,item,tree,provider,profile,*,send,progress,
     return submit_selected(work,item,phone,binding,proof,selected[0],text,src,progress,check_policy=check_policy,prepared_context=prepared_context,knowledge_refs=refs)
 
 
+def _same_plan_reply(work,item,pending,auth):
+    """Admit only a receipt from this plan and this registered conversation."""
+    from .assistant import scheduler
+    if (not auth or not auth.get("media") or not bound_history(item,pending)
+            or pending["status"] not in ("submitted","confirmed")):return False
+    try:
+        ev=json.loads(pending["evidence"])
+        kind=ev.get("outgoing_kind")
+        if kind in ("sticker","video_attachment"):
+            prior=ev["media_plan"]
+            selected=prior["selected"]
+            if (ev.get("agent_preview") or ev.get("outgoing_text")
+                    or selected["kind"]!=prior["proposal"]["kind"]
+                    or selected["kind"]!=("sticker" if kind=="sticker" else "video")):return False
+            if kind=="sticker" and not re.fullmatch("[0-9a-f]{64}",selected.get("preview","")):return False
+            if kind=="video_attachment" and not all(ev.get(k) and ev[k]==selected[k] for k in ("title","author","work_ref")):return False
+        else:
+            prior=ev["agent_preview"]
+            if (kind not in (None,"text") or not ev.get("outgoing_text") or prior["text"]!=ev["outgoing_text"]
+                    or prior["policy"]!=ev["prepared_context"]):return False
+        saved=prior["policy"]["auto"]
+        if (ev.get("resolution") or saved["plan"]!=auth["plan"] or saved["target"]!=auth["target"]
+                or ev["request_id"]!=source_request_id(item.scope,pending["source"])):return False
+    except (AttributeError,KeyError,ValueError,TypeError):return False
+    with scheduler.database(work) as db:
+        return db.execute("SELECT 1 FROM send_grants WHERE plan=? AND target=? AND context_revision=? "
+                          "AND status='submitted'",(auth["plan"],auth["target"],ev["request_id"])).fetchone() is not None
+
+
+def _cast_followup(work,phone,item,pending,auth,tree,guard,progress,*,already_open):
+    """Resolve a list conflict in the original chat. No image is a message or a receipt."""
+    from . import social_followup_receipts as child
+    spec=native.SPECS[item.platform]
+    def active():
+        guard()
+        if (not still_allowed(work,item) or child.active(work,item.scope) is not None
+                or media.get_pending(work,item.scope)!=pending):raise TargetUnavailable
+    active()
+    if getattr(phone,"cast_only",False) is not True or not _same_plan_reply(work,item,pending,auth):
+        raise TargetUnavailable
+    if not already_open:
+        # Reuse only the unique native row. No coordinates or count from OCR.
+        if len(inbox_rows(tree,[item.name],spec))!=1:raise TargetUnavailable
+        progress("核对原会话中的后续来信")
+        open_contact(phone,item.platform,item.name,tree,swipe_budget=0)
+        tree=phone.layout()
+    prior=tuple(tuple(r) for r in json.loads(pending["source"]))
+    evidence=json.loads(pending["evidence"])
+    text=evidence.get("outgoing_text")
+    for attempt in range(2):
+        if attempt:
+            active()
+            phone.renew_window(spec.package)
+            tree=phone.layout()
+        proof=recent_proof(phone,item,pending,tree,returning=already_open)
+        if not proof:continue
+        rows,editor=observed_rows(tree,item.name,spec)
+        returning_hint=already_open and focused_placeholder(editor,spec)
+        if editor_busy(editor,spec) and not returning_hint:raise TargetUnavailable
+        visible=_visible_start(media.signature(rows))
+        index=_reply_index(visible,prior,evidence)
+        if index is None:continue
+        following=visible[index+1:]
+        if not following and not attempt and not already_open:continue
+        if any(r[0]!="customer" or r[-1] for r in following):raise TargetUnavailable
+        active()
+        if pending["status"]=="submitted":
+            media.finish_receipt(work,item.scope,pending["source"],pending["evidence"],len(following))
+        elif following and not media.retain_followups(work,item.scope,pending["source"],text,len(following),expected_evidence=pending["evidence"]):
+            raise TargetUnavailable
+        if not following or returning_hint:
+            # New content, if any, is already durable. A focused placeholder
+            # permits leaving this verified chat, not writing to its editor.
+            go_inbox(phone,item,confirmed_text=text,confirmed_source=prior,
+                     **({"confirmed_media":evidence} if not text else {}))
+            return None
+        progress("已核对上条回复后的新来信，接续原任务")
+        return tree
+    # Keep the original receipt intact if the app did not reveal the old
+    # outgoing bubble. Never identify a person from a profile or a picture.
+    raise TargetUnavailable
+
+
 def wait_call(phone,foreground,progress):
     """Yield the handset while a call is active, within current task budget."""
     progress('通话中 · 等待结束');foreground.release()
@@ -1167,7 +1847,15 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
     session_opts={'timeout':max(1,int(occurrence.deadline-time.monotonic())),'background_platform':platform} if occurrence is not None else {}
     with session(app,alias,stop,expected_binding=expected_binding,**session_opts) as (phone,binding,foreground), ExitStack() as scopes:
         allowed=[c for c in contacts(app.work,platform,binding) if c.enabled and not c.held]
-        if not allowed:return {'results':[],'status':'no_contacts'}
+        auto=(occurrence.run["spec"].get("auto") or {}) if occurrence else {}
+        incoming="xhs_incoming" in auto
+        scoped_media=platform=="douyin" and bool(auto.get("media_targets"))
+        if auto.get("decider")=="codex_session" or scoped_media:
+            from .assistant.mobile_agent import authorization
+            from .device.hid_control import controller
+            allowed=[c for c in allowed if authorization(occurrence.run,c)]
+            if not controller(phone):raise TargetUnavailable
+        if not allowed and not incoming:return {'results':[],'status':'no_contacts'}
         cfg=model.load_settings(app.work)
         model.require_social_private(cfg)
         opts=app.access.binding(alias);settings,_,_=live.binding(opts['config'],alias)
@@ -1196,6 +1884,14 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
         def candidate_options():
             if not agent_draft:return {}
             return {"agent_draft":True,**({"agent_provider":event_provider,"agent_occurrence":occurrence} if occurrence is not None else {})}
+        if incoming:
+            from .assistant import xhs_incoming
+            if platform!="xhs" or occurrence.platforms!={"xhs"} or not controller(phone):raise TargetUnavailable
+            try:
+                return xhs_incoming.handle(app,phone,binding,foreground,occurrence,provider,profile,policy_context,
+                                           check_policy,progress,candidate_options)
+            finally:
+                for scoped in issued:scoped.close()
         from .assistant.screen_recovery import ScreenRecovery
         recover=(ScreenRecovery(phone,app.work,provider=provider,agent=True,private_dialog=occurrence is not None,
                                 guard=check_policy) if agent_draft else ScreenRecovery(phone,app.work,foreground=foreground))
@@ -1214,8 +1910,106 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
                 progress('恢复消息入口')
                 if not recover(platform+'.private_inbox',error):raise
                 return open_verified()
+        direct=None
+        opened=None
+        probing=False
         if occurrence is not None:check_policy()
-        try:account,tree=enter_inbox(allowed)
+        if auto.get("decider")=="codex_session" or scoped_media:
+            # A visible, quiet registered chat list costs no profile trip or
+            # model call. Only the normal native flow can enter or send.
+            from .device.android import LayoutUnavailable as NoView
+            try:
+                native.open_app(phone,platform)
+                phone._social_snapshot_fast=True
+                pending=media.pending_snapshot(app.work,[c.scope for c in allowed])
+                screen_tree=phone.layout()
+                if len(allowed)==1 and (pending.get(allowed[0].scope) or {}).get('status') in {"pending","needs_review","submitted","unknown","submitting"}:
+                    if scoped_media:
+                        from .assistant.private_media import resume_sheet
+                        def sheet_guard():
+                            check_policy()
+                            if not still_allowed(app.work,allowed[0]):raise TargetUnavailable
+                        screen_tree=resume_sheet(phone,allowed[0],screen_tree,pending[allowed[0].scope],occurrence.run,sheet_guard)
+                    screen_tree=native.recover_pending_profile(phone,allowed[0],screen_tree)
+                # This only nominates the one already registered thread. one()
+                # still requires the scoped two-sided history before any model
+                # call or send. A name alone can never establish identity.
+                known=[c for c in allowed if scoped_media and len(occurrence.platforms)==1
+                       and (authorization(occurrence.run,c) or {}).get("media")
+                       and bound_history(c,pending.get(c.scope))]
+                cast_watch=scoped_media and getattr(phone,"cast_only",False) is True
+                def quiet(item):
+                    row=pending.get(item.scope)
+                    if not row or row["status"] in {"confirmed","manual_handled","manual_closed","revoked"}:return True
+                    return (row["status"]=="submitted" and scoped_media
+                            and (authorization(occurrence.run,item) or {}).get("media"))
+                matches=[]
+                for c in known:
+                    status=pending[c.scope]["status"]
+                    if (status not in {"pending","needs_review","understood"} and
+                            not (cast_watch and status in {"submitted","confirmed"})):continue
+                    if sum(other.name==c.name for other in allowed)!=1:continue
+                    try:
+                        if native.chat_view(screen_tree,c.name,native.SPECS[platform]):matches.append(c)
+                    except TargetUnavailable:pass
+                if len(matches)==1:
+                    current=matches[0]
+                    opened=screen_tree
+                if opened is None:
+                    names=[c.name for c in allowed]
+                    listed=inbox_rows(screen_tree,names,native.SPECS[platform])
+                    if {r.name for r in listed}==set(names) and all(quiet(c) for c in allowed):
+                        hits={r.name for r in listed if r.unread}
+                        candidate=""
+                        if cast_watch:
+                            if not hits:
+                                from .adapters.social_inbox_visual import refresh_idle
+                                probing=True
+                                watched={c.name:json.loads(pending[c.scope]["evidence"]).get("outgoing_text","")
+                                         for c in known if names.count(c.name)==1}
+                                frame=refresh_idle(phone,screen_tree,native.SPECS[platform],watched,check_policy,progress)
+                                if frame.reason:
+                                    screen_tree=frame.tree
+                                    listed=inbox_rows(screen_tree,names,native.SPECS[platform])
+                                    if {r.name for r in listed}!=set(names):raise TargetUnavailable
+                                    hits={r.name for r in listed if r.unread}
+                                    if hits:progress("刷新后发现新私信")
+                                    elif frame.reason=="unavailable":
+                                        return {"results":[],"status":"partial","remaining_count":0}
+                                    candidate=frame.candidate
+                            signals=hits or {candidate}
+                            if len(signals)==1 and (hits or candidate):
+                                choices=[c for c in known if c.name in signals and names.count(c.name)==1
+                                         and _same_plan_reply(app.work,c,pending[c.scope],authorization(occurrence.run,c))]
+                                if len(choices)==1:
+                                    current=choices[0]
+                                    opened=screen_tree
+                        if opened is None and not hits:
+                            progress("消息列表暂无新私信")
+                            return {"results":[],"status":"no_unread","remaining_count":0}
+                if opened is not None:
+                    if pending[current.scope]["status"] in {"submitted","confirmed"}:
+                        opened=_cast_followup(app.work,phone,current,pending[current.scope],authorization(occurrence.run,current),
+                                              opened,check_policy,progress,already_open=bool(matches))
+                        if opened is None:return {"results":[],"status":"no_unread","remaining_count":0}
+                    progress("从当前会话继续，保留原联系人")
+                    if not mark_attempt(app.work,current):raise TargetUnavailable
+                    try:
+                        result=one(app,phone,binding,foreground,current,opened,provider,profile,send=send,
+                                   progress=progress,check_policy=check_policy,policy_context=policy_context,
+                                   open_view=opened,**candidate_options())
+                        return {"results":[result],"status":"partial" if result["status"]=="needs_review" else "completed",
+                                "remaining_count":0,"remaining_review":int(result["status"]=="needs_review")}
+                    finally:
+                        for scoped in issued:scoped.close()
+                        issued.clear()
+                if (len(known)==len(allowed)==len(listed) and len({c.account for c in known})==1
+                        and len({r.name for r in listed})==len(listed)
+                        and {r.name for r in listed}=={c.name for c in known}):
+                    direct=allowed[0].account,screen_tree
+            except (TargetUnavailable,NoView):
+                if opened is not None or probing:raise
+        try:account,tree=direct or enter_inbox(allowed)
         except PhoneCallActive:
             wait_call(phone,foreground,progress)
             account,tree=enter_inbox(allowed)
@@ -1260,6 +2054,19 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
             recovered=review_agent_receipt(app.work,item,binding,occurrence)
             if recovered is not None and recovered[0]['state']=='confirmed':promote_review_grant(app.work,recovered[1],recovered[0])
             pending=snapshot.get(item.scope)
+            if pending and pending['status']=='media_review' and auto.get('media_targets'):
+                from .assistant.mobile_agent import authorization
+                evidence=json.loads(pending.get("evidence") or "{}")
+                if ((authorization(occurrence.run,item) or {}).get("media") and
+                        evidence.get("reason")=="unverified_content" and not evidence.get("reader")
+                        and not evidence.get("request_id") and set(evidence.get("types",[]))<={"unreadable","image"}):
+                    # Retry once after the sticker/preview reader upgrade. Never
+                    # touch a submitted turn, a newer review or an operator hold.
+                    with media.state(app.work,True) as db:
+                        changed=db.execute("UPDATE pending SET status='pending',updated=? WHERE platform=? AND device=? "
+                            "AND account=? AND conversation=? AND status='media_review' AND source IS ? AND evidence IS ?",
+                            (timestamp(),*item.scope,pending["source"],pending["evidence"])).rowcount
+                    if changed:pending=media.get_pending(app.work,item.scope)
             if pending and pending['status']=='media_review':
                 if item.name in visible and (visible[item.name].unread or review_followup_waiting(pending)):
                     ordered.append(item)
@@ -1273,11 +2080,10 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
         def park_for_other_platform():
             if not needs_park:return True
             check_policy()
-            if goal_park:
-                from .device.goal_parking import home_target,send_home_once
-                home=home_target(phone)
-                if home is None:return False
-                check_policy()
+            if not goal_park:return park_idle_inbox(phone,platform)
+            from .device.goal_parking import home_target,send_home_once
+            home=home_target(phone)
+            if home is None:return False
             def confirm_empty():
                 check_policy()
                 from .adapters.social_private_native import inbox_parts
@@ -1286,12 +2092,10 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
                 try:
                     if inbox_parts(tree,native.SPECS[platform]) is None:return False
                 except (TargetUnavailable,LayoutUnavailable):return False
-                return phone.keyboard_visible() is False and not any(n.get("class","").endswith("EditText") for n in tree.iter("node"))
+                return (not getattr(phone,"_hid_modal_hint",False) and phone.keyboard_visible() is False
+                        and not any(n.get("class","").endswith("EditText") for n in tree.iter("node")))
             # No generic Back, no editing or blind Home from a private chat.
-            if goal_park:return send_home_once(phone,home,native.SPECS[platform].package,confirm_empty=confirm_empty)
-            if not confirm_empty():return False
-            phone.key("HOME")
-            return True
+            return send_home_once(phone,home,native.SPECS[platform].package,confirm_empty=confirm_empty)
         if not ordered:
             parked=park_for_other_platform()
             return {'results':(reviews+unseen)[:limit],'status':'partial' if reviews or unseen or unseen_count else 'no_unread',
@@ -1317,6 +2121,10 @@ def run(app,platform,alias,*,send,stop=None,progress=lambda _:None,limit=MAX_CON
                 if result.get('retained_editor') is True:break
             except (StopRequested,BudgetExpired,DeviceOffline,PhoneCallActive,PhoneCallStateUnknown):raise
             except (TargetUnavailable,LayoutUnavailable,CommandError,model.ModelUnavailable,model.ModelInvalid,model.ModelTimeout,model.ModelCancelled) as exc:
+                if auto.get("decider")=="codex_session":
+                    import traceback
+                    progress("待办保留 "+type(exc).__name__+" "+" / ".join(
+                        Path(f.filename).stem+"."+f.name+"("+str(f.lineno)+")" for f in traceback.extract_tb(exc.__traceback__)[-4:]))
                 if occurrence is not None:
                     if isinstance(exc,model.ModelCancelled):
                         from .assistant.scheduler import Cancelled

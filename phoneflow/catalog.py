@@ -43,8 +43,8 @@ def presets_for(channel):
 # New CLI commands have no implicit grant to a shortcut or to the installed Skill.
 SKILL_COMMANDS = frozenset({"quick", "presets", "batch", "stress", "history", "export", "gaps", "recollect",
                             "stats", "status", "stop", "resume", "repair", "fleet", "fleet-status",
-                            "fleet-stop", "fleet-resume", "assistant"})
-SUMMARY_COMMANDS = (SKILL_COMMANDS - {"presets", "assistant"}) | {"run"}
+                            "fleet-stop", "fleet-resume", "assistant", "ble-navigate","ble-device","public-review"})
+SUMMARY_COMMANDS = (SKILL_COMMANDS - {"presets", "assistant", "ble-navigate","ble-device","public-review"}) | {"run"}
 SUMMARY_IDS = ("run_id", "fleet_id", "source_run_id", "previous_run_id")
 SUMMARY_PATHS = ("path", "html", "gap_path", "draft_path")
 SUMMARY_COUNTS = (

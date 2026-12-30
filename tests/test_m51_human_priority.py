@@ -177,7 +177,7 @@ class HumanPriority(unittest.TestCase):
         sch=Mock();sch.work=self.directory
         sch.spec.side_effect=lambda ident:{"customer_service":True,"identity":ident}
         def unchanged(work,spec):
-            return {"_lock_key":spec["identity"]},"fake",None
+            return {"_lock_key":spec["identity"],"device":{"driver":"adb"}},"fake",None
         from phoneflow.assistant import wechat_watch
         a={"enabled":True,"kind":"wechat","id":"a"}
         b={"enabled":True,"kind":"wechat","id":"b"}
@@ -202,11 +202,24 @@ class HumanPriority(unittest.TestCase):
         def observer(key,factory):
             if key=="a":raise sqlite3.OperationalError("simulated")
             return b
-        with patch.object(wechat_watch,"unchanged",side_effect=lambda work,spec:({"_lock_key":spec["identity"]},"fake",None)),patch.object(h,"Observer",side_effect=observer):
+        with patch.object(wechat_watch,"unchanged",side_effect=lambda work,spec:({"_lock_key":spec["identity"],"device":{"driver":"adb"}},"fake",None)),patch.object(h,"Observer",side_effect=observer):
             group=h.PlanObservers()
             group.sync(sch,[{"enabled":True,"kind":"wechat","id":"a"},{"enabled":True,"kind":"wechat","id":"b"}])
             self.assertEqual(set(group.items),{"b"})
             group.close()
+
+    def test_cast_observation_never_creates_a_legacy_input_observer(self):
+        from phoneflow.assistant import wechat_watch
+        sch=Mock()
+        sch.spec.return_value={"customer_service":True}
+        with patch.object(h,"Observer") as observer:
+            for settings in ({"_lock_key":"a","device":{"driver":"cast"}},{"_lock_key":"a"}):
+                with patch.object(wechat_watch,"unchanged",return_value=(settings,"fake",None)):
+                    group=h.PlanObservers()
+                    group.sync(sch,[{"enabled":True,"kind":"wechat","id":"a"}])
+                    self.assertFalse(group.items)
+                    group.close()
+            observer.assert_not_called()
 
     def test_old_lease_cannot_resume_after_long_ai_wait(self):
         p=Android(Scripted(),Control());p.owner_state=self.state;p.owner_stamp=self.state.stamp()

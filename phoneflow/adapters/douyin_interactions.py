@@ -2,7 +2,7 @@
 from functools import partial
 import re
 
-from ..device.text_input import prepare_text
+from ..device.text_input import prepare_text, write_in_editor
 from ..device.views import bounds, centre, size, label
 from ..publishing import TargetUnavailable, unique, comment_address, comment_addressable
 from ..runner import Action
@@ -52,6 +52,31 @@ def expanded_title_matches(value,expected):
     return norm_title(value)==norm_title(expected)
 
 
+def _caption_node(tree,package,title):
+    return unique(n for n in tree.iter("node") if n.get("package")==package and ui.rid(n)=="desc"
+                  and n.get("clickable")=="true" and n.get("enabled")!="false" and len(bounds(n))==4
+                  and label(n)==title)
+
+
+def _recover_topic(phone,package,nodes,post):
+    """One local correction if the caption opened its hashtag instead of the sheet."""
+    topics=re.findall(r"#[^\s#]+",post["title"])
+    unique(n for n in nodes if ui.rid(n)=="et_search_kw" and label(n) in topics)
+    back=unique(n for n in nodes if ui.rid(n)=="b40" and label(n)=="返回"
+                and n.get("clickable")=="true" and n.get("enabled")!="false" and len(bounds(n))==4)
+    phone.tap(*centre(back));phone.pause(.8);phone.require_focus(package)
+    restored=phone.layout()
+    current,_=ui.feed(restored)
+    if (current["author_name"]!=post["author_name"] or current["title"]!=post["title"]
+            or len(re.split(r"[#@]",post["title"])[0].strip())<4):
+        raise TargetUnavailable
+    # Only the plain beginning, never the previously hit linked tag.
+    l,t,r,b=bounds(_caption_node(restored,package,current["title"]))
+    phone.tap(l+min((r-l)//8,round(size(restored)[0]*.05)),t+min((b-t)//3,round(size(restored)[0]*.03)))
+    phone.pause(.5);phone.require_focus(package)
+    return phone.layout()
+
+
 def verify_detail(phone,package,target,tree):
     """Verify the exact caption, expanding a proven collapsed caption only if needed."""
     expected=target.get("detail_title") or target["title"]
@@ -60,21 +85,41 @@ def verify_detail(phone,package,target,tree):
     if norm_title(post["title"])==norm_title(expected):return tree,panel
     prefix=folded_prefix(post["title"])
     if not prefix or not norm_title(expected).startswith(prefix):raise TargetUnavailable
-    node=unique(n for n in tree.iter("node") if n.get("package")==package and ui.rid(n)=="desc"
-                and n.get("clickable")=="true" and n.get("enabled")!="false" and len(bounds(n))==4
-                and label(n)==post["title"])
-    phone.tap(*centre(node));phone.pause(.45)
+    node=_caption_node(tree,package,post["title"])
+    from ..device.hid_control import controller
+    left,top,right,bottom=bounds(node)
+    # The middle of a multi-line caption can be a live hashtag. Aim at
+    # the trailing 展开 on the last line when controlling a physical pointer.
+    offset=min((right-left)//6,(bottom-top)//2,round(size(tree)[0]*.047)) if controller(phone) else 0
+    expand=(right-offset,bottom-min(offset,(bottom-top)//3)) if offset else centre(node)
+    phone.tap(*expand);phone.pause(.45)
     phone.require_focus(package)
     expanded=phone.layout()
     nodes=[n for n in expanded.iter("node") if n.get("package")==package and label(n)]
+    if offset and any(ui.rid(n)=="et_search_kw" and label(n).startswith("#") for n in nodes):
+        expanded=_recover_topic(phone,package,nodes,post)
+        nodes=[n for n in expanded.iter("node") if n.get("package")==package and label(n)]
     # Observed details overlay has author/description and recommended content.
     # It has no reaction buttons. Confirm the overlay before any Back.
-    authors=[n for n in nodes if ui.rid(n)=="g6i" and label(n)==target["author_name"]]
-    descriptions=[n for n in nodes if ui.rid(n)=="g5k" and n.get("clickable")=="true"]
-    if len(authors)!=1 or len(descriptions)!=1 or not any(label(n)=="相关推荐" for n in nodes):
+    panels={"g6i":"g5k","g5a":"g4d"}
+    authors=[n for n in nodes if ui.rid(n) in panels and label(n)==target["author_name"]]
+    author=unique(authors)
+    descriptions=[n for n in nodes if ui.rid(n)==panels[ui.rid(author)] and n.get("clickable")=="true"]
+    if len(descriptions)!=1 or not any(label(n)=="相关推荐" for n in nodes):
         raise TargetUnavailable
     exact=expanded_title_matches(label(descriptions[0]),expected)
-    phone.key("BACK");phone.pause(.4);phone.require_focus(package);phone.key("MEDIA_PAUSE");phone.pause(.35)
+    from .hid_navigation import media_pause
+    if controller(phone) and ui.rid(author)=="g5a":
+        # The expanded caption lives on a sheet. Escape on a physical keyboard
+        # may only change keyboard focus. Dismiss on the blank scrim above it.
+        w,h=size(expanded)
+        sheet=unique(n for n in expanded.iter('node') if n.get("package")==package and ui.rid(n)=="glp"
+                     and len(bounds(n))==4 and .22*h<bounds(n)[1]<.80*h
+                     and author in n.iter('node') and descriptions[0] in n.iter('node'))
+        phone.tap(w//2,round(bounds(sheet)[1]*.67))
+        phone.pause(.65);phone.require_focus(package)
+    else:
+        phone.key("BACK");phone.pause(.4);phone.require_focus(package);media_pause(phone,package);phone.pause(.35)
     restored=phone.layout()
     current,panel=ui.feed(restored)
     if not exact or current["author_name"]!=target["author_name"] or not (
@@ -148,10 +193,11 @@ class Interactions:
 
     def prepare(self, target, text, reply):
         write = prepare_text(self.phone, self.package, text)
-        _, panel = self.detail(target)
+        detail, panel = self.detail(target)
         if not panel:
             raise TargetUnavailable
-        self.phone.tap(*panel)
+        from ..device.hid_clearance import safe_point
+        self.phone.tap(*safe_point(self.phone,detail,self.package,panel))
         self.phone.pause(.8)
         tree = self.phone.layout()
         self.app.width, self.app.height = size(tree)
@@ -159,9 +205,9 @@ class Interactions:
             point, name = self.app.empty_comment(tree)
         else:
             point, name = self.find_reply(tree, target["ref"], reply)
-        open_editor(self.phone, self.package, None, point, reply=reply is not None, name=name)
+        field = open_editor(self.phone, self.package, None, point, reply=reply is not None, name=name)
         # The runner reserves the request before typing. There is no submit path here.
-        return write
+        return lambda: write_in_editor(self.phone, write, field)
 
     def find_reply(self, tree, ref, reply):
         expanded = False

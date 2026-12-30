@@ -8,7 +8,7 @@ from ..device.commands import BudgetExpired, CommandTimeout
 from ..device.views import bounds, centre, label, size
 from ..publishing import TargetUnavailable
 from ..runner import Action
-from . import douyin_ui as ui
+from . import douyin_ui as ui, hid_navigation
 from .cards import identities
 from .douyin_strategy import Interests, budgets, creator_result
 
@@ -39,7 +39,7 @@ class Discovery:
             for index in range(limit):
                 control.remaining()
                 if index:
-                    phone.swipe(*swipe, duration_ms=300)
+                    hid_navigation.advance(phone,swipe)
                 try:
                     post, panel = app.read_feed(end)
                 except (LayoutUnavailable, CommandTimeout):
@@ -181,7 +181,7 @@ class Discovery:
                 self.phone.pause(.85)
                 try:
                     if target:
-                        self.phone.key("MEDIA_PAUSE")
+                        hid_navigation.media_pause(self.phone,hid_navigation.APPS["douyin"])
                         self.phone.pause(.45)
                         detail = self.phone.layout(timeout=5)
                         post, _ = ui.feed(detail)

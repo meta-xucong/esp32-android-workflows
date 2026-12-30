@@ -79,15 +79,27 @@ def open_panel(app,platform,target):
         caption=re.split(r"[。！？!?\n]",target["title"],1)[0][:20].strip()
         app.address_post(target,recovery_keyword=caption if len(caption)>=6 else None)
         tree,_=app.verified_detail(target)
+    return reveal_panel(phone,platform,tree)
+
+
+def reveal_panel(phone,platform,tree):
+    """Open the native share sheet on the caller's verified detail screen."""
     package=APPS[platform][1]
     click=point(tree,package,platform)
     phone.tap(*click)
     phone.pause(.6)
-    share_tree=phone.layout()
-    if not panel(share_tree,package):
-        # No arbitrary Back gesture when no share panel can be identified.
-        raise LayoutUnavailable
-    return share_tree
+    try:
+        share_tree=phone.layout()
+        if panel(share_tree,package):return share_tree
+    except LayoutUnavailable:
+        if platform!="douyin" or not getattr(phone,"hid",None):raise
+    if platform=="douyin" and getattr(phone,"hid",None):
+        # The native share animation can expose only the underlying detail.
+        # Retry the failed observation once, never the share tap.
+        phone.pause(.85)
+        share_tree=phone.layout()
+        if panel(share_tree,package):return share_tree
+    raise LayoutUnavailable
 
 
 def exercise(app,platform,target):
@@ -123,10 +135,13 @@ def run(work,config,alias,platform,run_id,ref):
         raise RuntimeError("DeviceBusy")
     try:
         phone=screen.connected_phone(settings,serial,service,timeout=65)
-        if screen.prepare(phone).status!="ready":
-            raise RuntimeError("DeviceNotReady")
-        app=APPS[platform][0](phone,settings.get("apps",{}).get(platform,{}))
-        return exercise(app,platform,target)
+        from contextlib import nullcontext
+        from .device.human_priority import observe
+        with (observe(phone,settings["_lock_key"]) if "ble_navigation" in settings else nullcontext()):
+            if screen.prepare(phone).status!="ready":
+                raise RuntimeError("DeviceNotReady")
+            app=APPS[platform][0](phone,settings.get("apps",{}).get(platform,{}))
+            return exercise(app,platform,target)
     finally:
         lock.release()
 

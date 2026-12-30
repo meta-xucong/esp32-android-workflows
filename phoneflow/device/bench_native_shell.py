@@ -1,4 +1,5 @@
 """One standard ADB shell for fixed, correlated neutral-lab read-only samples."""
+import os
 import queue
 import re
 import secrets
@@ -12,6 +13,7 @@ FIXED="getprop ro.serialno && content query --uri content://org.phoneflow.benchn
 
 class FixedNativeShell:
     def __init__(self,adb,transport_id,*,factory=subprocess.Popen,clock=time.monotonic,token=lambda:secrets.token_hex(8)):
+        if os.environ.get("PHONEFLOW_CAST_ONLY")=="1":raise VisibilityError("cast only")
         if type(transport_id) is not int or transport_id<1:raise VisibilityError("invalid shell identity")
         self.clock=clock;self.token=token;self.closed=False;self.used=set();self.lines=queue.Queue(maxsize=8);self.failed=threading.Event()
         self.proc=factory([adb,"-t",str(transport_id),"shell","-T"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,bufsize=0)

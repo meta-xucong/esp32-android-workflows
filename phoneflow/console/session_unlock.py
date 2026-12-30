@@ -106,8 +106,13 @@ class SessionUnlocks:
                 return self._grants.get(plan) is grant and self.authorized(plan,epoch) and sch.current(run)
         stop=wechat_watch.Stop(active,time.monotonic()+50)
         try:
-            settings,_,_=wechat_watch.unchanged(sch.work,spec)
-            if spec["device"]!=grant["alias"] or settings["_binding"]!=grant["binding"]:
+            if spec["kind"] in ("mobile_agent","public_review"):
+                from ..assistant.dispatch import unlock_target
+                access,binding=unlock_target(sch.work,spec)
+            else:
+                settings,_,_=wechat_watch.unchanged(sch.work,spec)
+                binding=settings["_binding"]
+            if spec["device"]!=grant["alias"] or binding!=grant["binding"]:
                 self.revoke(plan);return "unlock_binding_changed"
             if stop.is_set():return "cancelled"
             try:

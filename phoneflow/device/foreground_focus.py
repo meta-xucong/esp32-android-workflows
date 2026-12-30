@@ -59,6 +59,14 @@ def default_display_focus(raw):
 
 
 def observed_default_focus(phone):
+    if getattr(phone,"cast_only",False) is True:
+        from .hid_launcher import canonical
+        # Use the scoped foreground observation, never request shell data.
+        state=phone.state()
+        if not state["primary"] or not state["awake"] or state["locked"]:return None
+        component=canonical(phone.foreground())
+        if not component or getattr(phone,"_hid_modal_hint",False):return None
+        return b"0",component[0].encode("ascii"),component[1].encode("ascii")
     return default_display_focus(phone.shell("sh","-c",DISPLAY_FOCUS_QUERY))
 
 

@@ -158,6 +158,16 @@ class Handset:
                 by=n(card,pkg,'android.widget.LinearLayout',f'[228,{y+350}][845,{y+420}]')
                 n(by,pkg,'android.widget.ImageView',f'[228,{y+350}][280,{y+420}]')
                 n(by,pkg,'android.widget.TextView',f'[307,{y+350}][580,{y+420}]',text=self.author)
+        if xhs and len(self.rows)>3:
+            # Keep the scripted visible rows in the list. Formerly the fourth
+            # image extended into the editor and later ones below the screen.
+            from phoneflow.device.views import bounds
+            def screen_y(y):
+                return 500+round((y-500)*1850/(525*len(self.rows)))
+            for item in v.iter("node"):
+                if item is v:continue
+                left,top,right,bottom=bounds(item)
+                item.set("bounds",f"[{left},{screen_y(top)}][{right},{screen_y(bottom)}]")
         return root
     def layout(self,**kwargs):
         if self.locked:

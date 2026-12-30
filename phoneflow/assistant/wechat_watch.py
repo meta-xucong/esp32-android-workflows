@@ -3,6 +3,8 @@ from pathlib import Path
 from datetime import datetime,UTC
 import json,time
 from . import model,records,knowledge,wechat_reply,reply_context,reply_engine
+from ..device.hid_profile import binding_scope
+from ..device.ble_navigation import LinkError
 from ..device.hardware_binding import plan_control_scope
 
 class Stop:
@@ -38,6 +40,8 @@ def make_spec(work,config,alias,scope,auto=None,*,customer_service=False,agent_m
     spec={"kind":"wechat","task":None,"name":"微信客服值守（仅拟稿）","mode":"adb","device":alias,
           "identity":device,"account":account,"names":list(names),"config":str(Path(config).resolve()),
           "knowledge_scope":scope,"reply_profile":snapshot["profile_name"],"reply_binding":snapshot}
+    try:spec.update(binding_scope(settings))
+    except LinkError as exc:raise ValueError("该手机的蓝牙键鼠配置不可用") from exc
     spec.update(plan_control_scope(settings))
     spec["resolved_reply_profile"]=snapshot["profile_name"]
     if customer_service:spec["customer_service"]=True
@@ -82,6 +86,10 @@ def unchanged(work,spec):
         from .scheduler import ScopeChanged
         raise ScopeChanged("客服范围、账号或设备已变化，请暂停并重建计划")
     from .scheduler import ScopeChanged
+    try:hardware=binding_scope(settings)
+    except LinkError as exc:raise ScopeChanged("该手机的蓝牙键鼠配置不可用") from exc
+    if spec.get("hid_profile")!=hardware.get("hid_profile"):
+        raise ScopeChanged("手机的键鼠、校准或输入法已变化，已保留原计划")
     try:active=reply_context.resolve(work,settings)
     except (LookupError,ValueError) as exc:raise ScopeChanged("客服人设或资料设置已变化，请重新选择") from exc
     if spec.get("reply_binding")!=active:
@@ -150,10 +158,11 @@ def recover_ready(work,spec,stop):
         if stop.is_set():return "cancelled"
         remaining=stop.deadline-time.monotonic()
         if remaining<=1:return "cancelled"
-        phone=screen.connected_phone(settings,serial,service,timeout=min(8,remaining),stop=stop)
+        physical="ble_navigation" in settings
+        phone=screen.connected_phone(settings,serial,service,timeout=min(36 if physical else 8,remaining),stop=stop)
         from ..device.human_priority import observe,admission
         from contextlib import nullcontext
-        with (observe(phone,settings["_lock_key"]) if spec.get("customer_service") else nullcontext(None)) as owner:
+        with (observe(phone,settings["_lock_key"]) if physical or spec.get("customer_service") else nullcontext(None)) as owner:
             phone.guard_call(force=True)
             state=admission(phone,owner,"com.tencent.mm") if owner is not None else screen.read_screen(phone)
             if state.status=="ready":return "ready"

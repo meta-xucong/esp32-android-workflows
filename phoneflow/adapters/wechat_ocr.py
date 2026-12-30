@@ -103,14 +103,22 @@ def search(phone, target, kind, settings):
     phone.pause(.85)
     # This is a package-scoped editor write, never send raw keys to an arbitrary app.
     phone.require_focus(PACKAGE, activity="FTSMainUI")
+    from ..device.hid_control import controller
+    hid = controller(phone)
     # The keyboard may already be English. Blind SHIFT toggles it back to Chinese.
     # Verify the actual query before accepting search results, retry at most once.
     def fill():
+        if hid is not None:
+            # The hardware keyboard commits the complete query in one editor
+            # session. Never clear or retry an uncertain partial input.
+            hid.prepare_text(target, PACKAGE, search=True)()
+            phone.pause(1.2)
+            return
         for token in re.findall(r"[a-zA-Z0-9]+|[^a-zA-Z0-9]", target):
             phone.text(token)
             phone.pause(.5)
         phone.pause(1.2)
-    for attempt in range(2):
+    for attempt in range(1 if hid is not None else 2):
         if attempt:
             phone.require_focus(PACKAGE, activity="FTSMainUI")
             phone.tap(round(width*.905), round(height*.078))

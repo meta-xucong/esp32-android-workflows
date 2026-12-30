@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.phoneflow.hid">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:label="PhoneFlow 蓝牙键盘" android:allowBackup="false">
+        <service android:name=".PhysicalInput" android:permission="android.permission.BIND_INPUT_METHOD"
+                 android:exported="true">
+            <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/input_method" />
+        </service>
+    </application>
+</manifest>

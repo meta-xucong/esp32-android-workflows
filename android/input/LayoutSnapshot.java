@@ -60,6 +60,10 @@ public final class LayoutSnapshot extends UiAutomatorTestCase {
         if (!b.intersect(display)) return;
         x.startTag(null,"node");
         attr(x,"index",index);attr(x,"text",n.getText());attr(x,"resource-id",n.getViewIdResourceName());attr(x,"class",n.getClassName());attr(x,"package",n.getPackageName());attr(x,"content-desc",n.getContentDescription());attr(x,"checkable",n.isCheckable());attr(x,"checked",n.isChecked());attr(x,"clickable",n.isClickable());attr(x,"enabled",n.isEnabled());attr(x,"focusable",n.isFocusable());attr(x,"focused",n.isFocused());attr(x,"scrollable",n.isScrollable());attr(x,"long-clickable",n.isLongClickable());attr(x,"password",false);attr(x,"selected",n.isSelected());attr(x,"bounds","["+b.left+","+b.top+"]["+b.right+","+b.bottom+"]");
+        if (n.isEditable() && android.os.Build.VERSION.SDK_INT >= 26) {
+            attr(x,"showing-hint-text",n.isShowingHintText());
+            attr(x,"hint",n.getHintText());
+        }
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo c = n.getChild(i);
             if (c != null) { try { emit(x,c,expected,depth+1,i,display); } finally { c.recycle(); } }

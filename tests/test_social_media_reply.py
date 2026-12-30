@@ -23,6 +23,34 @@ def evidence(s,frames=3):
 
 
 class SocialMediaTests(unittest.TestCase):
+    def test_followups_are_scoped_and_keep_unknown_results_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            scope=('douyin','device','self','sender')
+            m.remember_unread(root,scope,1,identity_verified=True)
+            evidence='{"outgoing_text":"sent"}'
+            # Distinct conversations keep these states independent. Simulating
+            # a new submission by overwriting an unknown receipt is forbidden.
+            for status in ('unknown','submitting','submitted','revoked'):
+                isolated=scope[:-1]+('sender-'+status,)
+                m.remember_unread(root,isolated,1,identity_verified=True)
+                if status=='revoked':
+                    self.assertEqual(m.revoke_pending(root,isolated),1)
+                else:
+                    m.mark(root,isolated,status,'turn',evidence)
+                self.assertFalse(m.retain_followups(root,isolated,'turn','sent',1))
+                with self.assertRaises(m.TargetUnavailable):
+                    m.mark(root,isolated,'submitting','turn',evidence)
+                self.assertEqual(m.get_pending(root,isolated)['status'],status)
+            m.mark(root,scope,'confirmed','turn',evidence)
+            self.assertFalse(m.retain_followups(root,scope[:-1]+('other',),'turn','sent',2))
+            self.assertFalse(m.retain_followups(root,scope,'other','sent',2))
+            self.assertFalse(m.retain_followups(root,scope,'turn','wrong',2))
+            self.assertTrue(m.retain_followups(root,scope,'turn','sent',2))
+            self.assertFalse(m.retain_followups(root,scope,'turn','sent',1))
+            p=m.get_pending(root,scope)
+            self.assertEqual((p['status'],p['unread'],p['evidence']),('pending',2,evidence))
+
     @patch('phoneflow.social_media_reply.observed_rows')
     def test_plain_text_does_not_open_or_call_vision(self,rows):
         rows.return_value=([OP,TEXT],ED);phone=Mock();understand=Mock()
@@ -152,6 +180,34 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaises(TargetUnavailable):m.run_pending(work,scope,phone,'douyin',s,Mock(),identity_verified=True)
 
 class PrepareMediaReplyTests(unittest.TestCase):
+    @patch('phoneflow.device.hid_ime.selected_decoder')
+    @patch('phoneflow.device.hid_control.controller')
+    @patch('phoneflow.device.text_input.prepare_text')
+    @patch('phoneflow.social_media_reply.observed_rows')
+    def test_managed_douyin_focus_recovery_never_retypes(self,rows,prepare,controller,decoder):
+        pkg=DOUYIN.package
+        root=E.Element('hierarchy');base=n(root,pkg,'android.widget.FrameLayout','[0,0][1216,2688]')
+        field=n(base,pkg,'android.widget.EditText','[100,2527][799,2658]','msg_et','')
+        field.set('focused','false')
+        n(base,pkg,'android.widget.Button','[1020,2527][1170,2658]',text='发送',click=True)
+        phone=Mock();phone.layout.return_value=root;phone.keyboard_visible.return_value=False
+        controller.return_value.link={'keyboard':'managed'}
+        rows.return_value=([OP,TEXT],field);selected=m.select(root,'douyin',TARGET)
+        def tap(x,y):
+            self.assertTrue(decoder.return_value.__enter__.called)
+            if phone.tap.call_count==2:
+                field.set('text','\u2006发消息或按住说话...')
+                field.set('focused','true');field.set('showing-hint-text','true')
+        phone.tap.side_effect=tap
+        def write(*,verified_field):
+            self.assertIs(verified_field,field)
+            field.set('text','reply');field.set('showing-hint-text','false')
+        prepare.return_value.side_effect=write
+        dispatch=m.prepare_reply(phone,'douyin',selected,'reply',verify_identity=lambda _: 'stable',conversation_ref='stable',evidence={})
+        self.assertEqual(phone.tap.call_count,2)
+        decoder.return_value.__exit__.assert_called_once()
+        dispatch();self.assertEqual(phone.tap.call_count,3);prepare.return_value.assert_called_once()
+
     def test_known_draft_clipping_requires_complete_customer_turn_and_prior_anchor(self):
         old=m.signature([{'actor':'unknown','kind':'unreadable'},OP,TEXT,POST])
         self.assertEqual(m.snapshot_offset(old[1:],old,own_draft=True),1)
