@@ -179,7 +179,8 @@ class Product(TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(folder.encode())
                 path.with_suffix(".apk.sha256").write_text(hashlib.sha256(folder.encode()).hexdigest())
-            self.assertEqual(hid_setup._artifact(root,cal.PACKAGE,phone_id=HASH,adaptive=True)[0],path)
+            # Windows CI can supply TEMP as an 8.3 alias. Compare the actual resolved files.
+            self.assertEqual(hid_setup._artifact(root,cal.PACKAGE,phone_id=HASH,adaptive=True)[0],path.resolve())
             self.assertEqual(hid_setup._artifact(root,cal.PACKAGE,phone_id='f'*64,adaptive=True)[0].read_bytes(),b"adaptive")
 
 
