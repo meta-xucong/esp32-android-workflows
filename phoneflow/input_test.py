@@ -14,6 +14,8 @@ SAMPLES = ("青山微风", "你好，世界！", "城市骑行 ESP32 42", "空�
 
 def run(config, alias, *, stop=None):
     settings, serial, service = binding(config, alias)
+    if "ble_navigation" in settings:
+        return {"status": "failed", "error": "LegacyAdbEditorDisabled"}
     control = Control(run_timeout=55, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
                       stop=stop)
     phone = Android.adb(settings["device"].get("adb_path", "adb"), serial, control,

@@ -32,6 +32,17 @@ def account_id(tree,platform,*,own=False,name=None):
         if label(n) not in OWN_CONTROLS:return False
         if n.get('clickable')=='true':return True
         parent=parents.get(n)
+        # XHS may put the click on a same-size wrapper around the icon
+        # and edit label. Never accept the outer toolbar or a bio string.
+        if (platform=="xhs" and parent is not None and parent.get("clickable")!="true"
+                and label(n)=="编辑主页" and centre(n)[1]<.15*h
+                and parent.get("package")==SPECS[platform].package
+                and any(label(tab)=="我" and tab.get("selected")=="true" and
+                        centre(tab)[1]>.85*h for tab in visible)):
+            wrapper=parents.get(parent)
+            if (wrapper is not None and bounds(wrapper)==bounds(parent) and len(wrapper)==1
+                    and len(bounds(parent))==4 and bounds(parent)[2]-bounds(parent)[0]<.40*w):
+                parent=wrapper
         return parent is not None and parent.get('package')==SPECS[platform].package and parent.get('clickable')=='true' and len(bounds(parent))==4 and bounds(parent)[3]-bounds(parent)[1]<.15*h
     if own:
         if not any(own_control(n) for n in header):raise TargetUnavailable
@@ -94,12 +105,20 @@ def require_ready(phone,platform):
 
 def open_app(phone,platform):
     spec=SPECS[platform];phone.guard_call(force=True)
+    from ..device.hid_control import controller
+    control=controller(phone)
+    if control:
+        control.target(spec.package)
+        phone._social_private=True
     if getattr(phone, '_social_snapshot_package', None) != spec.package:
         phone._social_snapshot_package=spec.package;phone._social_snapshot_fast=False
     if screen.read_screen(phone).status!='ready':raise TargetUnavailable
     from ..device.android import LayoutUnavailable
     try:phone.require_focus(spec.package);return
     except LayoutUnavailable:pass
+    if control:
+        phone.launch(spec.package);phone.pause(1.4);phone.require_focus(spec.package)
+        return
     raw=phone.shell('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',spec.package).decode('utf8','replace')
     pattern=re.compile(re.escape(spec.package)+r'/[A-Za-z0-9_.$]+')
     component=unique(s.strip() for s in raw.splitlines() if pattern.fullmatch(s.strip()))
@@ -163,6 +182,112 @@ def leave_idle_douyin_detail(phone,platform,tree):
     return phone.layout()
 
 
+def xhs_chat_back(tree):
+    """The native XHS back image occupies the leading cell before the avatar."""
+    w,h=size(tree)
+    header=[n for n in nodes(tree,"xhs") if n.get("enabled")=="true" and n.get("clickable")=="true"
+            and n.get("class","").endswith("ImageView") and centre(n)[1]<.105*h]
+    leading=[n for n in header if bounds(n)[0]==0 and .055*w<bounds(n)[2]<.14*w
+             and not label(n) and (bounds(n)[3]-bounds(n)[1])<.06*h]
+    if len(leading)!=1:return None
+    arrow=leading[0]
+    avatars=[n for n in header if n is not arrow and
+             abs(bounds(n)[0]-bounds(arrow)[2])<.015*w and .11*w<centre(n)[0]<.24*w
+             and abs(centre(arrow)[1]-centre(n)[1])<.017*h]
+    if len(avatars)!=1:return None
+    return centre(arrow)
+
+
+def douyin_chat_back(tree):
+    """An unnamed back image in the leading cell of the active DM header.
+
+    The inbox may still be exposed *behind* the conversation. Never choose
+    by proximity to the screen corner or to an unread badge alone.
+    """
+    from .social_private_native import cls, rid, DOUYIN_CHAT_HEADERS
+    w,h=size(tree)
+    visible=nodes(tree,"douyin")
+    lists=[n for n in visible if cls(n)=="RecyclerView" and rid(n) in DOUYIN_CHAT_HEADERS]
+    if len(lists)!=1:return None
+    key=DOUYIN_CHAT_HEADERS[rid(lists[0])]
+    titles=[n for n in visible if cls(n)=="TextView" and rid(n)==key and label(n)
+            and centre(n)[1]<.15*h and .12*w<centre(n)[0]<.85*w]
+    if len(titles)!=1:return None
+    title=titles[0]
+    try:
+        if chat_view(tree,label(title),DOUYIN) is None:return None
+    except TargetUnavailable:return None
+    parents={child:node for node in tree.iter() for child in node}
+    header=parents.get(title)
+    while header is not None and header.get("package")==DOUYIN.package:
+        box=bounds(header)
+        if len(box)!=4:return None
+        left,top,right,bottom=box
+        if left==0 and right>=.85*w:break
+        header=parents.get(header)
+    else:return None
+    if not (0<=top<bottom<.18*h and bottom-top<.1*h and len(header)>=2):return None
+    first,second=header[:2]
+    if title not in second.iter("node") or len(bounds(first))!=4:return None
+    if not (bounds(first)[0]==0 and 0<bounds(first)[2]<=.20*w):return None
+    def enabled(n):
+        return (n.get("package")==DOUYIN.package and n.get("enabled")=="true"
+                and n.get("visible-to-user")!="false" and len(bounds(n))==4)
+    icons=[n for n in first.iter("node") if n.get("clickable")=="true"]
+    if len(icons)!=1:return None
+    icon=icons[0]
+    # Accessibility can change the icon role on mouse hover.
+    if not enabled(icon) or cls(icon) not in ("ImageView","Button") or label(icon):return None
+    l,t,r,b=bounds(icon)
+    if not (l==0 and .05*w<r<=bounds(first)[2] and top<=t<centre(title)[1]<b<=bottom):return None
+    # The neighboring avatar must have a separate, non-overlapping cell.
+    avatars=[n for n in second.iter("node") if enabled(n) and cls(n)=="ImageView"
+             and .04*w<bounds(n)[2]-bounds(n)[0]<.16*w and bounds(n)[0]>=r
+             and bounds(n)[2]<=bounds(title)[0] and bounds(n)[1]<centre(title)[1]<bounds(n)[3]]
+    if len(avatars)==1:return centre(icon)
+
+
+def leave_chat(phone,platform,tree):
+    if platform=="xhs":
+        from ..device.hid_control import controller
+        back=xhs_chat_back(tree) if controller(phone) is not None else None
+        if back:
+            activity=phone.focused_component(SPECS[platform].package)[1]
+            if isinstance(activity,bytes):activity=activity.decode("ascii","replace")
+            if activity.endswith(".ChatActivity"):
+                phone.tap(*back)
+                return
+    if platform=='douyin' and getattr(phone,'hid',None) is not None:
+        if getattr(phone,"cast_only",False) is True:
+            point=douyin_chat_back(tree)
+            if point:
+                phone.tap(*point)
+                return
+        w,h=size(tree)
+        back=[n for n in nodes(tree,platform) if n.get('class','').endswith('Button') and
+              n.get('clickable')=='true' and n.get('enabled')!='false' and
+              centre(n)[0]<.15*w and centre(n)[1]<.15*h and
+              re.fullmatch(r'返回(?:未读[0-9]+条消息)?',label(n))]
+        if len(back)==1:
+            phone.tap(*centre(back[0]))
+            return
+    phone.key('BACK')
+
+
+def _read_inbox_tab(phone,platform):
+    """The first cast hierarchy during a tab transition may be empty."""
+    from ..device.android import LayoutUnavailable
+    require_ready(phone,platform)
+    try:return phone.layout()
+    except LayoutUnavailable:
+        if getattr(phone,"cast_only",False) is not True:raise
+        # Renew only the observation. No second tap, alternate account or draft.
+        require_ready(phone,platform)
+        phone.renew_window(SPECS[platform].package)
+        phone._social_snapshot_fast=False
+        return phone.layout()
+
+
 def own_inbox(phone,platform,recipient=None,*,owned_drafts=None,sent_receipts=None):
     """Verify actual current account, then enter messages from the native tabs.
 
@@ -208,11 +333,11 @@ def own_inbox(phone,platform,recipient=None,*,owned_drafts=None,sent_receipts=No
                     view=chat_view(t,matched,spec)
                     if (view is None or phone.keyboard_visible() is not False or
                         (view[1].get('text')!=exact if owned else not sent_hint(t))):raise TargetUnavailable
-            phone.key('BACK');phone.pause(.6);require_ready(phone,platform);t=dismiss_private_notice(phone,platform,phone.layout())
+            leave_chat(phone,platform,t);phone.pause(.6);require_ready(phone,platform);t=dismiss_private_notice(phone,platform,phone.layout())
     try:own_id=account_id(t,platform,own=True)
     except TargetUnavailable:
-        phone.tap(*nav(t,platform,'我'));phone.pause(.7);require_ready(phone,platform);t=phone.layout();own_id=account_id(t,platform,own=True)
-    phone.tap(*nav(t,platform,'消息'));phone.pause(.7);require_ready(phone,platform);t=phone.layout()
+        phone.tap(*nav(t,platform,'我'));phone.pause(.7);t=_read_inbox_tab(phone,platform);own_id=account_id(t,platform,own=True)
+    phone.tap(*nav(t,platform,'消息'));phone.pause(.7);t=_read_inbox_tab(phone,platform)
     # Native reader verifies the inbox root; optional row may be absent.
     if recipients:inbox_rows(t,recipients,spec)
     return own_id,t
@@ -244,6 +369,32 @@ class ContactProof:
         except TargetUnavailable:return None
 
 
+def recover_pending_profile(phone,item,tree):
+    """Return from this pending user's verified profile or its native cover only."""
+    platform=item.platform
+    if platform!="douyin" or getattr(phone,"hid",None) is None:return tree
+    package=SPECS[platform].package
+    w,h=size(tree)
+    activity=phone.focused_component(package)[1]
+    if isinstance(activity,bytes):activity=activity.decode("ascii","replace")
+    if activity.endswith(".ProfileCoverPreviewActivity"):
+        close=unique(n for n in nodes(tree,platform) if n.get("resource-id","").endswith("/cancel_btn")
+                     and label(n) in {"关闭","返回"} and n.get("clickable")=="true"
+                     and n.get("enabled")!="false" and centre(n)[0]<.18*w and centre(n)[1]<.15*h)
+        require_ready(phone,platform)
+        phone.tap(*centre(close));phone.pause(.95)
+        require_ready(phone,platform);tree=phone.layout()
+    elif not activity.endswith(("UserProfileActivity","ProfileActivity")):
+        return tree
+    if account_id(tree,platform,name=item.name)!=item.contact:raise TargetUnavailable
+    button=unique(n for n in nodes(tree,platform) if label(n)=="返回" and n.get("clickable")=="true"
+                  and n.get("enabled")!="false" and centre(n)[0]<.17*w and centre(n)[1]<.14*h)
+    require_ready(phone,platform)
+    phone.tap(*centre(button));phone.pause(.85)
+    require_ready(phone,platform)
+    return phone.layout()
+
+
 def contact_from_chat(phone,platform,recipient,account,*,expected=None,own_draft=None):
     """Visit only the currently verified chat's native contact profile."""
     spec=SPECS[platform];require_ready(phone,platform);t=phone.layout()
@@ -255,9 +406,37 @@ def contact_from_chat(phone,platform,recipient,account,*,expected=None,own_draft
     contact=account_id(profile,platform,name=recipient)
     # Even a mismatching same-name profile is a known navigable profile;
     # return from it, then fail rather than reading or replying to it.
-    phone.key('BACK');phone.pause(.65);require_ready(phone,platform);returned=phone.layout()
+    # Some HID keyboards expose Escape without Android consumer Back.
+    # Prefer the app's named header control on a proven contact profile.
+    back=[]
+    if platform=='douyin' and getattr(phone,'hid',None) is not None:
+        w,h=size(profile)
+        back=[n for n in nodes(profile,platform) if label(n)=='返回' and n.get('clickable')=='true'
+              and n.get('enabled')!='false' and centre(n)[0]<.17*w and centre(n)[1]<.14*h]
+    if len(back)==1:
+        x,y=centre(back[0]);l,top,r,b=bounds(back[0])
+        phone.tap(x+(r-l)//6,y+(b-top)//8)
+    else:phone.key('BACK')
+    phone.pause(.65);require_ready(phone,platform);returned=phone.layout()
     if contact==account or expected is not None and contact!=expected:raise TargetUnavailable
     if own_draft:returned=close_owned_keyboard(phone,platform,returned,{recipient:own_draft})
     view=chat_view(returned,recipient,spec)
+    if view is None and len(back)==1:
+        # The profile cover is directly behind the back control. Only close
+        # its own preview and only return from the same verified profile.
+        activity=phone.focused_component(spec.package)[1]
+        if isinstance(activity,bytes):activity=activity.decode('ascii','replace')
+        if activity.endswith('.ProfileCoverPreviewActivity'):
+            close=unique(n for n in nodes(returned,platform) if n.get('resource-id','').endswith('/cancel_btn')
+                         and label(n) in {'关闭','返回'} and n.get('clickable')=='true'
+                         and centre(n)[0]<.18*w and centre(n)[1]<.15*h)
+            phone.tap(*centre(close));phone.pause(.9);require_ready(phone,platform)
+            profile=phone.layout()
+            if account_id(profile,platform,name=recipient)!=contact:raise TargetUnavailable
+            button=unique(n for n in nodes(profile,platform) if label(n)=='返回' and n.get('clickable')=='true'
+                          and n.get('enabled')!='false' and bounds(n)==bounds(back[0]))
+            phone.tap(*centre(button));phone.pause(.8);require_ready(phone,platform)
+            returned=phone.layout()
+            view=chat_view(returned,recipient,spec)
     if view is None or editor_busy(view[1],spec) and (own_draft is None or view[1].get('text')!=own_draft):raise TargetUnavailable
     return ContactProof(platform,account,contact,recipient,phone.focused_component(spec.package)),returned

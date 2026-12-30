@@ -53,6 +53,31 @@ class DispatchTests(TestCase):
     def tick(self,sch,phone):
         return sch.tick(lambda _:phone)
 
+    def test_media_proposal_does_not_spend_text_authorization_or_switch_contacts(self):
+        for platform,kind in (("douyin","video"),("xhs","sticker")):
+            with self.subTest(platform=platform),TemporaryDirectory() as d,ExitStack() as st:
+                root=Path(d)
+                def choose(req,phone,items):
+                    return decision(req,("conversation.media_plan",dict(
+                        kind=kind,query="户外",criteria="真实场景")))
+                _,phone,items,calls,clock,sch,p,key=self.fixture(root,st,platform,hook=choose)
+                result=self.tick(sch,phone)
+                pending=media.get_pending(root,items[0].scope)
+                self.assertEqual(pending["status"],"needs_review",result)
+                data=json.loads(pending["evidence"])
+                self.assertEqual(data["media_plan"]["proposal"]["kind"],kind)
+                self.assertNotIn("agent_preview",data)
+                self.assertNotIn("prepared_text",data)
+                phone.children[0].unread=1
+                clock[0]+=60
+                before=calls.count("agent")
+                self.tick(sch,phone)
+                self.assertEqual(calls.count("agent"),before)
+                self.assertEqual(media.get_pending(root,items[0].scope)["status"],"needs_review")
+                self.assertEqual([h.sent for h in phone.children],[[],[]])
+                with scheduler.database(root) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM send_grants").fetchone()[0],0)
+
     def test_text_and_media_send_once_exact_scope_two_platforms(self):
         for platform in ("douyin","xhs"):
             for kind in ("text","video"):

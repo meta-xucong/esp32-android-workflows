@@ -11,7 +11,9 @@ from .device.queue import Foreground
 from .resident_keepalive import background_python
 
 ROOT=Path(__file__).resolve().parents[1]
-MAX_PARALLEL_PLANS=4
+# Eight two-phone boards. Only enabled plans occupy workers. Idle radios
+# keep their own links without reserving an inference thread.
+MAX_PARALLEL_PLANS=16
 
 def ownership(work):
     return Foreground("assistant-plans/"+str(Path(work).resolve()))

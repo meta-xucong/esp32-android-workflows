@@ -429,7 +429,8 @@ def context_action(phone,launch,settings,device):
         if not candidates or manual_state(candidates[0]["state"]):
             raise ValueError("No active unread item")
         try:
-            if settings.get("search_mode")=="windows_ocr":
+            from ..device.hid_control import controller
+            if settings.get("search_mode")=="windows_ocr" or list_only and controller(phone) is not None:
                 from .wechat_context_visual import read
                 data=read(phone,ctx,launch,account,target,settings,**({"list_only":True} if list_only else {}))
             elif list_only:
@@ -464,11 +465,16 @@ def send_action(phone,launch,settings,device,prepare):
         if (current is None or manual_state(current.get("handling_state")) or current["revision"]!=revision or current["draft_stale"] or current["refresh_required"]
                 or current["draft"]!=text or not text.strip()):
             raise TargetUnavailable
-        if settings.get("search_mode")!="windows_ocr":
+        from ..device.hid_control import controller
+        physical = controller(phone) is not None
+        if settings.get("search_mode")!="windows_ocr" and not physical:
             # The accessibility variant is not yet accepted for the customer-service send flow.
             raise LayoutUnavailable
         from .wechat_context_visual import read
-        latest=read(phone,ctx,launch,account,target,settings,max_screens=1,**({"list_only":True} if list_only else {}))
+        options = {"list_only":True} if list_only else {}
+        if physical:
+            options["stay"] = True
+        latest=read(phone,ctx,launch,account,target,settings,max_screens=1,**options)
         start=current.get("current_view_start",0)
         if type(start) is not int or not 0<=start<len(current["messages"]):start=0
         from ..assistant.wechat_reply import same_latest_turn
@@ -482,6 +488,10 @@ def send_action(phone,launch,settings,device,prepare):
             if not wechat_agent_media.verify_on_phone(phone,ctx,launch,account,target,settings,current,receipts):
                 invalidate_media_receipts(work,device,account,target,revision,receipts)
                 raise TargetUnavailable
+            if physical:
+                returned=read(phone,ctx,launch,account,target,settings,max_screens=1,**options)
+                if (latest["messages"],latest["unclassified_lines"]) != (returned["messages"],returned["unclassified_lines"]):
+                    raise TargetUnavailable
         dispatch=prepare(ctx,account=account,target=target,text=text,receipt_context=current,**({"customer_scope":True} if list_only else {}))
         def submit():
             from ..assistant.knowledge import references_valid
@@ -601,7 +611,8 @@ def action(phone, launch, settings, device):
         names = service_scope(work,device,account,settings) if list_only else scope(work, device, account)
         if not names or account != settings.get("profile", "main"):
             raise ValueError("Missing WeChat customer scope")
-        visual = settings.get("search_mode") == "windows_ocr"
+        from ..device.hid_control import controller
+        visual = settings.get("search_mode") == "windows_ocr" or list_only and controller(phone) is not None
         if watch_target is not None:
             if list_only:raise ValueError("Managed customer service is list-only")
             if not visual or tuple(names)!=(watch_target,) or not isinstance(watch_key,str) or not watch_key:

@@ -24,6 +24,37 @@ const {ConversationMessages,MediaDraftChoice,DispositionButtons,WechatInbox} = a
 const {requestTimeout}=await server.ssrLoadModule("/src/common.jsx");
 const {PublicInteraction,interactionLocked}=await server.ssrLoadModule("/src/PublicInteraction.jsx");
 const render = (component,props)=>renderToStaticMarkup(createElement(component,props));
+const {ReviewForm,ReviewProgress}=await server.ssrLoadModule("/src/PublicPlan.jsx");
+test("local Codex public plans are bound to one phone, model choice and permission",()=>{
+ const phone={alias:"unit-a",label:"甲机",status:"ready"};
+ const model={provider:"harness",allow_private:true,ready:true};
+ const plan={local_codex:true,device:"unit-a",platforms:["douyin"],state:"paused",
+             review:{rounds:1,posts:1,pages:1,comments:4,limit:1}};
+ assert.match(render(ReviewForm,{phone,model,app:"douyin"}),/本机 Codex.*不发送/s);
+ const ready=render(ReviewProgress,{phone,model,plan});
+ assert.match(ready,/本机 Codex.*确认启用找帖计划/s);
+ assert.doesNotMatch(ready,/disabled/);
+ for(const changed of [{phone:{...phone,alias:"unit-b"}},{model:{...model,allow_private:false}},
+     {model:{provider:"openai",ready:true,allow_social_private:true}}]){
+   assert.match(render(ReviewProgress,{phone,model,plan,...changed}),/disabled/);
+ }
+});
+test("public plans use one real phone and one platform, label quotas and never submit",()=>{
+ const phone={alias:"unit-a",label:"实验机",status:"ready"};
+ const html=render(ReviewForm,{phone,app:"douyin"});
+ assert.match(html,/实验机.*抖音.*最多 3 轮.*6 篇.*60 条.*12 条.*不发送/s);
+ assert.doesNotMatch(html,/小红书|微信/);
+ const plan={review:{rounds:1,posts:2,limit:1,comments:4,pages:1},platforms:["xhs"],device:"unit-a",state:"paused",
+  progress:{selected:2,with_comments:1,observed:1,drafted:1,items:[
+   {title:"晴天",total:null,observed:1,replies:[{source:"甲&lt;",text:"<script>"}]},
+   {title:"下雨",total:0,observed:0,replies:[]}]}};
+ const model={provider:"openai",allow_social_private:true,ready:true};
+ const detail=render(ReviewProgress,{phone,model,plan});
+ assert.match(detail,/已选 2 篇.*1 篇采到评论.*未读到平台总数.*草稿.*&lt;script&gt;.*没有评论.*平台显示共 0 条.*确认启用找帖计划/s);
+ assert.doesNotMatch(detail,/disabled|<script>|抖音|微信/);
+ for(const settings of [{phone:null},{phone:{...phone,alias:"unit-b"}},{phone:{...phone,status:"offline"}},{model:{...model,provider:"harness"}}])
+  assert.match(render(ReviewProgress,{phone,model,plan,...settings}),/disabled/);
+});
 const cfg = {devices:[{alias:"A",status:"ready",profiles:{}}],templates:[],ranges:Object.fromEntries(["posts","screens","threads","seconds","comment_screens","extra_screens","repair_limit","reserve_s"].map(k=>[k,[0,7200]])),
     names:{weekly_feedback:"反馈周报"},defaults:{weekly_feedback:{keyword:"城市骑行",posts:2,threads:2,seconds:180,screens:2,comment_screens:1,extra_screens:3,repair_limit:1,reserve_s:15,draft:0}}};
 const initial = {preset:"weekly_feedback",params:cfg.defaults.weekly_feedback};

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def wireless_ready(settings,serial,service):
     """A paired mDNS route or explicitly pinned legacy TCP; never a bare IP."""
+    if settings.get("device",{}).get("driver")=="cast":return False
     return bool(service or settings["_binding"]["stable"] and re.search(r":\d+$",serial) and settings["device"].get("usb_serial"))
 
 
@@ -160,7 +161,7 @@ def tick(resident, config, alias, token):
             try:
                 phone = screen.connected_phone(settings, serial, service, timeout=4)
             except CommandError:
-                if service or not resident.current(alias, token):raise
+                if settings["device"].get("driver")=="cast" or service or not resident.current(alias, token):raise
                 from .device.android import Android
                 from .device.commands import Control
                 from .device.input_port import mode_options
@@ -170,7 +171,7 @@ def tick(resident, config, alias, token):
                 phone=screen.connected_phone(settings,serial,None,timeout=4)
             if not resident.current(alias, token):
                 return None
-            phone.shell("true")
+            if settings["device"].get("driver")!="cast":phone.shell("true")
             return "running"
         except (CommandError, BudgetExpired, OSError):
             return "waiting"

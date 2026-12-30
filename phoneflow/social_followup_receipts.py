@@ -96,7 +96,7 @@ def parent_matches(db,row):
     if not parent or parent['status']!='media_review' or parent['source']!=row['parent_source']:return False
     try:data=json.loads(parent['evidence'])
     except (TypeError,ValueError):return False
-    return (isinstance(data,dict) and data.get('followup_source')==row['source'] and
+    return (isinstance(data,dict) and 'file_checkpoint' not in data and data.get('followup_source')==row['source'] and
             data.get('followup_draft')==row['reply_text'] and data.get('followup_pending') is False and
             (data.get('followup_anchor') or parent['source'])==row['anchor_source'])
 

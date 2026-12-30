@@ -24,6 +24,18 @@ class Phone:
     def layout(self):return next(self.pages)
 
 class ShareProbeTests(unittest.TestCase):
+    def test_douyin_hid_late_panel_reads_again_without_repeating_share(self):
+        pkg=share.APPS["douyin"][1]
+        detail=tree(pkg,[("转发","[800,700][900,800]",True)])
+        panel=tree(pkg,[(word,"[30,900][400,980]",True) for word in ("分享给","分享链接","私信","取消")])
+        phone=Phone(detail,panel);phone.hid=True
+        self.assertIs(share.reveal_panel(phone,"douyin",detail),panel)
+        self.assertEqual(phone.taps,[(850,750)])
+        phone=Phone(detail,detail,panel);phone.hid=True
+        with self.assertRaises(LayoutUnavailable):share.reveal_panel(phone,"douyin",detail)
+        self.assertEqual(phone.taps,[(850,750)])
+        self.assertEqual(phone.keys,[])
+
     def test_control_and_panel_reject_similar_body_or_unknown_state(self):
         package=share.APPS["xhs"][1]
         page=tree(package,[

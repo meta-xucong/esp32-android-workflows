@@ -75,6 +75,8 @@ def run(config, alias, *, platform, kind, keyword=None, target_file=None, locate
         raise ValueError("Read-only location requires an exact saved target file")
     target, selected = _selection(platform, kind, keyword, target_file)
     settings, serial, service = binding(config, alias)
+    if "ble_navigation" in settings:
+        return {"status": "failed", "error": "LegacyAdbEditorDisabled"}
     adapter, package = APPS[platform]
     control = Control(run_timeout=65, call_timeout=settings.get("execution", {}).get("call_timeout_s", 10),
                       stop=stop)

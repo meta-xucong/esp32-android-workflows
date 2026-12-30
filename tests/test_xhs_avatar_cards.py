@@ -39,6 +39,15 @@ class XhsAvatarCards(unittest.TestCase):
         self.assertEqual((card['title'], card['author_name'], card['likes'], card['published']),
                          ('Synthetic headline','Synthetic author',42,'12-24'))
         self.assertEqual(point,(274,1253))
+    def test_placeholder_without_count_keeps_public_card_but_not_ad(self):
+        row,point=next(cards(tree(reaction_text="赞")))
+        self.assertEqual((row["author_name"],row["likes"],point),("Synthetic author",None,(274,1253)))
+        for invalid in ({"badge":True},{"foreign":True},{"reaction_click":False},{"extra":True}):
+            self.assertEqual(list(cards(tree(reaction_text="赞",**invalid))),[])
+        for key,value in (("package","unrelated"),("clickable","true")):
+            sample=tree(reaction_text="赞")
+            sample.find(".//node[@text='赞']").set(key,value)
+            self.assertEqual(list(cards(sample)),[])
     def test_legacy_clickable_author_unchanged(self):
         card,point=next(cards(tree(old_author=True)))
         self.assertEqual((card['title'],card['author_name'],card['likes']),('Synthetic headline','Synthetic author',42))

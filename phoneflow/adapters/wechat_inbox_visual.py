@@ -135,7 +135,12 @@ def jump_unread_list(phone,point):
         raise PhoneOwnerActive
     phone.guard_call(force=True)
     x,y=point
-    phone.shell("sh","-c",f"input tap {x} {y}; input tap {x} {y}")
+    from ..device.hid_control import controller
+    hid = controller(phone)
+    if hid is not None:
+        hid.pointer("double", x, y)
+    else:
+        phone.shell("sh","-c",f"input tap {x} {y}; input tap {x} {y}")
     phone.pause(.85)
 
 

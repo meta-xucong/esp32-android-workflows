@@ -99,13 +99,20 @@ def change(app,body):
         # Use the scope from the same frozen task and reject a concurrent configuration change.
         if spec["bound"]!=bound:raise RequestError("授权范围已变化，请重新开启")
         spec["service_plan"]=True;spec["name"]="手机 AI 托管"
+        configured=model.load_settings(app.work)
+        if bound.get("hid_profile") and configured.provider=="harness" and all(p in mobile_agent.SOCIAL for p in platforms):
+            # The existing switch authorizes the frozen contact set and text
+            # policy only. It never opts a user into inbox-wide or media replies.
+            from ..assistant.codex_session import local
+            local(app.work,configured,platforms[0],lambda:True)
+            spec["service_decider"]="codex_session"
         for r in rows(sch,alias,bound["physical_key"]):
             if r[3].get("service_plan") and r[3].get("device")==alias and r[2] not in {"completed","expired","cancelled"}:
                 if r[1] or r[4]:raise RequestError("原任务尚未停止")
                 sch.cancel(r[0])
         created=sch.create_spec(spec,resource,wechat_service.LIMITS)
         try:
-            sch.enable(created["id"],True,authorized=True,configuration=model.load_settings(app.work))
+            sch.enable(created["id"],True,authorized=True,configuration=configured)
             plans.launch_worker(app)
         except Exception:
             sch.cancel(created["id"]);raise

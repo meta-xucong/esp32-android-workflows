@@ -81,7 +81,12 @@ def compose(source, settings, send, /, ctx, *, account, target, kind, text, memb
         if member:
             # Append a native mention after writing the body, so ACTION_SET_TEXT cannot erase it.
             phone.key("MOVE_END")
-            phone.text("@")
+            from ..device.hid_control import controller
+            hid = controller(phone)
+            if hid is not None:
+                hid.prepare_text("@", PACKAGE)(expected_prefix=text)
+            else:
+                phone.text("@")
             phone.pause(.55)
             phone.tap(*member_point(phone.layout(), member))
 

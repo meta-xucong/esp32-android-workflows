@@ -8,10 +8,10 @@ from ..comment_sampling import empty_panel, scan, validate
 from ..device.android import LayoutUnavailable
 from ..device.commands import BudgetExpired, CommandError, CommandTimeout, DeviceOffline
 from ..runner import Action
-from ..device.views import centre, label
+from ..device.views import bounds, centre, label
 from ..publishing import TargetUnavailable, unique
 from .composer import Composer, reply_target, title_matches
-from . import douyin_ui as ui
+from . import douyin_ui as ui, hid_navigation
 from .douyin_discovery import Discovery
 from .douyin_interactions import Interactions,verify_detail
 from .cards import NoteUnavailable, SearchList
@@ -37,9 +37,9 @@ class Douyin(SearchList):
 
     def comment_panel(self, target):
         self.pause_video()
-        _,panel=verify_detail(self.phone,PACKAGE,target,self.phone.layout())
+        tree,panel=verify_detail(self.phone,PACKAGE,target,self.phone.layout())
         if not panel:raise TargetUnavailable
-        self.phone.tap(*panel)
+        self.phone.tap(*hid_navigation.safe_point(self.phone,tree,PACKAGE,panel))
         self.phone.pause(.8)
         return self.phone.layout()
 
@@ -70,20 +70,54 @@ class Douyin(SearchList):
     def open_search(self, keyword):
         self.visible = None
         self.position = 1
+        self._video_tab_pending = False
+        if hid_navigation.controller(self.phone) is not None:
+            self._video_tab_pending = True
+            return hid_navigation.search(self.phone, "douyin", keyword, self.settings.get("search_wait_s", 1.8))
         url = "snssdk1128://search/result?keyword=" + quote(keyword, safe="") + "&type=video"
         self.phone.start("-a", "android.intent.action.VIEW", "-d", url, "-p", PACKAGE)
         self.phone.pause(self.settings.get("search_wait_s", 1.8))
 
+    def address_tree(self,tree):
+        # The physical Search button opens 综合. Select the 视频 tab before
+        # parsing the original two-column video results, once per new query.
+        if not getattr(self,"_video_tab_pending",False):
+            return tree
+        self._video_tab_pending=False
+        _,height=ui.size(tree)
+        tabs=[n for n in tree.iter("node") if n.get("package")==PACKAGE
+              and n.get("resource-id")=="android:id/text1" and n.get("enabled")=="true"
+              and n.get("visible-to-user")!="false" and len(bounds(n))==4
+              and 0<centre(n)[1]<height*.20]
+        if not {"综合","视频"}<={label(n) for n in tabs}:
+            return tree
+        tab=unique(n for n in tabs if label(n)=="视频")
+        if tab.get("selected")=="true":
+            return tree
+        self.phone.tap(*centre(tab))
+        self.phone.pause(self.settings.get("search_wait_s",1.8))
+        return self.phone.layout()
+
     def pause_video(self):
         # Continuously updating playback prevents Android from returning a UI tree.
+        if hid_navigation.controller(self.phone):
+            if hid_navigation.media_pause(self.phone,PACKAGE):self.phone.pause(.45)
+            return
         self.phone.tap(*self.settings.get("pause_point", [450, 760]))
         self.phone.pause(0.45)
 
     def read_feed(self, end):
         # Touching a live preview can enter the stream. Send a media key rather
         # than tapping whatever the recommendation feed happens to contain.
-        self.phone.key("MEDIA_PAUSE")
-        self.phone.pause(0.45)
+        try:
+            hid_navigation.browsing_step(self.phone,"douyin.read_feed",lambda:self.phone.key("MEDIA_PAUSE"))
+            self.phone.pause(0.45)
+        except hid_navigation.HidUnavailable as exc:
+            # A cached composite device may have no consumer report channel.
+            # Read the moving feed instead of touching a possible live preview.
+            if str(exc)!="consumer_unavailable":raise
+            self.phone._social_snapshot_package=PACKAGE
+            self.phone._social_snapshot_fast=True
         try:
             return ui.feed(self.require_view(self.phone.layout(timeout=5)))
         except (LayoutUnavailable, CommandTimeout):
@@ -101,6 +135,8 @@ class Douyin(SearchList):
 
     def open_feed(self):
         self.visible, self.position = None, 0
+        if hid_navigation.controller(self.phone) is not None:
+            return hid_navigation.feed(self.phone, "douyin", self.settings.get("launch_wait_s", 1.8))
         self.phone.start("-a", "android.intent.action.VIEW", "-d", "snssdk1128://feed", "-p", PACKAGE)
         self.phone.pause(self.settings.get("launch_wait_s", 1.8))
 
@@ -121,7 +157,7 @@ class Douyin(SearchList):
                 if time.monotonic() >= end:
                     break
                 if index:
-                    self.phone.swipe(*swipe, duration_ms=300)
+                    hid_navigation.advance(self.phone,swipe)
                 visited += 1
                 self.phone.pause(max(0, min(dwell_ms / 1000, end - time.monotonic())))
                 if not match:
@@ -157,9 +193,28 @@ class Douyin(SearchList):
         return {"items": list(matches.values()), "visited": visited, "unread": unread}
 
     def scroll_panel(self):
+        control=hid_navigation.controller(self.phone)
+        if control and control.link.get("pointer"):
+            control.scroll_content()
+            return self.phone.pause(.65)
         x = int(self.width * .54)
         self.phone.swipe(x, self.height * .82, x, self.height * .50, 600)
         self.phone.pause(.65)
+
+    def public_panel(self,post,tree):
+        """Only read a proven detail. A truncated caption never grants a write."""
+        from .douyin_interactions import folded_prefix,norm_title
+        detail,panel=ui.feed(tree)
+        prefix=folded_prefix(detail["title"])
+        if (detail["author_name"]!=post["author_name"] or not panel or
+                not (title_matches(post["title"],detail["title"]) or
+                     prefix and norm_title(post["title"]).startswith(prefix))):
+            raise LayoutUnavailable
+        return hid_navigation.safe_point(self.phone,tree,PACKAGE,panel),detail["comments_total"]
+
+    def public_rows(self,post,tree):
+        entries,_=ui.discussion(tree,post["ref"],post.get("legacy_ref"))
+        return [row for row,_,_ in entries]
 
     def read_comments(self, post, panel, screens, threads=None, *, context=None, on_progress=None):
         if threads is not None and not 0 <= threads <= 12:
@@ -266,6 +321,7 @@ class Douyin(SearchList):
                 self.back()
         if comment_limit:
             post["comment_limit"] = comment_limit
+        panel=hid_navigation.safe_point(self.phone,tree,PACKAGE,panel) if screens else panel
         post["comments"] = self.read_comments(post, panel, screens, threads, context=ctx)
         if post.get("comment_stop")!="error":self.back()
         return post

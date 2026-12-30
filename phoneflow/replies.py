@@ -38,7 +38,7 @@ def binding(mode, alias, platform, account, device, config):
     policy = settings.get("reply", {})
     profile = settings.get("apps", {}).get(platform, {}).get("profile", "main")
     if (policy.get("enabled") is not True or settings["device"]["alias"] != alias
-            or settings["device"]["driver"] != "adb" or account != profile):
+            or settings["device"]["driver"] not in ("adb","cast") or account != profile):
         raise PermissionError
     return policy
 

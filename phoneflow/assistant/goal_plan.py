@@ -9,6 +9,11 @@ def validate(spec):
         raise ValueError("请填写1至1200字的任务目标")
     if spec.get("auto") is not None or spec.get("service_plan"):
         raise ValueError("目标任务只允许读取及拟稿")
+    if "goal_decider" in spec:
+        if (spec["goal_decider"]!="codex_session" or not isinstance(spec.get("bound"),dict)
+                or not spec["bound"].get("hid_profile")
+                or not spec.get("platforms") or any(p not in ("xhs","douyin") for p in spec["platforms"])):
+            raise ValueError("独立 Codex 目标需要已绑定 ESP32 的小红书或抖音任务")
     if "max_runs" in spec and spec["max_runs"]!=1:
         raise ValueError("目标任务只允许执行一次")
     if spec.get("model") is not None and (not isinstance(spec["model"],dict) or spec["model"].get("provider")!="harness"):

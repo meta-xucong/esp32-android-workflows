@@ -27,6 +27,50 @@ def profile(platform,name=TARGET,account='native123',own=False):
 
 
 class ConfirmedInboxTests(unittest.TestCase):
+    @patch('phoneflow.adapters.social_identity.require_ready')
+    @patch('phoneflow.adapters.social_identity.profile_entry',return_value=(300,150))
+    @patch('phoneflow.adapters.social_identity.chat_view')
+    def test_hid_profile_cover_recovery_is_bound_to_native_id(self,view,point,ready):
+        pkg=DOUYIN.package
+        chat=E.Element('hierarchy');editor=E.Element('node',text='',focused='false')
+        view.side_effect=lambda tree,*_:(chat,editor,1216,2688) if tree is chat else None
+        account,root=profile('douyin')
+        n(root,pkg,'android.widget.FrameLayout','[48,117][144,213]',desc='返回',click=True)
+        preview=E.Element('hierarchy')
+        frame=n(preview,pkg,'android.widget.FrameLayout','[0,0][1216,2688]')
+        n(frame,pkg,'android.widget.ImageView','[60,129][132,201]','cancel_btn',desc='关闭',click=True)
+        for match in (True,False):
+            phone=Mock()
+            phone.focused_component.side_effect=[(pkg,b'example.ProfileCoverPreviewActivity'),(pkg,b'chat')]
+            second=account if match else profile('douyin',account='different')[0]
+            phone.layout.side_effect=[chat,account,preview,second,chat]
+            if match:
+                proof,_=native.contact_from_chat(phone,'douyin',TARGET,'owner')
+                self.assertEqual(proof.contact,'native123')
+                self.assertEqual(phone.tap.call_count,4)
+            else:
+                with self.assertRaises(TargetUnavailable):native.contact_from_chat(phone,'douyin',TARGET,'owner')
+                self.assertEqual(phone.tap.call_count,3)
+            phone.key.assert_not_called()
+
+    @patch('phoneflow.social_private_once.inbox_rows')
+    @patch('phoneflow.social_private_once.observed_rows')
+    @patch('phoneflow.adapters.social_identity.require_ready')
+    def test_late_followups_stay_with_the_confirmed_reply(self,ready,observed,inbox):
+        item=once.Contact('douyin','device1','rev1','own','peer',TARGET,'lab')
+        phone=Mock();phone.hid=None;phone.layout.return_value=E.Element('hierarchy')
+        field=E.Element('node',{'text':'','focused':'false'})
+        src=[dict(actor='customer',kind='text',text='hello')]
+        outgoing=dict(actor='operator',kind='text',text='sent')
+        observed.return_value=(src+[outgoing]+src*2,field)
+        callback=Mock(return_value=True)
+        args=dict(confirmed_text='sent',confirmed_source=once.media.signature(src),followup=callback)
+        once.go_inbox(phone,item,**args)
+        callback.assert_called_once_with(2);phone.key.assert_not_called()
+        callback.reset_mock();outgoing['text']='another message'
+        once.go_inbox(phone,item,**args)
+        callback.assert_not_called();phone.key.assert_called_once_with('BACK')
+
     @patch('phoneflow.social_private_once.inbox_rows')
     @patch('phoneflow.social_private_once.observed_rows')
     @patch('phoneflow.adapters.social_identity.require_ready')

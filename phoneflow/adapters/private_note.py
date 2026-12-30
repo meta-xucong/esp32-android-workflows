@@ -33,6 +33,9 @@ def send_point(tree,package,*,recipient,text):
 def prepare(phone,package,*,recipient,text):
     _validate(recipient,text)
     phone.require_focus(package)
+    from ..device.hid_control import controller
+    control=controller(phone)
+    if control:control.target(package)
     send_point(phone.layout(),package,recipient=recipient,text=text)
     def dispatch():
         phone.require_focus(package)

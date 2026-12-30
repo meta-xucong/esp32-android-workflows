@@ -116,6 +116,19 @@ def final_point(row,package):
     return centre(node)
 
 
+def private_video_point(tree,package,recipient):
+    """A reply can use only an unambiguous recent contact, never a fuzzy search."""
+    field=picker(tree,package,"douyin")
+    if field.get("text") not in ("","搜索") or field.get("focused")=="true":
+        raise TargetUnavailable
+    row=recipient_row(tree,package,"douyin",recipient)
+    name=unique(n for n in tree.iter("node") if n.get("package")==package
+                and label(n)==recipient and len(bounds(n))==4)
+    if name not in row.iter("node") or name.get("resource-id","").split("/")[-1]!="title":
+        raise TargetUnavailable
+    return final_point(row,package)
+
+
 def xhs_inline_fields(tree,package,name,note=None):
     w,h=size(tree)
     nodes=[n for n in tree.iter("node") if n.get("package")==package and len(bounds(n))==4]
@@ -177,6 +190,30 @@ class Forward:
 
     def registry(self):
         return {self.platform+".forward":Action(self.prepare,device=True,publish=True)}
+
+    def prepare_current_video(self,target,recipient,tree):
+        """An already reviewed Douyin video. Only the host can commit the returned tap."""
+        from ..share_probe import verify,reveal_panel
+        from .douyin_interactions import check_target
+        check_target(target)
+        if (self.platform!="douyin" or target.get("kind")!="video" or not valid_recipient(recipient)
+                or target.get("detail_title") not in (None,target["title"])):
+            raise TargetUnavailable
+        detail=verify(self.app,self.platform,target,tree)
+        panel=reveal_panel(self.phone,self.platform,detail)
+        self.phone.tap(*option(panel,self.package,"私信"))
+        self.phone.pause(.75)
+        # Never keep a point across the host's authorization boundary. The
+        # sheet can reorder recent contacts while the host reserves a send.
+        used=False
+        def dispatch():
+            nonlocal used
+            if used:raise TargetUnavailable
+            used=True
+            self.phone.require_focus(self.package)
+            point=private_video_point(self.phone.layout(),self.package,recipient)
+            self.phone.tap(*point)
+        return dispatch
 
     def prepare(self,ctx,*,target,recipient,note=None):
         from ..share_probe import open_panel

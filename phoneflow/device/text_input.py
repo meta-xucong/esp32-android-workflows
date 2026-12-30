@@ -52,9 +52,21 @@ def prepare_text(phone, package, value, *, local_test=False, focused=False):
     if (not isinstance(value, str) or not value.strip()
             or not value.replace("\u3000", " ").isprintable()):
         raise ValueError("Unsupported Android input text")
+    from .hid_control import controller
+    hid = controller(phone)
+    if hid is not None:
+        return hid.prepare_text(value, package)
     if value.isascii() and not local_test and not focused:
         if "%s" in value:
             raise ValueError("Reserved Android space escape")
         return lambda: phone.text(value)
     payload = helper_input(package) + value.encode("utf-8") + b"\n"
     return lambda: phone.write_editor(payload, local_test=local_test)
+
+
+def write_in_editor(phone, writer, field):
+    """Reuse an adapter's exact empty-field evidence without changing legacy writers."""
+    from .hid_control import controller
+    if controller(phone) is not None:
+        return writer(verified_field=field)
+    return writer()

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
-from .device.commands import BudgetExpired, Control, DeviceOffline, StopRequested, UserActionRequired
+from .device.commands import BudgetExpired, Control, DeviceOffline, StopRequested, UserActionRequired, HidUncertain
 from .device.queue import Foreground
 from . import pipeline
 from .storage import Outcome, Store
@@ -142,7 +142,7 @@ class Runner:
 
         try:
             result=action.execute(ctx,**args)
-        except (StopRequested,BudgetExpired,UserActionRequired,DeviceOffline):
+        except (StopRequested,BudgetExpired,UserActionRequired,DeviceOffline,HidUncertain):
             raise
         except Exception as exc:
             if (self.recover_screen and action.device and (action.retry_safe or action.publish)
@@ -168,6 +168,9 @@ class Runner:
                          or previous.status == "skipped" and not (derived and previous.error_code == "missing_input")
                          or previous.status == "completed" and not derived):
             return previous.output
+        if action.device:
+            # One identity for this item, including any in-step error handling.
+            self.control.device_step = object()
         if action.publish:
             return self.publish(step, action, scope, key)
         try:
@@ -217,6 +220,10 @@ class Runner:
                     self.control.metrics[phase] += (time.monotonic_ns() - started) // 1000
             except (StopRequested, BudgetExpired):
                 raise
+            except HidUncertain:
+                saved = self.results.get((step["id"], key))
+                return self.record(step, key, Outcome("unknown", attempt, saved.output if saved else None,
+                                                      "HidUncertain"))
             except UserActionRequired as exc:
                 if action.retry_safe:
                     saved = self.results.get((step["id"], key))

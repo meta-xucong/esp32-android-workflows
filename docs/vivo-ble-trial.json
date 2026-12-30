@@ -1,0 +1,314 @@
+{
+  "format": "phoneflow.ble.trial.summary.v1",
+  "source": "根据本次板端返回、vivo getevent 与匿名布局汇总整理，非原始串口日志。缺回执两项的序号依据同一窗口连续计数推定。",
+  "date_local": "2026-12-27",
+  "phone": "vivo S6",
+  "firmware_sha256": "2accf7fb2afb175ab2ed85d054b9811b6eb5caf8f78ffd87f6d22ea708267be9",
+  "windows": 1,
+  "device_event_node": "/dev/input/event6",
+  "neutral_counts": {
+    "hover_enter": 1,
+    "scroll": 1,
+    "key": 2
+  },
+  "guard": {
+    "during": "xhs",
+    "requested": "douyin",
+    "after_sequence": 13,
+    "launch": false,
+    "reason": "foreground_changed",
+    "reports_sent": 0
+  },
+  "batches": [
+    {
+      "app": "neutral",
+      "adb_launched_app": true,
+      "android_observed": [
+        {
+          "sequence": 1,
+          "action": "move",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 2,
+          "action": "f8",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 3,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": null
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": true,
+      "android_observed": [
+        {
+          "sequence": 4,
+          "action": "move",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 5,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 6,
+          "action": "tab",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 7,
+        "old_labels_gone": 0,
+        "new_labels": 3
+      }
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": true,
+      "android_observed": [
+        {
+          "sequence": 7,
+          "action": "move",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 8,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 9,
+          "action": "down",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 12,
+        "old_labels_gone": 2,
+        "new_labels": 6
+      }
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 10,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 12,
+        "old_labels_gone": 8,
+        "new_labels": 7
+      }
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 11,
+          "action": "page",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 0,
+        "new_labels": 0
+      }
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": true,
+      "android_observed": [
+        {
+          "sequence": 12,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 8,
+        "old_labels_gone": 4,
+        "new_labels": 2
+      }
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 13,
+          "action": "page",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 0,
+        "new_labels": 0
+      }
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 14,
+          "action": "tab",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 0,
+        "new_labels": 0,
+        "focus": "unobserved"
+      }
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 15,
+          "action": "down",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 0,
+        "new_labels": 0,
+        "focus": "unobserved"
+      }
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 16,
+          "action": "scroll",
+          "board_receipt": "unknown"
+        }
+      ],
+      "unissued": [
+        "scroll"
+      ],
+      "layout": null
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": true,
+      "android_observed": [
+        {
+          "sequence": 17,
+          "action": "tab",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 0,
+        "new_labels": 0,
+        "focus": "changed"
+      }
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 18,
+          "action": "down",
+          "board_receipt": "unknown"
+        }
+      ],
+      "layout": null
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 19,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 20,
+          "action": "scroll",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 1,
+        "old_labels_gone": 18,
+        "new_labels": 16,
+        "focus": "unchanged"
+      }
+    },
+    {
+      "app": "douyin",
+      "adb_launched_app": false,
+      "android_observed": [
+        {
+          "sequence": 21,
+          "action": "move",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 22,
+          "action": "tab",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 0,
+        "new_labels": 0,
+        "focus": "changed"
+      }
+    },
+    {
+      "app": "xhs",
+      "adb_launched_app": true,
+      "android_observed": [
+        {
+          "sequence": 23,
+          "action": "move",
+          "board_receipt": "accepted"
+        },
+        {
+          "sequence": 24,
+          "action": "tab",
+          "board_receipt": "accepted"
+        }
+      ],
+      "layout": {
+        "same_labels_moved_up": 0,
+        "old_labels_gone": 12,
+        "new_labels": 8,
+        "focus": "unobserved"
+      }
+    }
+  ],
+  "final": {
+    "board_count": 24,
+    "active_link": false,
+    "advertising": false,
+    "window_remaining_ms": 0,
+    "bond_retained": true,
+    "foreground": "neutral"
+  }
+}

@@ -43,11 +43,10 @@ def capture(raw,devices):
         if not binding["stable"] or settings["_lock_key"] in seen:
             raise RequestError("只能选择身份明确且互不重复的实体手机。")
         seen.add(settings["_lock_key"])
-        from .device.input_port import execution_mode, mode_generation
+        from .device.input_port import input_scope as control_scope
         targets.append({"alias":alias,"config":str(path.resolve()),"binding":binding,
                         "profiles":account_profiles(settings),
-                        "input":{"mode":execution_mode(settings["device"]),
-                                 "generation":mode_generation(settings["device"])}})
+                        "input":control_scope(settings)})
     return {"mode":mode,"targets":targets}
 
 
@@ -68,11 +67,8 @@ def stored(raw):
                 or any(not isinstance(v,str) for v in t["profiles"].values())):
             raise RequestError("手机应用账号配置不完整。")
         if "input" in t:
-            from .device.input_port import ADB_COMPAT, HARDWARE
-            scope=t["input"]
-            if (type(scope) is not dict or set(scope)!={"mode","generation"}
-                    or type(scope["mode"]) is not str or scope["mode"] not in {ADB_COMPAT,HARDWARE}
-                    or type(scope["generation"]) is not int or scope["generation"]<1):
+            from .device.input_port import valid_scope
+            if not valid_scope(t["input"]):
                 raise RequestError("手机控制模式绑定不完整。")
     selection({"mode":raw["mode"],"targets":[t["alias"] for t in rows]})
     if len({t["binding"]["device_id"] for t in rows})!=len(rows):
@@ -184,8 +180,8 @@ class Dispatch:
             try:
                 config=Path(target["config"])
                 current,_,_=live.binding(config,target["alias"])
-                from .device.input_port import execution_mode, mode_generation
-                scope={"mode":execution_mode(current["device"]),"generation":mode_generation(current["device"])}
+                from .device.input_port import input_scope as control_scope
+                scope=control_scope(current)
                 if (current["_binding"]!=target["binding"] or account_profiles(current)!=target["profiles"]
                         or target.get("input")!=scope):
                     self.update(i,status="not_started",reason="binding_changed");return

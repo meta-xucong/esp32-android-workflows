@@ -237,13 +237,13 @@ class Console:
         """Pure local metadata; one scope check per eligible platform, no device probe."""
         from .. import live,runtime
         from ..board_routing import account_profiles
-        from ..device.input_port import execution_mode,mode_generation
+        from ..device.input_port import input_scope as control_scope
         alias=snapshot.get("device")
         try:
             config=self.access.binding(alias,read_only=True)["config"]
             current,_,_=live.binding(config,alias)
             accounts=account_profiles(current)
-            scope={"mode":execution_mode(current["device"]),"generation":mode_generation(current["device"])}
+            scope=control_scope(current)
         except (OSError,ValueError,KeyError,RequestError,live.DeviceNotConfigured,runtime.DeviceMismatch):
             return False,{}
         def ready(apps=None):
@@ -301,8 +301,8 @@ class Console:
         # Access.ready can finish before the worker thread starts; a config
         # edit in that gap must not be silently adopted by this task.
         from ..board_routing import account_profiles
-        from ..device.input_port import execution_mode, mode_generation
-        scope={"mode":execution_mode(settings["device"]),"generation":mode_generation(settings["device"])}
+        from ..device.input_port import input_scope as control_scope
+        scope=control_scope(settings)
         accounts=account_profiles(settings)
         rid = uuid4().hex
         return self._enqueue(rid, alias, lambda identity: entry.launch(
@@ -342,13 +342,13 @@ class Console:
         if resume_ok or repair_ok:
             from .. import live, runtime
             from ..board_routing import account_profiles
-            from ..device.input_port import execution_mode, mode_generation
+            from ..device.input_port import input_scope as control_scope
             target=(text(body.get("platform"),20),text(body.get("ref"),512)) if repair_ok else None
             if target and target[0] not in {"xhs","douyin"}:raise RequestError("请选择原作品所在的平台。")
             try:
                 current,_,_=live.binding(binding["config"],alias)
                 accounts=account_profiles(current)
-                scope={"mode":execution_mode(current["device"]),"generation":mode_generation(current["device"])}
+                scope=control_scope(current)
                 with open_store(self.work) as store:
                     runtime.check_history_chain(store,snapshot,current["_binding"],accounts,scope,alias,{target[0]} if target else None)
             except (OSError,ValueError,KeyError,live.DeviceNotConfigured,runtime.DeviceMismatch):

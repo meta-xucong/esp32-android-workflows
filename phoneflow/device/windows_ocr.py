@@ -126,7 +126,7 @@ def recovery_jpeg(png,timeout,cap=80000):
     return asyncio.run(run())
 
 
-def region_jpeg(w,h,data,rect,timeout,cap=60000,*,detailed=False):
+def region_jpeg(w,h,data,rect,timeout,cap=60000,*,detailed=False,compact=False):
     """Encode only a selected rectangle of in-memory BGRA pixels, not the screen."""
     left,top,right,bottom=rect
     if not (0<=left<right<=w<=3600 and 0<=top<bottom<=h<=3600 and len(data)==w*h*4):
@@ -136,6 +136,12 @@ def region_jpeg(w,h,data,rect,timeout,cap=60000,*,detailed=False):
         from winrt.windows.storage.streams import DataReader,InMemoryRandomAccessStream
         rw,rh=right-left,bottom-top
         dimensions=((1080,2200),(960,1800),(800,1500),(640,1200),(640,900),(480,900),(360,900)) if detailed else ((640,900),(480,900),(360,900))
+        if compact:
+            from winrt.windows.graphics.imaging import BitmapPropertySet,BitmapTypedValue
+            from winrt.windows.foundation import PropertyType,PropertyValue
+            options=BitmapPropertySet()
+            options.insert("ImageQuality",BitmapTypedValue(PropertyValue.create_single(.65),PropertyType.SINGLE))
+            dimensions=((448,920),(368,800),(304,680),(256,560),(208,480),(160,360))
         for bound,height in dimensions:
             scale=min(1,bound/rw,height/rh)
             dx,dy=max(1,int(rw*scale)),max(1,int(rh*scale))
@@ -147,7 +153,7 @@ def region_jpeg(w,h,data,rect,timeout,cap=60000,*,detailed=False):
                 for x in xs:
                     result[at:at+4]=data[row+x*4:row+x*4+4];at+=4
             with closing(InMemoryRandomAccessStream()) as out:
-                encoder=await BitmapEncoder.create_async(BitmapEncoder.jpeg_encoder_id,out)
+                encoder=await BitmapEncoder.create_async(BitmapEncoder.jpeg_encoder_id,out,*([options] if compact else []))
                 encoder.set_pixel_data(BitmapPixelFormat.BGRA8,BitmapAlphaMode.IGNORE,dx,dy,96,96,result)
                 await encoder.flush_async()
                 if out.size<=cap:

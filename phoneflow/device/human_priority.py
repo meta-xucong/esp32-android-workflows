@@ -1,4 +1,5 @@
 """M51 physical activity arbitration; never retain coordinates, keys or screen content."""
+import os
 import re
 import sqlite3
 import subprocess
@@ -151,16 +152,36 @@ def classify(component,package,*,during=False):
     return "human"
 
 
+def launcher_surface(phone,component):
+    """An OEM HOME is admitted only on its exact resolved activity."""
+    if not component:return False
+    if component in OEM_HOME_COMPONENTS:return True
+    if component[0] in APPS.values() or component[0] in CHOOSERS:return False
+    if getattr(phone,"_hid_modal_hint",False) or re.search(
+            r"camera|payment|wallet|login|password|settings|editor|permission",component[1],re.I):
+        return False
+    from .hid_launcher import canonical,home
+    return canonical(component)==home(phone)
+
+
 def foreground_guard(phone,state,package,*,admit=False):
     state.guard()
     # Only read the foreground component, not the contents of an unrelated app.
-    raw=phone.shell("sh","-c",FOCUS_QUERY)
-    component=focus(raw)
-    if component is None:
-        from .foreground_focus import ambiguous_virtual_focus
-        verified=ambiguous_virtual_focus(phone,raw)
-        if verified is not None:component=tuple(x.decode("ascii") for x in verified[1:])
+    from .hid_control import controller
+    if controller(phone) is not None:
+        from .ble_observation import foreground
+        component=foreground(phone)
+    else:
+        raw=phone.shell("sh","-c",FOCUS_QUERY)
+        component=focus(raw)
+        if component is None:
+            from .foreground_focus import ambiguous_virtual_focus
+            verified=ambiguous_virtual_focus(phone,raw)
+            if verified is not None:component=tuple(x.decode("ascii") for x in verified[1:])
     result=classify(component,package,during=not admit)
+    if (result=="human" and controller(phone) and component and component[0]!=package
+            and launcher_surface(phone,component)):
+        result="launcher"
     if result=="unknown":
         state.observe_foreground();state.guard()
     if result not in ("target","launcher","chooser"):
@@ -178,12 +199,15 @@ def foreground_guard(phone,state,package,*,admit=False):
         state.confirm_handoff()
 
 
-def initial_touch_guard(phone,state):
+def initial_touch_guard(phone,state,*,native=None):
     state.guard()
+    if getattr(phone,"cast_only",False) is True:
+        return phone.guard_call()
     # No workflow gesture should be in flight when acquiring the phone.
     # The aggregate bit catches a held finger if evdev started mid-contact.
     try:
-        native=phone.shell("sh","-c","dumpsys input | grep -m1 'TouchStates:'")
+        if native is None:
+            native=phone.shell("sh","-c","dumpsys input | grep -m1 'TouchStates:'")
         if b"TouchStates:" in native and b"<no displays touched>" not in native:
             state.pause_foreground();raise PhoneOwnerActive
     except CommandError:
@@ -205,12 +229,18 @@ def admission(phone,state,package):
 
 
 def transport_prefix(phone):
+    from .adb_observation import bound
+    if os.environ.get("PHONEFLOW_CAST_ONLY")=="1":
+        return None
     tr=phone.transport
     if not isinstance(tr,Process):tr=getattr(tr,"transport",None)
     # Only the native process transport can open a parallel evdev stream;
     # fixture/intercepted transports deliberately have no OS side effects.
     run=getattr(tr,"run",None)
-    return tr.prefix if isinstance(tr,Process) and getattr(getattr(run,"__func__",None),"__module__",None)==Process.__module__ else None
+    if (isinstance(tr,Process) and bound(tr.prefix)
+            and getattr(getattr(run,"__func__",None),"__module__",None)==Process.__module__):
+        return tr.prefix
+    return None
 
 
 class Observer:
@@ -285,6 +315,22 @@ def observe(phone,key,*,package=None,background=False):
     """Attach an owner guard to the shared Android path for this task."""
     # Synthetic transports and fixtures must never spawn OS observation.
     from .android import Android
+    if isinstance(phone,Android) and getattr(phone,"cast_only",False) is True:
+        if phone.owner_state is not None:
+            yield phone.owner_state
+            return
+        try:state=State(key)
+        except (sqlite3.Error,OSError):raise PhoneOwnerObserve from None
+        phone.owner_state=state
+        phone.owner_stamp=state.stamp()
+        phone.owner_first=True
+        phone.owner_package=package if background else None
+        phone._touch=None
+        try:yield state
+        finally:
+            phone.owner_state=phone.owner_package=phone.owner_stamp=phone._touch=None
+            phone.owner_first=False
+        return
     if not isinstance(phone,Android) or not isinstance(phone.transport,Process) and not hasattr(phone.transport,"usb_serial"):
         yield None;return
     if isinstance(phone.transport,Process) and not transport_prefix(phone):
@@ -310,6 +356,9 @@ def observe(phone,key,*,package=None,background=False):
     phone.owner_package=package if background else None
     try:yield state
     finally:
+        if getattr(phone,"_hid_reader",None) is not None:
+            phone._hid_reader.close()
+            phone._hid_reader=None
         phone.owner_state=None;phone.owner_package=None;phone.owner_first=False;phone.owner_stamp=None
         observer.close()
 
@@ -323,11 +372,17 @@ class PlanObservers:
     def sync(self,sch,plans):
         wanted={}
         for plan in plans:
-            if not plan.get("enabled") or plan.get("kind") not in {"wechat","mobile_agent"}:continue
+            if not plan.get("enabled") or plan.get("kind") not in {"wechat","mobile_agent","public_review"}:continue
             try:
                 spec=sch.spec(plan["id"])
                 # A stale plan may not observe a replacement phone.
-                if spec.get("kind")=="mobile_agent":
+                if spec.get("kind")=="public_review":
+                    from ..assistant.public_plan import unchanged
+                    from .. import live
+                    unchanged(sch.work,spec)
+                    settings,serial,service=live.binding(Path(spec["config"]),spec["device"])
+                    if settings["_binding"]!=spec["binding"] or settings["_lock_key"]!=spec["physical_key"]:continue
+                elif spec.get("kind")=="mobile_agent":
                     from ..assistant import mobile_agent
                     from .. import live
                     frozen=mobile_agent.unchanged(sch.work,spec)
@@ -337,7 +392,8 @@ class PlanObservers:
                     if not spec.get("customer_service"):continue
                     from ..assistant import wechat_watch
                     settings,serial,service=wechat_watch.unchanged(sch.work,spec)
-                wanted[settings["_lock_key"]]=(settings,serial,service)
+                if settings.get("device",{}).get("driver")=="adb" and os.environ.get("PHONEFLOW_CAST_ONLY")!="1":
+                    wanted[settings["_lock_key"]]=(settings,serial,service)
             except (OSError,KeyError,ValueError,RuntimeError):continue
             except Exception:continue
         for key in list(self.items):

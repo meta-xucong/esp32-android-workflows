@@ -2,7 +2,7 @@
 
 import re
 
-from ..device.text_input import prepare_text
+from ..device.text_input import prepare_text, write_in_editor
 from ..device.views import centre, label, size
 from ..publishing import TargetUnavailable, unique, comment_addressable
 from ..runner import Action
@@ -65,6 +65,7 @@ def open_editor(phone, package, hints, point, *, reply=False, name=None):
             raise TargetUnavailable
     elif hint not in hints:
         raise TargetUnavailable
+    return editor
 
 
 class Composer:
@@ -94,8 +95,8 @@ class Composer:
         write = prepare_text(self.phone, self.package, text)
         self.app.address_post(target)
         point, name = self.app.comment_entry(target, reply)
-        open_editor(self.phone, self.package, self.hints, point, reply=reply is not None, name=name)
-        write()
+        field = open_editor(self.phone, self.package, self.hints, point, reply=reply is not None, name=name)
+        write_in_editor(self.phone, write, field)
         self.phone.pause(.42)
         send_point(self.phone.layout(), self.package, text)
         def dispatch():

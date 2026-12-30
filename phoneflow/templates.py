@@ -151,8 +151,15 @@ def device_catalog(configs):
         try:
             obj=tomllib.loads(path.read_text(encoding="utf-8"))
             dev=obj.get("device",{})
-            if not isinstance(dev,dict) or dev.get("driver")!="adb":
-                raise ValueError("需要有效的 ADB 手机配置")
+            if not isinstance(dev,dict) or dev.get("driver") not in ("adb","cast"):
+                raise ValueError("需要有效的手机配置")
+            if dev["driver"]=="cast":
+                from .device.cast_transport import validate
+                try:validate(obj)
+                except (KeyError,TypeError,AttributeError,ValueError):
+                    raise ValueError("本地投屏和蓝牙绑定不完整") from None
+            elif "cast_pin" in dev or "cast_host" in dev:
+                raise ValueError("请先恢复完整的原手机配置")
             mode=execution_mode(dev)
             generation=mode_generation(dev)
             alias=dev.get("alias"); serial=dev.get("serial")
@@ -178,6 +185,12 @@ def device_catalog(configs):
             legacy=bool(re.search(r":\d+$",serial) and not service)
             transport="wireless" if service else "legacy_tcp" if legacy else "usb"
             claims={("alias",alias.casefold()),("identity",identity["device_id"]),("route",serial),("lock",lock)}
+            if dev["driver"]=="cast":
+                transport="cast"
+                claims.add(("cast",dev["cast_pin"]))
+            radio=obj.get("ble_navigation")
+            if isinstance(radio,dict) and isinstance(radio.get("peer"),str):
+                claims.add(("hid_peer",radio["peer"]))
             physical=dev.get("usb_serial") or (serial if not service and not legacy else None)
             if physical:claims.add(("physical",physical))
             if service:
@@ -185,7 +198,7 @@ def device_catalog(configs):
                 if match:=re.fullmatch(r"adb-([A-Za-z0-9]+)-[A-Za-z0-9]+",service):
                     claims.add(("physical",match[1]))
             candidates.append((path,alias,profiles,{"alias":alias,"label":label,"profiles":profiles,
-                    "transport":transport,"input_mode":mode,"input_generation":generation,"hardware_ready":False,"hardware_capabilities":hardware_status()["capabilities"] if mode=="hardware" else {},
+                    "transport":transport,"esp32_configured":isinstance(radio,dict),"input_mode":mode,"input_generation":generation,"hardware_ready":False,"hardware_capabilities":hardware_status()["capabilities"] if mode=="hardware" else {},
                     "hardware_lab":lab_progress() if mode=="hardware" else None,"defaults":overrides,"reply_profile":reply_profile,"identity":identity},claims))
         except FileNotFoundError:
             problem(path,"配置文件不存在")

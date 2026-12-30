@@ -28,6 +28,18 @@ reports/
 !console/public/mark.png
 !console/public/backdrop.png
 !docs/m17/target.png
+!docs/m47-unified-ai/ui-evidence/02-home-selected.png
+!docs/m47-unified-ai/ui-evidence/04-settings.png
+!docs/m47-unified-ai/ui-evidence/05b-device-b.png
+!docs/m47-unified-ai/ui-evidence/06-ai-saved.png
+!docs/m47-unified-ai/ui-evidence/07-stale-conflict.png
+!docs/m47-unified-ai/ui-evidence/08-offline.png
+!docs/m47-unified-ai/ui-evidence/before-ai.png
+!docs/m48-spectrum/ui-evidence/02-home-selected.png
+!docs/m48-spectrum/ui-evidence/02a-spectrum-desktop.png
+!docs/m48-spectrum/ui-evidence/02b-spectrum-light.png
+!docs/m48-spectrum/ui-evidence/05b-device-b.png
+!docs/m49-wechat-service/ui-evidence/auto-mobile.png
 *.jpg
 !docs/m17/review-1.jpg
 !docs/m17/desktop.jpg
@@ -106,3 +118,15 @@ node_modules/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Android build resources only. Device hierarchy dumps stay private.
+!/android/bench-ble-scan/AndroidManifest.xml
+!/android/bench-neutral-uid/AndroidManifest.xml
+!/android/bench-neutral/AndroidManifest.xml
+!/android/cast/AndroidManifest.xml
+!/android/cast/res/values/strings.xml
+!/android/cast/res/xml/reader.xml
+!/android/hid-calibration/AndroidManifest.xml
+!/android/hid-calibration/res/values/strings.xml
+!/android/hid-ime/AndroidManifest.xml
+!/android/hid-ime/res/xml/input_method.xml

@@ -20,6 +20,63 @@ def parse_args(argv, *, channel="cli"):
     commands = parser.add_subparsers(dest="command", required=True)
     from .assistant import api
     api.register(commands)
+    cast=commands.add_parser("cast",allow_abbrev=False,help="只用局域网读屏和 ESP32 键鼠")
+    cast.add_argument("operation",choices=("boards","prepare","pair","status","address","adapt","setup"))
+    cast.add_argument("--device")
+    cast.add_argument("--board-port")
+    cast.add_argument("--work-dir",type=Path,default=Path("."))
+    review = commands.add_parser("public-review",allow_abbrev=False,
+                                 help="AI public research and local drafts only")
+    review.add_argument("--configured",action="store_true",required=True)
+    review.add_argument("--device",required=True)
+    review.add_argument("--app",choices=("xhs","douyin"),required=True)
+    review.add_argument("--work-dir",type=Path,default=Path("."))
+    operation=review.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--goal")
+    operation.add_argument("--resume",action="store_true")
+    operation.add_argument("--stop",action="store_true")
+    operation.add_argument("--status",action="store_true")
+    operation.add_argument("--enable-plan",action="store_true")
+    operation.add_argument("--cancel-plan",action="store_true")
+    review.add_argument("--plan",action="store_true",help="保存或管理只拟稿的独立计划")
+    review.add_argument("--codex",action="store_true",help="使用本机已登录的 Codex 自动选择、阅读和拟稿")
+    review.add_argument("--interval-minutes",type=int,default=15)
+    review.add_argument("--runs",type=int,default=8)
+    review.add_argument("--days",type=int,default=1)
+    review.add_argument("--posts",type=int,default=1,help="Maximum works per round")
+    review.add_argument("--comments",type=int,default=100,help="Maximum unique comments per work")
+    review.add_argument("--rounds",type=int)
+    review.add_argument("--result-pages",type=int,default=1)
+    review.add_argument("--keyword",default="")
+    review.add_argument("--pages",type=int,default=2)
+    review.add_argument("--drafts",type=int,default=2)
+    review.add_argument("--seconds",type=int,default=720)
+    hardware = commands.add_parser("ble-device",allow_abbrev=False,
+                                   help="Manage an enrolled ESP32 keyboard and mouse")
+    hardware.add_argument("--configured",action="store_true",required=True)
+    hardware.add_argument("--device",required=True)
+    hardware.add_argument("--work-dir",type=Path,default=Path("."))
+    hardware.add_argument("operation",choices=("calibrate","chinese-on","chinese-off","reconnect","switch","wake",
+                                                "discover","adapt","benchmark","fleet","pair","standby","online","disconnect"))
+    hardware.add_argument("--model",help="新机接入时按在线的手机型号筛选，仍须唯一匹配")
+    hardware.add_argument("--board-port",help="有多块板时选择已配对的 ESP32 串口")
+    nav = commands.add_parser("ble-navigate", allow_abbrev=False,
+                              help="Browse with a paired ESP32 BLE keyboard and mouse")
+    nav.add_argument("--configured", action="store_true", required=True)
+    nav.add_argument("--device", required=True)
+    nav.add_argument("--app", choices=("xhs", "douyin"), required=True)
+    nav.add_argument("--launch", action="store_true", help="由 ESP32 蓝牙键鼠打开指定应用")
+    nav.add_argument("--diagnose", action="store_true", help="Observe the bound BLE input and layout")
+    nav.add_argument("--codex",action="store_true",help="遇到意外时由本机 Codex 看图决策")
+    nav.add_argument("--visual-watch", action="store_true",
+                     help="Let the authorized vision model observe each public browsing batch")
+    nav.add_argument("--work-dir", type=Path, default=Path("."))
+    nav.add_argument("--resume", action="store_true", help="Continue only unissued actions for this device/app")
+    popup = nav.add_mutually_exclusive_group()
+    popup.add_argument("--inspect-popup", action="store_true", help="Read an isolated optional app dialog")
+    popup.add_argument("--dismiss-popup", metavar="LABEL", help="Choose a previously offered dismiss option")
+    nav.add_argument("--scene", help="Short-lived dialog reference for --dismiss-popup")
+    nav.add_argument("motions", nargs="*", metavar="motion")
     enroll = commands.add_parser("publisher-scope", help="Pin a local publishing directory without device I/O")
     migrate = commands.add_parser("bind-legacy", help="Explicitly associate a legacy ADB read run")
     migrate.add_argument("run_id")
@@ -177,6 +234,18 @@ def parse_args(argv, *, channel="cli"):
 
 
 def dispatch(args):
+    if args.command=="cast":
+        from .assistant.cast_setup import command
+        return command(args)
+    if args.command=="public-review":
+        from .assistant.public_review import command
+        return command(args)
+    if args.command=="ble-device":
+        from .assistant.hid_setup import command
+        return command(args)
+    if args.command == "ble-navigate":
+        from .assistant.ble_navigation import command
+        return command(args)
     if args.command == "assistant":
         from .assistant import api
         return api.command(args)
@@ -305,6 +374,9 @@ def main(argv=None):
         result = {"status": "interrupted"}
     except Exception as exc:
         result = {"status": "failed", "error": type(exc).__name__}
+    if args.command=="cast" and args.operation=="setup":
+        if "error" in result:print("向导未完成，请检查投屏和手机配置。")
+        return exit_code(args.command,result)
     if getattr(args, "view", None) == "summary" and (args.command != "template" or args.operation == "run"):
         from .summary import compact
         result = compact(result)

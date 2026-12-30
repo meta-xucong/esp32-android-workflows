@@ -7,6 +7,67 @@ from ..device.views import bounds, centre, label, number, reference, size
 from .cards import excluded_card, identities
 
 
+def _paired_caption(text):
+    """A single full caption or two identical, space-separated copies."""
+    # Spaces inside identifiers or numbers can change meaning. Only drop
+    # layout spaces around CJK text, punctuation and before topic delimiters.
+    text=" ".join(text.split())
+    clean=re.sub(r"(?<=[\u3400-\u9fff，。？！]) | (?=[\u3400-\u9fff，。？！#])","",text)
+    mid=len(clean)//2
+    if mid>=24 and clean[:mid]==clean[mid:]:
+        # Do not fold ordinary repetitions inside a headline.
+        remaining=len(clean[:mid].replace(" ",""))
+        for part in text.split(" "):
+            remaining-=len(part)
+            if not remaining:return clean[:mid],True
+            if remaining<0:break
+    return clean,False
+
+
+def repeated_public_card(card,post):
+    """Read-only search recovery. Never used to address replies or interactions."""
+    date=post.get("published")
+    if (not re.fullmatch(r"\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?",date or "")
+            or date!=card.get("published") or not post.get("author_name")
+            or card.get("author_name")!=post["author_name"]):return False
+    for row in (card,post):
+        if row.get("platform")!="xhs" or not row.get("title"):return False
+        expected=identities("xhs",row["author_name"],row["title"],24)
+        if any(row.get(key)!=val for key,val in expected.items()):return False
+    first,twice=_paired_caption(post["title"])
+    second,again=_paired_caption(card["title"])
+    return (twice!=again and first==second and "#" in first
+            and post["legacy_ref"]==card["legacy_ref"])
+
+
+def result_sort(tree):
+    """Recognise the two mutually exclusive native search sort buttons, never a note."""
+    width,height=size(tree)
+    choices={}
+    for n in tree.iter("node"):
+        if (n.get("class","").split(".")[-1]!="Button" or n.get("clickable")!="true"
+                or n.get("enabled")!="true" or len(n)!=1 or len(n[0])!=1):continue
+        item=n[0][0]
+        name=label(item)
+        if (name not in ("综合","最新") or len(item) or not item.get("class","").endswith("TextView")
+                or item.get("selected") not in ("true","false")
+                or n[0].get("selected")!=item.get("selected")
+                or any(m.get("package")!="com.xingin.xhs" or m.get("visible-to-user")=="false"
+                       or len(bounds(m))!=4 or label(m) not in ("",name)
+                       or m is not n and m.get("clickable")=="true" for m in (n,n[0],item))):continue
+        l,t,r,b=bounds(n)
+        x,y=centre(item)
+        if not (0<=l<x<r<width*.48 and height*.1<t<y<b<=height*.82
+                and width*.08<=r-l<=width*.22 and height*.03<=b-t<=height*.1):continue
+        if name in choices:return
+        choices[name]=(item.get("selected")=="true",bounds(n))
+    if set(choices)!={"综合","最新"}:return
+    a,(_,top,right,bottom)=choices["综合"]
+    b,(left,y,_,end)=choices["最新"]
+    if a==b or not 0<=left-right<.08*width or max(abs(top-y),abs(bottom-end))>.01*height:return
+    return ("综合" if a else "最新"),{key:box for key,(_,box) in choices.items()}
+
+
 class XhsVerificationRequired(UserActionRequired):
     """Only the owner can complete the verification shown in the app."""
 
@@ -23,6 +84,25 @@ def check_prompt(root):
         x, y = centre(node)
         if .4 * width < x < .6 * width and 0 < y < .13 * height:
             raise XhsVerificationRequired
+
+
+def _avatar_author(container, fields, left, width):
+    """Some cards expose a clickable avatar and non-clickable author/date rows."""
+    avatars=[n for n in container.iter("node") if n.get("clickable")=="true"
+             and n.get("class","").endswith("ImageView") and len(bounds(n))==4
+             and centre(n)[0]<left+width*.25]
+    if len(avatars)!=1:
+        return None
+    _,top,right,bottom=bounds(avatars[0])
+    candidates=[]
+    for index,field in enumerate(fields):
+        if not index or len(bounds(field))!=4 or len(bounds(fields[index-1]))!=4:
+            continue
+        x,y,_,b=bounds(field)
+        if (right<=x<left+width*.52 and y<(top+bottom)//2<=b+(bottom-top)*.2
+                and b>=top and bounds(fields[index-1])[3]<=y):
+            candidates.append(index)
+    return candidates[0] if len(candidates)==1 else None
 
 
 CARD_DATE = re.compile(r"(?:(?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2}日?|\d+(?:小时|天|分钟)前|昨天|今天|刚刚|前天)")
@@ -50,7 +130,11 @@ def avatar_card_fields(node, fields):
     if (len(profile) != 2 or reaction.get("clickable") != "true" or len(reaction_children) != 2
             or reaction_children[0].get("class") != "android.widget.ImageView"
             or reaction_children[1].get("class") != "android.widget.TextView"
-            or number(label(reaction_children[1])) is None):
+            # A bare like label occupies the counter slot when no number
+            # is displayed. Keep it unknown, never infer a zero or an author.
+            or (number(label(reaction_children[1])) is None and
+                (label(reaction_children[1])!="赞" or reaction_children[1].get("clickable")=="true"
+                 or any(n.get("package")!=node.get("package") for n in reaction_children)))):
         return None
     avatar, meta = profile
     names = meta.findall("node")
@@ -92,6 +176,15 @@ def cards(root, *, counters=None):
         fields = [n for n in node.iter("node") if n.get("text", "").strip()]
         author_index = next((i for i, n in enumerate(fields)
                              if n.get("clickable") == "true"), None)
+        separated = len(node)==3 and node[1].get("class")=="android.widget.TextView"
+        if (separated and author_index is not None and len(node[2])==2
+                and fields[author_index] in node[2][1].iter("node")
+                and any(n.get("class")=="android.widget.ImageView" and n.get("clickable")=="true"
+                        for n in node[2][0].iter("node"))):
+            # A clickable counter belongs to the reaction control, not the author.
+            continue
+        if author_index is None and not separated:
+            author_index = _avatar_author(node,fields,x,right-x)
         if not author_index:
             variant = avatar_card_fields(node, fields)
             if variant is None:

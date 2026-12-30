@@ -1,8 +1,9 @@
 """Bounded exception-only visual recovery. Never owns a business dispatch."""
 import base64
+from contextlib import nullcontext
 import time
 from ..device.android import LayoutUnavailable
-from ..device.commands import BudgetExpired,StopRequested,UserActionRequired,DeviceOffline
+from ..device.commands import BudgetExpired,StopRequested,UserActionRequired,DeviceOffline,HidUncertain,CommandTimeout
 from ..device.views import bounds,label
 from ..publishing import TargetUnavailable
 from ..adapters.forward import option
@@ -13,7 +14,13 @@ LATER={"稍后再说","以后再说","暂不更新","暂不升级","下次再说
 UPGRADE={"免流量升级","立即安装","稍后再说"}
 NOTICE={"允许通知","打开推送通知","及时收到你更多感兴趣的内容","取消","确认"}
 NOTICE_PRIVATE={"允许通知","打开推送通知","及时收到你的私信消息","取消","确认"}
-INTERRUPT=(StopRequested,BudgetExpired,UserActionRequired,DeviceOffline)
+INTERRUPT=(StopRequested,BudgetExpired,UserActionRequired,DeviceOffline,HidUncertain)
+PUBLIC_READS={"douyin.browse","douyin.read_feed","douyin.search","douyin.comments",
+              "douyin.review","douyin.interests","douyin.author","douyin.creator",
+              "douyin.feed","douyin.read_list","xhs.feed","xhs.read_list",
+              "xhs.search","xhs.comments","xhs.review","xhs.author"}
+PUBLIC_PREPARATIONS={"douyin.prepare_comment","douyin.prepare_reply","douyin.comment","douyin.reply",
+                     "douyin.like","douyin.favorite","xhs.comment","xhs.reply","xhs.like"}
 
 
 def view_words(tree,package):
@@ -131,7 +138,36 @@ class ScreenRecovery:
 
     def _tree(self):
         try:return self.phone.layout(timeout=6)
-        except LayoutUnavailable:return None
+        except (LayoutUnavailable,CommandTimeout):return None
+
+    def _yielding(self,provider):
+        p=self.phone
+        class Yield:
+            def complete(_,message,until):
+                self.guard()
+                p.control.metrics["screen_ai_requests"]+=1
+                if self.foreground:self.foreground.release()
+                try:return provider.complete(message,until)
+                finally:
+                    if self.foreground:self.foreground.acquire(p.control)
+                    self.guard()
+        return Yield()
+
+    def _physical_visual(self,action,*,position=None):
+        from . import visual_interruptions as vision
+        from ..adapters.hid_navigation import RELOCATE
+        if action not in PUBLIC_READS|PUBLIC_PREPARATIONS or self.phone.control.remaining()<12:return False
+        self.attempted.add(action)
+        p=self.phone
+        provider=self.provider or vision.configured(self.work,p.control.stop)
+        toolbar=RELOCATE.get()==("request",action)
+        result=vision.review(lambda:nullcontext(p),action.split(".")[0],self._yielding(provider),
+            operation=action,trigger=position or ("target_unavailable" if toolbar else "unexpected_view"),stop=p.control.stop,
+            deadline=time.monotonic()+min(120,p.control.remaining()-3))
+        if result.get("navigation")!="continue":return False
+        if toolbar and result.get("relocate"):RELOCATE.set(tuple(action.split(".")))
+        p.control.metrics["screen_ai_recoveries"]+=1
+        return True
 
     def _keyboard(self,action,package):
         # Only the normal IME dismiss gesture. No typing, clearing, or
@@ -148,6 +184,54 @@ class ScreenRecovery:
         phone.key("BACK");phone.pause(.45)
         if component(package)!=before or visible() is not False:return False
         phone.control.metrics["screen_keyboard_recoveries"]+=1
+        return True
+
+    def _physical_dialog(self,action,package,scene):
+        """M52 uses the same scoped choices in native tasks and BLE browsing."""
+        from . import ble_interruptions as popup
+        from ..device.ble_navigation import LinkError
+        p=self.phone
+        # Two different interruptions may occur in one continuous feed.
+        # Keep the run budget and do not repeatedly operate the same dialog.
+        key=(action,scene.geometry)
+        if key in self.attempted:return False
+        self.attempted.add(key)
+        component=p.focused_component(package)
+        def verify():
+            self.guard()
+            p.control.remaining()
+            if p.focused_component(package)!=component:
+                raise LinkError("dialog_changed")
+
+        def observation(current):
+            return {"status":"ok","observation":current.evidence(),"scene":current}
+
+        def request(*,choice=None,ticket=None):
+            verify()
+            if choice is not None:
+                return popup.activate(p,package,ticket,choice,guard=verify)
+            current=popup.inspect(p,package)
+            if current is None:
+                return {"status":"unavailable","reason":"no_optional_dialog"}
+            return observation(current)
+
+        if p.control.remaining()<12:return False
+        provider=self.provider
+        if provider is None:
+            config=model.load_settings(self.work)
+            model.require_social_private(config)
+            provider=model.create_provider(self.work,config,active=lambda:not p.control.stop.is_set())
+
+        try:
+            result=popup.decide(action.split(".")[0],self._yielding(provider),request,observation(scene),operation=action,
+                                deadline=time.monotonic()+min(120,p.control.remaining()-3),stop=p.control.stop)
+        except LinkError as exc:
+            # A labelled close button can still be unreachable by keyboard.
+            # No SPACE was issued on either path. Never retry an unknown press.
+            if str(exc) not in ("no_safe_focus","focus_ambiguous"):raise
+            return self._physical_visual(action)
+        if result.get("navigation")!="dismiss_requested":return False
+        p.control.metrics["screen_ai_recoveries"]+=1
         return True
 
     def _agent_recover(self,action,package,tree,provider,deadline):
@@ -207,14 +291,6 @@ class ScreenRecovery:
             # loading screen resolved on its own without any click.
             verify();current[0]=self._tree()
             return {"status":"ok","navigation":"retry_original_read"}
-        class Yield:
-            def complete(_,request,until):
-                self.guard();p.control.metrics["screen_ai_requests"]+=1
-                if self.foreground:self.foreground.release()
-                try:return provider.complete(request,until)
-                finally:
-                    if self.foreground:self.foreground.acquire(p.control)
-                    self.guard()
         app=action.split(".",1)[0]
         tools=[orchestrator.Tool("ui.observe","Re-read the current authorized app screen", "read",(),observe,retry_safe=True),
                orchestrator.Tool("ui.inspect","Request visual evidence only if labels are unclear; no action","read",(),inspect),
@@ -224,7 +300,7 @@ class ScreenRecovery:
         if self.private_dialog and action in {"wechat.inbox_scan","wechat.inbox_context","douyin.private_inbox","xhs.private_inbox"}:
             tools.append(orchestrator.Tool("ui.retry_original","Retry the SAME original authorized native read once, after observing a transient interruption clear. No arbitrary UI or send.","navigation",(),retry_original,terminal=True))
         host=orchestrator.Commander(task_id=uuid4().hex,epoch=0,goal="Recover the interrupted authorized operation "+action+". Choose observation if uncertain; never modify accounts, approve updates, enter text, or act outside this app.",
-            platform=app,tools=tools,provider=Yield(),active=lambda:not p.control.stop.is_set(),deadline=deadline,max_decisions=3,
+            platform=app,tools=tools,provider=self._yielding(provider),active=lambda:not p.control.stop.is_set(),deadline=deadline,max_decisions=3,
             private=True,private_scope="wechat" if app=="wechat" else "social",context={"observation":describe()})
         try:result=host.run()
         except (orchestrator.Invalid,orchestrator.Stopped):return False
@@ -234,7 +310,17 @@ class ScreenRecovery:
         return False
 
     def __call__(self,action,error):
-        if not isinstance(error,(LayoutUnavailable,TargetUnavailable)):return False
+        from ..device.hid_control import PointerMiss,controller
+        miss=isinstance(error,PointerMiss)
+        if miss:
+            # Only a single public navigation step can be re-resolved. Never
+            # repeat a whole task, an editor operation or an external send.
+            from ..adapters.hid_navigation import TARGETS
+            platform,_,target=action.partition(".")
+            if (self.private_dialog or not controller(self.phone) or getattr(self.phone,"_social_private",False)
+                    or action not in PUBLIC_READS or
+                    (action!="douyin.browse" and target not in TARGETS.get(platform,{}))):return False
+        elif not isinstance(error,(LayoutUnavailable,TargetUnavailable)):return False
         package=PACKAGES.get(action.split(".",1)[0])
         if package is None or action in self.attempted or len(self.attempted)>=self.limit:return False
         p=self.phone
@@ -250,13 +336,44 @@ class ScreenRecovery:
             private_entry=action.startswith("wechat.inbox_") or action.endswith((".private_inbox",".media_inspect"))
             if private_entry and (getattr(p,"keyboard_visible",lambda:None)() is True or self.private_dialog and getattr(p,"keyboard_visible",lambda:None)() is not False):
                 raise PhoneOwnerActive
-            tree=self._tree()
+            from ..device.hid_control import DialogInterrupted
+            tree=error.tree if isinstance(error,DialogInterrupted) and error.tree is not None else self._tree()
             if action.endswith((".private_inbox",".media_inspect")) and tree is not None and any(
                     n.get("package")==package and n.get("class","").endswith("EditText") and len(bounds(n))==4
                     for n in tree.iter("node")):
                 # An arbitrary chat or owner draft is not an interruption prompt.
                 raise PhoneOwnerActive
             scoped=optional_private_dialog(tree,package) if self.private_dialog else tree
+            if controller(p) and package in (PACKAGES["xhs"],PACKAGES["douyin"]) and not self.private_dialog:
+                # A private task without the dedicated crop policy must not
+                # fall through to legacy, full-window visual recovery.
+                if private_entry or action.endswith((".private_send",".message_note",".forward")):return False
+                from .public_evidence import surface,visible
+                nodes=visible(tree,package) if tree is not None else []
+                kind=surface(nodes,getattr(p,"_hid_modal_hint",False))
+                if kind=="protected":return False
+                if kind=="recipient_sheet":
+                    if action not in PUBLIC_READS:return False
+                    self.attempted.add(action)
+                    p.key("ESCAPE")
+                    p.pause(.45)
+                    return True
+                if action in PUBLIC_PREPARATIONS:
+                    # This hook runs before claiming a dispatch. An editor may
+                    # already contain text, so never re-enter a write from it.
+                    if tree is None or p.keyboard_visible() is not False:return False
+                    if (kind not in ("content","overlay")
+                            or any(n.get("class","").endswith("EditText") and n.get("focused")=="true"
+                                   for n in nodes)):return False
+                from . import ble_interruptions as popup
+                scene=popup.inspect(p,package,tree=tree) if tree is not None else None
+                if scene is not None and scene.buttons:
+                    return self._physical_dialog(action,package,scene)
+                keyboard=self._keyboard(action,package)
+                if kind=="editor" and keyboard is None:return False
+                if keyboard is not None:return bool(keyboard)
+                if miss:return self._physical_visual(action,position=str(error))
+                return self._physical_visual(action)
             recognized=known(scoped,package)
             options=candidates(scoped,package)
             if recognized:
