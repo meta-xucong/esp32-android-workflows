@@ -125,10 +125,7 @@ class PublicVision(TestCase):
         self.assertFalse(any("input tap" in c[-1] or "input swipe" in c[-1] for c in self.p.transport.calls))
 
     def test_canvas_without_tree_ocr_or_window_hint_end_to_end(self):
-        try:
-            from phoneflow.device import windows_ocr
-        except ImportError:
-            self.skipTest("Windows JPEG encoder unavailable")
+        from phoneflow.device import windows_ocr
         w,h=1080,2400
         clear=bytes([255])*(4*w*h)
         opaque=bytearray(clear)
@@ -147,7 +144,19 @@ class PublicVision(TestCase):
             self.assertNotIn("ui.close",[tool["id"] for tool in req["available_tools"]])
             return call(req,"ui.continue")
         self.responses=[decide,resume]
-        with (patch.object(visual,"_pixels",self.decode_frame),
+        # windows_ocr loads WinRT lazily. On hosts without that optional
+        # codec, simulate only the codec boundary, never the visual detector.
+        try:
+            from winrt.windows.graphics.imaging import BitmapEncoder
+        except ImportError:
+            def encode(width,height,frame,rect,timeout,cap,*,compact):
+                self.assertEqual((width,height,rect,cap,compact),(w,h,(0,96,w,2304),37000,True))
+                self.assertIs(frame,clear if self.radio.ops else opaque)
+                return b"\xff\xd8\xff"+(b"clear" if self.radio.ops else b"cross")
+            encoder=patch.object(windows_ocr,"region_jpeg",side_effect=encode)
+        else:
+            encoder=nullcontext()
+        with (encoder,patch.object(visual,"_pixels",self.decode_frame),
               patch.object(self.p,"layout",side_effect=LayoutUnavailable),
               patch.object(windows_ocr,"locations",return_value=[]),
               patch.object(windows_ocr,"pixels",side_effect=lambda *a:(w,h,clear if self.radio.ops else opaque))):
@@ -157,6 +166,19 @@ class PublicVision(TestCase):
         self.assertEqual(r["visual"]["steps"][0]["method"],"close_icon")
         self.assertEqual(self.p.capture.call_count,3)
         self.assertNotIn("base64",str(r))
+
+    def test_real_missing_encoder_does_not_dismiss_or_advance(self):
+        from phoneflow.device import windows_ocr
+        with (patch.object(visual,"_pixels",self.decode_frame),
+              patch.object(self.p,"layout",side_effect=LayoutUnavailable),
+              patch.object(windows_ocr,"locations",return_value=[]),
+              patch.object(windows_ocr,"pixels",return_value=(360,720,bytes(360*720*4))),
+              patch.object(windows_ocr,"region_jpeg",side_effect=ImportError)):
+            result=self.cli("--visual-watch","next","next")
+        self.assertEqual(result["reason"],"vision_unavailable")
+        self.assertEqual(result["unissued"],["next","next"])
+        self.assertFalse(self.radio.ops)
+        self.assertFalse(self.messages)
 
     def test_watch_hold_after_four_never_replays_prefix(self):
         self.p.transport.package=XHS
